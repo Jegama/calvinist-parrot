@@ -20,12 +20,13 @@ describe("public MCP setup", () => {
     vi.unstubAllGlobals();
   });
 
-  it("copies the hosted endpoint and a Codex command for that same server", async () => {
+  it("copies the correct endpoint for each client", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { clipboard: { writeText } });
     const endpoint = "https://www.calvinistparrot.com/api/mcp";
     for (const [label, expected] of [
-      ["Copy server URL", endpoint],
+      ["Copy ChatGPT server URL", endpoint],
+      ["Copy Claude guest server URL", `${endpoint}/claude`],
       ["Copy Codex setup command", `codex mcp add parrot --url ${endpoint}`],
     ]) {
       const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
@@ -37,7 +38,7 @@ describe("public MCP setup", () => {
 
   it("keeps the endpoint selectable if clipboard access is unavailable", async () => {
     vi.stubGlobal("navigator", {});
-    const button = container.querySelector<HTMLButtonElement>('button[aria-label="Copy server URL"]')!;
+    const button = container.querySelector<HTMLButtonElement>('button[aria-label="Copy ChatGPT server URL"]')!;
     await act(async () => button.click());
     expect(container.querySelector("code")?.textContent).toBe("https://www.calvinistparrot.com/api/mcp");
     expect(container.querySelector('[role="status"]')?.textContent).toContain("copy it manually");

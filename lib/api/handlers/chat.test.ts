@@ -396,6 +396,7 @@ describe("chat runtime mappings", () => {
     const chatMessageCreate = vi.fn();
     const existingCreation = {
       id: "chat-1",
+      startedViaMcp: false,
       category: "Doctrine",
       subcategory: "Grace",
       issue_type: "secondary",

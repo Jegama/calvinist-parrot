@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.0 — November 29, 2026
+
+- Saved MCP conversations are read-only on the Parrot website. Owners can read or delete them there and continue them in an authorized MCP client using the original conversation reference. Ordinary website chats still support follow-ups.
+- Claude users can connect to the guest-only server at `/api/mcp/claude` for cited answers and church searches. Direct integrations keep `/api/mcp`. MCP excludes account profile recall and extraction. Guest retries are available for 24 hours, and scheduled cleanup covers older anonymous transcripts. [Issue #143](https://github.com/Jegama/calvinist-parrot/issues/143)
+
 ## 2.7.1 — November 27, 2026
 
 - Parrot accepts ChatGPT’s default OAuth scope request and omits email access when approving the connection. [#132](https://github.com/Jegama/calvinist-parrot/pull/132)

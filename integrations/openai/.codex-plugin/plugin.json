@@ -70,7 +70,7 @@
   "interface": {
     "displayName": "Calvinist Parrot",
     "shortDescription": "Bible study and church search",
-    "longDescription": "Ask a Bible or theology question and read Parrot's answer with citations from a Reformed perspective. Search the public directory by city, state, denomination, or evaluation status and read a church’s saved evaluation with its available sources. Guest questions are stored and isolated. Where account linking is available, authorized questions appear in Parrot history, can update account memories, and support follow-ups. Directory coverage varies by location.",
+    "longDescription": "Ask a Bible or theology question and read Parrot's answer with citations from a Reformed perspective. Search the public directory by city, state, denomination, or evaluation status and read a church’s saved evaluation with its available sources. Guest questions support isolated retries for 24 hours. Connecting an account saves questions to your Parrot history for follow-ups in the client. You can read and delete those conversations on the Parrot website. Directory coverage varies by location.",
     "developerName": "Calvinist Parrot Ministries",
     "category": "Education",
     "websiteURL": "https://www.calvinistparrot.com/",

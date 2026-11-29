@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getConfig } from "@langchain/langgraph";
 import { AsyncCaller, type AsyncCallerCallOptions, type AsyncCallerParams } from "@langchain/core/utils/async_caller";
+import { reserveMcpGuestAttempt } from "@/lib/mcp/guest-budget";
 import type { ModelSpec } from "@/lib/parrot-ai";
 import { startUsageAttempt, recordUsageAttempt, type UsageContext } from "@/lib/provider-usage";
 
@@ -11,12 +12,15 @@ function fields(value: unknown): Record<string, unknown> {
 // LangChain's network caller retries request setup before exposing the provider
 // stream. Observe each invocation inside its existing retry/backoff boundary.
 export class ChatUsageCaller extends AsyncCaller {
+  private readonly mcpGuest: boolean;
+
   constructor(
     private spec: ModelSpec,
     private stage: "agent" | "ccel_embedding" = "agent",
-    options: AsyncCallerParams = {},
+    options: AsyncCallerParams & { mcpGuest?: boolean } = {},
   ) {
     super(options);
+    this.mcpGuest = options.mcpGuest === true;
   }
 
   override call<Args extends unknown[], Result>(callable: (...args: Args) => Promise<Result>, ...args: Args) {
@@ -36,15 +40,22 @@ export class ChatUsageCaller extends AsyncCaller {
     return super.callWithOptions(options, async () => {
       const attempt = startUsageAttempt({ ...context, isRetry: retry }, this.spec);
       retry = true;
-      return observeProviderCall(attempt, () => callable(...args));
+      // The guest workflow only uses local Bible lookup tools. Every paid
+      // model step and network retry crosses this boundary separately.
+      if (this.mcpGuest) {
+        await reserveMcpGuestAttempt(attempt);
+      }
+      const started = this.mcpGuest ? Promise.resolve() : recordUsageAttempt(attempt, "started", 0);
+      return observeProviderCall(attempt, () => callable(...args), started);
     });
   }
 }
 
-async function observeProviderCall<Result>(attempt: ReturnType<typeof startUsageAttempt>, call: () => Promise<Result>) {
+async function observeProviderCall<Result>(
+  attempt: ReturnType<typeof startUsageAttempt>, call: () => Promise<Result>, started: Promise<void>,
+) {
   // An abort can win the race before LangChain starts consuming the SDK
   // iterator. Keep an unknown-usage receipt even in that case.
-  const started = recordUsageAttempt(attempt, "started", 0);
   let model: string | undefined;
   let usage: Record<string, unknown> = {};
   let completed = false;

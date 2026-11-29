@@ -234,6 +234,7 @@ model journalEntryAI {
 model chatHistory {
   id                String        @id @default(cuid())
   userId            String
+  startedViaMcp     Boolean       @default(false)
   creationRequestId String?
   conversationName  String
   createdAt         DateTime      @default(now())
@@ -853,6 +854,7 @@ model ProviderCallAttempt {
   operationId         String
   feature             String
   stage               String
+  mcpGuestReserveCents Int?
   startedAt           DateTime  @db.Timestamptz(3)
   durationMs          Int
   isRetry             Boolean   @default(false)

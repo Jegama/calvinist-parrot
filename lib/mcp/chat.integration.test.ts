@@ -1,13 +1,20 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { config } from "dotenv";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { askParrot, askParrotInput } from "./chat";
 import * as chatCommands from "@/lib/api/handlers/chat";
+import { chatOperationId } from "@/lib/chat-analytics";
+import { getChatResponseSchema } from "@/lib/api/contracts/chat";
+import { consumeMcpCallerLimit, McpLimitError } from "./limits";
 import { getGuestId } from "@/lib/guest";
+import { after } from "next/server";
+import { updateUserMemoriesFromConversation } from "@/utils/memoryExtraction";
 import { transferGuestChatsToUser } from "@/lib/chat-transfer";
-import { GET as listChats } from "@/app/api/user-chats/route";
+import { GET as listChats, DELETE as deleteChat, PATCH as renameChat } from "@/app/api/user-chats/route";
+import { POST as branchChat } from "@/app/api/parrot-chat/branch/route";
+import { POST as legacyChat } from "@/app/api/parrot-chat/route";
 import { GET as publicTranscript } from "@/app/api/v1/chats/[chatId]/route";
 import { GET as websiteTranscript } from "@/app/api/web/chats/[chatId]/route";
 import { POST as publicFollowup } from "@/app/api/v1/chats/[chatId]/messages/route";
@@ -25,9 +32,16 @@ const answer = "Be quick to listen (James 1:19).";
 const citation = "[Commentary on James](https://example.org/commentary)";
 let browserUser: string | null = null;
 let cookie: string | undefined;
-const flow = vi.hoisted(() => ({ title: vi.fn(async () => "Test conversation"), beforeAnswer: vi.fn(async () => {}), histories: [] as string[][] }));
+const flow = vi.hoisted(() => ({
+  title: vi.fn(async () => "Test conversation"), beforeAnswer: vi.fn(async () => {}),
+  histories: [] as string[][], prompts: [] as string[], owners: [] as (string | undefined)[],
+}));
 vi.mock("@/lib/prisma", () => ({ get default() { return db; } }));
 vi.mock("@/lib/auth", () => ({ getAuthenticatedUserId: () => browserUser }));
+vi.mock("./limits", async original => ({
+  ...await original<typeof import("./limits")>(),
+  consumeMcpCallerLimit: vi.fn(async () => {}),
+}));
 vi.mock("@/lib/appwrite/server", () => ({ GUEST_ID_COOKIE: "guestId" }));
 vi.mock("next/headers", () => ({ cookies: async () => ({
   get: () => cookie ? { value: cookie } : undefined,
@@ -36,7 +50,9 @@ vi.mock("next/headers", () => ({ cookies: async () => ({
 vi.mock("@/utils/langChainAgents/tools", () => ({ toolsArray: [] }));
 vi.mock("@/utils/langChainAgents/mainAgent", () => {
   const workflow = {
-    async *stream(input: { messages: { content: string }[] }) {
+    async *stream(input: { messages: { content: string }[] }, options: { configurable: { userId?: string } }) {
+      flow.prompts.push(input.messages[0].content);
+      flow.owners.push(options.configurable.userId);
       flow.histories.push(input.messages.slice(1).map(row => row.content));
       await flow.beforeAnswer();
       yield ["updates", { tools: { messages: [{ name: "ccelRetrieval", content: JSON.stringify({ consultedSourcesMarkdown: citation }) }] } }];
@@ -79,6 +95,69 @@ describe.skipIf(!databaseUrl)("MCP chat adapter through the streamed chat servic
     await db.mcpAccountIdentity.deleteMany({ where: { userId: { in: [alice, bob] } } });
     await db.$disconnect();
     vi.unstubAllEnvs();
+  });
+
+  it("uses only the supplied tradition on MCP, while website-only turns can recall and update the profile", async () => {
+    const privateMarker = "fixture ministry group";
+    const profile = await db.userProfile.create({
+      data: { appwriteUserId: alice, displayName: "Test reader", ministryContext: [privateMarker], denomination: "lutheran" },
+    });
+    const profileRead = vi.spyOn(db.userProfile, "findUnique");
+    try {
+      vi.mocked(after).mockClear();
+      for (const userId of [alice, null]) {
+        await askParrot({ ...newTurn(), denomination: "presbyterian" }, caller(userId));
+        expect(flow.prompts.at(-1)).toContain("Presbyterian");
+        expect(flow.prompts.at(-1)).not.toContain(privateMarker);
+        expect(flow.prompts.at(-1)).not.toContain("userMemoryRecall");
+        expect(flow.owners.at(-1)).toBeUndefined();
+      }
+      expect(after).not.toHaveBeenCalled();
+      expect(profileRead).not.toHaveBeenCalled();
+
+      browserUser = alice;
+      const { requestId } = newTurn();
+      const request = new Request("http://localhost/api/web/chats");
+      const created = await chatCommands.executeChatCommand(request, { initialQuestion: question, requestId }, "web");
+      const { chatId } = await created.json();
+      const response = await chatCommands.executeChatCommand(request, { chatId, message: question, requestId }, "web");
+      expect(response.status).toBe(200);
+      await response.text();
+      expect(profileRead).toHaveBeenCalled();
+      expect(flow.prompts.at(-1)).toContain(privateMarker);
+      expect(flow.prompts.at(-1)).toContain("userMemoryRecall");
+      expect(flow.owners.at(-1)).toBe(alice);
+      const work = vi.mocked(after).mock.lastCall?.[0];
+      expect(typeof work).toBe("function");
+      if (typeof work === "function") await work();
+      expect(updateUserMemoriesFromConversation).toHaveBeenCalledWith(alice,
+        expect.arrayContaining([expect.objectContaining({ sender: "user", content: question })]), expect.anything());
+    } finally {
+      browserUser = null;
+      profileRead.mockRestore();
+      await db.userProfile.delete({ where: { id: profile.id } });
+    }
+  });
+
+  it("replays a guest answer but skips new model calls when the provider would log raw payloads", async () => {
+    const first = newTurn();
+    const guest = caller(null);
+    const result = await askParrot(first, guest);
+    const attempts = flow.histories.length;
+    const priorProvider = process.env.PARROT_AGENT_PROVIDER;
+    const priorLogging = process.env.OPENAI_LOG;
+    try {
+      process.env.PARROT_AGENT_PROVIDER = "openai";
+      process.env.OPENAI_LOG = "debug";
+      expect(await askParrot(first, guest)).toEqual(result);
+      await expect(askParrot(newTurn(), guest)).rejects.toThrow("verbose model logging");
+      expect(flow.histories).toHaveLength(attempts);
+    } finally {
+      if (priorProvider === undefined) delete process.env.PARROT_AGENT_PROVIDER;
+      else process.env.PARROT_AGENT_PROVIDER = priorProvider;
+      if (priorLogging === undefined) delete process.env.OPENAI_LOG;
+      else process.env.OPENAI_LOG = priorLogging;
+    }
   });
 
   it("preserves citations and account context on follow-up and rejects another owner's reference", async () => {
@@ -125,28 +204,36 @@ describe.skipIf(!databaseUrl)("MCP chat adapter through the streamed chat servic
       await transferGuestChatsToUser(alice, bob);
       expect((await db.chatHistory.findUniqueOrThrow({ where: { id: chatId } })).userId).toBe(alice);
       browserUser = alice;
-      expect((await (await listChats(request)).json()).chats).toContainEqual(expect.objectContaining({ id: chatId }));
-      const { messages } = await (await websiteTranscript(request, params)).json();
+      expect((await (await listChats(request)).json()).chats).toContainEqual(expect.objectContaining({ id: chatId, startedViaMcp: true }));
+      const transcript = await websiteTranscript(request, params);
+      expect(transcript.headers.get("X-Parrot-Chat-Origin")).toBe("mcp");
+      const { messages } = getChatResponseSchema.parse(await transcript.json());
       expect(messages).toEqual(expect.arrayContaining([
         expect.objectContaining({ sender: "user", content: question, requestId: turn.requestId }),
         expect.objectContaining({ sender: "parrot", content: saved.answer, requestId: turn.requestId }),
         expect.objectContaining({ sender: "tool_summary", content: saved.sources![0], requestId: turn.requestId }),
       ]));
-      const next = newTurn();
-      const followup = "Continue in the Parrot website.";
-      const stream = await websiteFollowup(new Request("http://localhost/api/web/chats/" + chatId + "/messages", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requestId: next.requestId, message: followup }),
-      }), params);
-      expect(stream.status).toBe(200);
-      await stream.text();
-      const continued = await (await websiteTranscript(request, params)).json();
-      expect(continued.chat.id).toBe(chatId);
-      expect(continued.messages).toEqual(expect.arrayContaining([
-        expect.objectContaining({ sender: "user", content: followup, requestId: next.requestId }),
-        expect.objectContaining({ sender: "parrot", content: answer, requestId: next.requestId }),
-      ]));
-      expect(flow.histories.at(-1)).toEqual([question, answer, followup]);
+      const post = (body: object) => new Request("http://localhost", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      const newMessage = { message: "A website follow-up", requestId: randomUUID() };
+      const attempts = flow.histories.length;
+      expect((await websiteFollowup(post(newMessage), params)).status).toBe(403);
+      expect((await websiteFollowup(post({ message: question, requestId: turn.requestId, retry: true }), params)).status).toBe(403);
+      expect((await legacyChat(post({ chatId, ...newMessage }))).status).toBe(403);
+      expect((await legacyChat(post({ chatId, requestId: turn.requestId, stop: true }))).status).toBe(403);
+      expect((await branchChat(post({ sourceChatId: chatId, sourceMessageId: messages[0].id, editedText: "Edited question" }))).status).toBe(403);
+      expect((await renameChat(post({ chatId, conversationName: "Edited title" }))).status).toBe(403);
+      expect(flow.histories).toHaveLength(attempts);
+      expect((await (await websiteTranscript(request, params)).json()).messages).toEqual(messages);
+
+      const deleteRequest = new Request(`http://localhost/api/user-chats?chatId=${chatId}`, { method: "DELETE" });
+      browserUser = bob;
+      expect((await deleteChat(deleteRequest)).status).toBe(403);
+      browserUser = alice;
+      expect((await deleteChat(deleteRequest)).status).toBe(200);
+      expect((await websiteTranscript(request, params)).status).toBe(404);
+      await db.chatAnalyticsEvent.deleteMany({ where: { chatId } });
       browserUser = null;
       cookie = randomUUID();
       expect(await getGuestId()).toBe(cookie);
@@ -156,7 +243,49 @@ describe.skipIf(!databaseUrl)("MCP chat adapter through the streamed chat servic
     }
   });
 
-  it("reserves the first MCP question before the saved chat appears on the website", async () => {
+  it("replays a website creation with an MCP-shaped client ID and rejects an MCP replay", async () => {
+    const chatId = `mcp1_${randomBytes(32).toString("base64url")}`;
+    const command = { initialQuestion: question, clientChatId: chatId, requestId: newTurn().requestId };
+    const request = new Request("http://localhost");
+    browserUser = alice;
+    try {
+      const first = await chatCommands.executeChatCommand(request, command, "web");
+      expect(first.status).toBe(200);
+      const retry = await chatCommands.executeChatCommand(request, command, "web");
+      expect(await retry.json()).toEqual(await first.json());
+      const mcpReplay = await chatCommands.executeChatCommand(request, command, "mcp", { kind: "authenticated", userId: alice });
+      expect(mcpReplay.status).toBe(409);
+      expect((await db.chatHistory.findUniqueOrThrow({ where: { id: chatId } })).startedViaMcp).toBe(false);
+    } finally {
+      browserUser = null;
+    }
+  });
+
+  it("recognizes existing MCP creation events without misclassifying a website's client-assigned ID", async () => {
+    const requestId = newTurn().requestId;
+    const chatId = `mcp1_${randomBytes(32).toString("base64url")}`;
+    await db.chatHistory.create({ data: {
+      id: chatId, creationRequestId: requestId, userId: alice, conversationName: "Historical client-supplied ID",
+      category: "", issue_type: "", subcategory: "",
+    } });
+    const params = { params: Promise.resolve({ chatId }) };
+    const req = new Request("http://localhost");
+    browserUser = alice;
+    try {
+      const creationEvent = { chatId, kind: "created", channel: "mcp", actorKind: "account", accountId: alice };
+      await db.chatAnalyticsEvent.create({ data: { ...creationEvent, operationId: chatOperationId(chatId, randomUUID()) } });
+      expect((await websiteTranscript(req, params)).headers.get("X-Parrot-Chat-Origin")).toBe("other");
+      await expect(askParrot({ ...newTurn(), conversationRef: chatId }, caller(alice))).rejects.toThrow("Conversation unavailable");
+
+      // A pre-upgrade writer records the original MCP creation in the same transaction.
+      await db.chatAnalyticsEvent.create({ data: { ...creationEvent, operationId: chatOperationId(chatId, requestId) } });
+      expect((await websiteTranscript(req, params)).headers.get("X-Parrot-Chat-Origin")).toBe("mcp");
+    } finally {
+      browserUser = null;
+    }
+  });
+
+  it("reserves the first MCP question before another authorized follow-up can run", async () => {
     const visible = Promise.withResolvers<string>();
     const resume = Promise.withResolvers<void>();
     const execute = chatCommands.executeChatCommand;
@@ -166,30 +295,13 @@ describe.skipIf(!databaseUrl)("MCP chat adapter through the streamed chat servic
       await resume.promise;
       return response;
     });
-    const turn = newTurn();
-    const first = askParrot(turn, caller(alice));
-    browserUser = alice;
+    const first = askParrot(newTurn(), caller(alice));
     try {
-      const chatId = await visible.promise;
-      const next = newTurn();
-      const request = () => new Request("http://localhost/messages", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requestId: next.requestId, message: "How can I put this into practice?" }),
-      });
-      const params = { params: Promise.resolve({ chatId }) };
-      expect((await websiteFollowup(request(), params)).status).toBe(409);
-      expect((await publicFollowup(request(), params)).status).toBe(409);
-      expect(await db.chatMessage.count({ where: { chatId, requestId: next.requestId } })).toBe(0);
-      resume.resolve();
-      expect((await first).answer).toBe(answer);
-      const stream = await websiteFollowup(request(), params);
-      expect(stream.status).toBe(200);
-      await stream.text();
-      expect(flow.histories.at(-1)).toEqual([question, answer, "How can I put this into practice?"]);
+      const conversationRef = await visible.promise;
+      await expect(askParrot({ ...newTurn(), conversationRef }, caller(alice))).rejects.toThrow("Another turn is running");
     } finally {
       resume.resolve();
       await first;
-      browserUser = null;
       create.mockRestore();
     }
   });
@@ -215,46 +327,29 @@ describe.skipIf(!databaseUrl)("MCP chat adapter through the streamed chat servic
   it.each([
     ["website", websiteFollowup],
     ["v1", publicFollowup],
-  ] as const)("serializes MCP and %s turns in both directions", async (_channel, post) => {
+  ] as const)("blocks %s turns while an authorized MCP follow-up is pending and after it completes", async (_channel, post) => {
     const saved = await askParrot(newTurn(), caller(alice));
     const chatId = saved.conversationRef!;
     const turn = { ...newTurn(), question: "First follow-up", conversationRef: chatId };
-    const next = { ...newTurn(), question: "Second follow-up", conversationRef: chatId };
-    const send = (input: typeof turn) => post(new Request("http://localhost/messages", {
+    const send = () => post(new Request("http://localhost/messages", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ requestId: input.requestId, message: input.question }),
+      body: JSON.stringify({ requestId: randomUUID(), message: "Another follow-up" }),
     }), { params: Promise.resolve({ chatId }) });
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     flow.beforeAnswer.mockImplementationOnce(() => { started.resolve(); return finish.promise; });
     browserUser = alice;
+    const pending = askParrot(turn, caller(alice));
     try {
-      const first = askParrot(turn, caller(alice));
-      try {
-        await started.promise;
-        expect((await send(turn)).status).toBe(409);
-        expect((await send(next)).status).toBe(409);
-      } finally {
-        finish.resolve();
-        await first;
-      }
-      const startedWeb = Promise.withResolvers<void>();
-      const finishWeb = Promise.withResolvers<void>();
-      flow.beforeAnswer.mockImplementationOnce(() => { startedWeb.resolve(); return finishWeb.promise; });
-      const stream = await send(next);
-      expect(stream.status).toBe(200);
-      try {
-        await startedWeb.promise;
-        await expect(askParrot(next, caller(alice))).rejects.toThrow("Another turn is running");
-        expect(flow.histories.at(-1)).toEqual([question, answer, turn.question, answer, next.question]);
-      } finally {
-        finishWeb.resolve();
-        await stream.text();
-      }
-      const attempts = flow.histories.length;
-      expect((await askParrot(next, caller(alice))).answer).toBe(answer);
-      expect(flow.histories).toHaveLength(attempts);
+      await started.promise;
+      expect((await send()).status).toBe(403);
+      finish.resolve();
+      expect((await pending).answer).toBe(answer);
+      expect((await send()).status).toBe(403);
+      expect(flow.histories.at(-1)).toEqual([question, answer, turn.question]);
     } finally {
+      finish.resolve();
+      await pending;
       browserUser = null;
     }
   });
@@ -282,5 +377,31 @@ describe.skipIf(!databaseUrl)("MCP chat adapter through the streamed chat servic
     flow.beforeAnswer.mockRejectedValueOnce(new Error("Provider unavailable"));
     await expect(askParrot(turn, caller(null))).rejects.toThrow("The answer did not finish");
     await expect(askParrot(turn, caller(null))).resolves.toMatchObject({ answer });
+  });
+
+  it("replays a completed guest answer at the quota limit until its original retry window expires", async () => {
+    const turn = newTurn();
+    const guest = caller(null, randomUUID());
+    const first = await askParrot(turn, guest);
+    const generations = flow.histories.length;
+    const quota = vi.mocked(consumeMcpCallerLimit);
+    quota.mockRejectedValue(new McpLimitError("Caller rate limit reached.", 429));
+    try {
+      const calls = quota.mock.calls.length;
+      expect(await askParrot(turn, guest)).toEqual(first);
+      await expect(askParrot({ ...turn, question: "A different question" }, guest)).rejects.toThrow("different");
+      expect(quota.mock.calls).toHaveLength(calls);
+      const fresh = newTurn();
+      await expect(askParrot(fresh, guest)).rejects.toThrow("rate limit");
+      expect(await db.chatHistory.count({ where: { creationRequestId: fresh.requestId } })).toBe(0);
+      const chat = await db.chatHistory.findFirstOrThrow({ where: { creationRequestId: turn.requestId } });
+      await db.chatAnalyticsEvent.updateMany({
+        where: { chatId: chat.id, kind: "created" }, data: { occurredAt: new Date(Date.now() - 25 * 3_600_000) },
+      });
+      await expect(askParrot(turn, guest)).rejects.toThrow("expired");
+      expect(flow.histories).toHaveLength(generations);
+    } finally {
+      quota.mockResolvedValue(undefined);
+    }
   });
 });

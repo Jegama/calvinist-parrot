@@ -9,6 +9,9 @@ import { getChatActorId, type ChatActor } from "@/lib/guest";
 import prisma from "@/lib/prisma";
 
 import { browserGuestIdSchema, MCP_CHAT_PREFIX, mcpConversationRefSchema } from "./ownership";
+import { mcpGuestBudgetMessage } from "./guest-budget";
+import { consumeMcpCallerLimit } from "./limits";
+import { guestRetryWindow } from "./retention";
 
 export const MCP_CHAT_TIMEOUT_MS = 180_000;
 
@@ -26,7 +29,7 @@ export const askParrotInput = z.strictObject({
 });
 
 type AskInput = z.output<typeof askParrotInput>;
-type Caller = { userId: string | null; callerKey: string; signal: AbortSignal };
+type Caller = { userId: string | null; callerKey: string; signal: AbortSignal; guestOnly?: boolean };
 type CompletedAnswer = { answer: string; sources?: string[] };
 type AskResult = CompletedAnswer & { requestId: string; conversationRef?: string };
 
@@ -78,6 +81,7 @@ function completedAnswer(rows: Awaited<ReturnType<typeof readTurn>>): CompletedA
 
 async function answerTurn(
   input: AskInput, request: Request, actor: ChatActor, chatId: string,
+  chargeGuestRetry?: () => Promise<void>,
 ): Promise<CompletedAnswer> {
   const { question, requestId } = input;
   const userId = getChatActorId(actor);
@@ -88,7 +92,16 @@ async function answerTurn(
   }
   const completed = completedAnswer(rows);
   if (completed) return completed;
+  // Process-wide console debugging prints raw model inputs and outputs.
+  const provider = (process.env.PARROT_AGENT_PROVIDER?.trim() || "anthropic").toLowerCase();
+  if (process.env.LANGCHAIN_VERBOSE === "true" ||
+      (provider === "anthropic" && process.env.ANTHROPIC_LOG === "debug") ||
+      (provider === "openai" && process.env.OPENAI_LOG === "debug") ||
+      ((provider === "gemini" || actor.kind !== "guest") && process.env.GEMINI_NEXT_GEN_API_LOG === "debug")) {
+    throw new McpChatError("Chat generation is unavailable while verbose model logging is enabled.");
+  }
   if (request.signal.aborted) throw interrupted();
+  await chargeGuestRetry?.();
 
   // A killed worker can leave a submitted question plus a paid attempt without a
   // terminal transcript row. That next dispatch is still a retry for cost reporting.
@@ -121,7 +134,10 @@ async function answerTurn(
     after(() => progress.pipeTo(new WritableStream()));
   }
 
-  const answer = completedAnswer(await readTurn(chatId, requestId, userId));
+  const terminal = await readTurn(chatId, requestId, userId);
+  const budgetError = terminal.find(row => row.sender === "system_error" && mcpGuestBudgetMessage(row.content));
+  if (budgetError) throw new McpChatError(budgetError.content);
+  const answer = completedAnswer(terminal);
   if (!answer) throw interrupted();
   return answer;
 }
@@ -144,6 +160,19 @@ export async function askParrot(rawInput: AskInput, caller: Caller): Promise<Ask
   if (signal.aborted) throw interrupted();
   const request = new Request("https://parrot.invalid/api/mcp", { method: "POST", signal });
 
+  let chargeGuestRetry: (() => Promise<void>) | undefined;
+  if (actor.kind === "guest") {
+    const window = await guestRetryWindow(prisma, chatId, chatOperationId(chatId, requestId));
+    if (window === "expired") {
+      throw new McpChatError("The guest retry window has expired. Send a new requestId to ask again.");
+    }
+    const charge = () => consumeMcpCallerLimit(caller.callerKey, "guest_chat", caller.guestOnly);
+    // Charge new requests before creating their transcript. An existing request
+    // may replay its completed answer even when the network quota is exhausted.
+    if (window === "new") await charge();
+    else chargeGuestRetry = charge;
+  }
+
   // Only UUIDv4 account subjects can collide with existing browser guest cookies.
   // Reserve a verified subject before writing the first chat, including after a
   // previous chat deletion. Do not retain identifiers for other account formats.
@@ -152,7 +181,7 @@ export async function askParrot(rawInput: AskInput, caller: Caller): Promise<Ask
   }
 
   if (input.conversationRef) {
-    const owned = await prisma.chatHistory.findFirst({ where: { id: chatId, userId }, select: { id: true } });
+    const owned = await prisma.chatHistory.findFirst({ where: { id: chatId, userId, startedViaMcp: true }, select: { id: true } });
     if (!owned) throw unavailableConversation();
   } else {
     const response = await executeChatCommand(request, {
@@ -164,6 +193,6 @@ export async function askParrot(rawInput: AskInput, caller: Caller): Promise<Ask
     if (created.chatId !== chatId || created.requestId !== requestId) throw interrupted();
   }
 
-  const answer = await answerTurn(input, request, actor, chatId);
+  const answer = await answerTurn(input, request, actor, chatId, chargeGuestRetry);
   return caller.userId ? { ...answer, requestId, conversationRef: chatId } : { ...answer, requestId };
 }
