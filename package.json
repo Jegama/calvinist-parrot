@@ -93,7 +93,7 @@
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "^4.0.1",
     "serpapi": "^2.1.0",
-    "tailwind-merge": "^2.5.4",
+    "tailwind-merge": "^3.7.1",
     "tailwindcss-animate": "^1.0.7",
     "unist-util-visit": "^5.0.0",
     "uuid": "^11.1.1",
