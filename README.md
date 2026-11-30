@@ -22,7 +22,7 @@ Calvinist Parrot Ministries exists to glorify God by creating and freely distrib
 
 ## Connect from another app
 
-The hosted Model Context Protocol (MCP) server lets compatible clients search for churches and read saved evaluations. Clients that allow write actions can also ask a guest question or, with your permission, save and continue a conversation in your Parrot account. The setup guide covers ChatGPT, Codex, and Claude, including permissions and how to disconnect. [Connect to Parrot](https://www.calvinistparrot.com/connect)
+The hosted Model Context Protocol (MCP) server lets compatible clients search for churches and read saved evaluations. Clients that allow write actions can also ask a guest question or, with your permission, save a conversation to your Parrot account and continue it through the authorized client. Claude’s guest endpoint supports independent questions with a 24-hour retry window. Saved MCP conversations are read-only on the website. The setup guide covers ChatGPT, Codex, and Claude, including permissions and how to disconnect. [Connect to Parrot](https://www.calvinistparrot.com/connect)
 
 If you are building an integration, the public API reference describes requests, responses, and streaming events. The runnable Node.js example shows how to compare churches across cities. [API reference](https://www.calvinistparrot.com/api/v1/docs) · [OpenAPI contract](https://www.calvinistparrot.com/api/v1/openapi.json) · [Church comparison example](./scripts/examples/compare-churches.mjs)
 

@@ -32,6 +32,7 @@ import {
   type ChatStreamEvent,
   type GetChatResponse,
 } from "@/lib/api/contracts/chat";
+import { mcpConversationRefSchema } from "@/lib/mcp/ownership";
 
 const TOOL_PROGRESS_TITLES: Record<string, string> = {
   "Theological Research": "Gathering supporting sources",
@@ -66,7 +67,7 @@ const TOOL_PROGRESS_TITLES: Record<string, string> = {
   search_by_strongs: "Searching by Strong's number",
 };
 
-type Chat = GetChatResponse["chat"];
+type Chat = GetChatResponse["chat"] & { startedViaMcp: boolean };
 
 type SendOptions = {
   message?: string;
@@ -92,6 +93,10 @@ function ChatPageContent() {
   } = useChatList(user?.$id ?? "guest");
 
   const [chat, setChat] = useState<Chat | null>(null);
+  const readOnly = chat?.id === params.chatId
+    ? chat.startedViaMcp
+    : chats.find(summary => summary.id === params.chatId)?.startedViaMcp;
+  const canWrite = chat?.id === params.chatId && !chat.startedViaMcp;
   const [replyTarget, setReplyTarget] = useState<{ messageId: string; operation: string } | null>(null);
   const pendingVisibility = useRef<{ chatId: string; operation: string } | null>(null);
 
@@ -161,13 +166,17 @@ function ChatPageContent() {
         }
 
         const data = getChatResponseSchema.parse(await response.json());
+        const origin = response.headers.get("X-Parrot-Chat-Origin");
+        // Older servers omit the header. Treat an MCP reference as read-only until upgraded.
+        const startedViaMcp = origin === "mcp" || (origin === null && mcpConversationRefSchema.safeParse(data.chat.id).success);
         const messageId = response.headers.get("x-parrot-reply-target");
         const operation = response.headers.get("x-parrot-reply-operation");
         setReplyTarget(messageId && operation ? { messageId, operation } : null);
-        setChat(data.chat);
+        setChat({ ...data.chat, startedViaMcp });
         setMessages(Array.isArray(data.messages) ? data.messages : []);
         upsertChat({
           id: data.chat.id,
+          startedViaMcp,
           conversationName: data.chat.conversationName,
           modifiedAt: data.chat.modifiedAt,
         });
@@ -292,7 +301,7 @@ function ChatPageContent() {
 
   const handleSendMessage = useCallback(
     async (options: SendOptions = {}) => {
-      if (isStreaming) return;
+      if (!canWrite || isStreaming) return;
       const outgoingMessage = (options.message ?? "").trim();
       if (!outgoingMessage) return;
 
@@ -526,6 +535,7 @@ function ChatPageContent() {
     },
     [
       appendFailure,
+      canWrite,
       fetchChat,
       invalidateChatList,
       isStreaming,
@@ -537,6 +547,7 @@ function ChatPageContent() {
   useEffect(() => {
     if (
       !autoSendMessageId ||
+      !canWrite ||
       isLoading ||
       isStreaming ||
       autoSentMessageIdRef.current === autoSendMessageId
@@ -567,6 +578,7 @@ function ChatPageContent() {
     }
   }, [
     autoSendMessageId,
+    canWrite,
     handleSendMessage,
     isLoading,
     isStreaming,
@@ -670,7 +682,7 @@ function ChatPageContent() {
           )
         }
         toolbarEnd={
-          <DenominationContextMenu
+          canWrite && <DenominationContextMenu
             denomination={currentDenomination}
             isAuthenticated={Boolean(user?.$id)}
           />
@@ -724,7 +736,7 @@ function ChatPageContent() {
                 </div>
               ) : turns.length === 0 ? (
                 <p className="py-12 text-center text-muted-foreground">
-                  Ask a theological question to begin.
+                  {readOnly ? "This transcript has no messages." : "Ask a theological question to begin."}
                 </p>
               ) : (
                 turns.map((turn) => (
@@ -733,8 +745,8 @@ function ChatPageContent() {
                     turn={turn}
                     visibilityOperation={turn.assistant && replyTarget?.messageId === encodeURIComponent(turn.assistant.id) ? replyTarget.operation : undefined}
                     onReplyVisible={onReplyVisible}
-                    onEdit={setEditingMessage}
-                    onRetry={handleRetry}
+                    onEdit={canWrite ? setEditingMessage : undefined}
+                    onRetry={canWrite ? handleRetry : undefined}
                   />
                 ))
               )}
@@ -757,15 +769,22 @@ function ChatPageContent() {
 
           <div className="shrink-0 border-t border-border/70 bg-background/95 px-3 py-3 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-6">
             <div className="mx-auto w-full max-w-4xl">
-              <ConversationComposer
-                key={params.chatId}
-                onSend={(message) => void handleSendMessage({ message })}
-                onStop={() => void stopActiveResponse()}
-                isLoading={isLoading}
-                isStreaming={isStreaming}
-                progress={progress}
-                error={composerError}
-              />
+              {readOnly ? (
+                <div className="text-sm">
+                  <p className="font-semibold">Read-only · Started via MCP</p>
+                  <p className="text-muted-foreground">Continue this conversation in your connected MCP client.</p>
+                </div>
+              ) : (
+                <ConversationComposer
+                  key={params.chatId}
+                  onSend={(message) => void handleSendMessage({ message })}
+                  onStop={() => void stopActiveResponse()}
+                  isLoading={isLoading || !canWrite}
+                  isStreaming={isStreaming}
+                  progress={progress}
+                  error={composerError}
+                />
+              )}
             </div>
           </div>
         </div>
@@ -773,7 +792,7 @@ function ChatPageContent() {
 
       <EditMessageDialog
         message={editingMessage}
-        open={Boolean(editingMessage)}
+        open={canWrite && Boolean(editingMessage)}
         onOpenChange={(open) => {
           if (!open) setEditingMessage(null);
         }}

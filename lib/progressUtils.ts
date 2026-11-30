@@ -48,7 +48,7 @@ export function sendError(
   controller: StreamController,
   requestId: string,
 ) {
-  console.error(`Error during ${stage}:`, error);
+  console.error(`Error during ${stage}:`, error ?? requestId);
   sendProgress(
     {
       type: "error",

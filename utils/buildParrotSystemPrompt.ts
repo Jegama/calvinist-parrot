@@ -143,13 +143,15 @@ function buildPastoralContext(userProfile: PastoralUserProfile | null, effective
 }
 
 export function buildParrotSystemPrompt(params: {
-  userProfile: PastoralUserProfile | null;
+  userProfile?: PastoralUserProfile | null;
   denominationFallback?: string;
   effectiveUserId?: string;
 }): string {
   const { userProfile, denominationFallback, effectiveUserId } = params;
 
-  const pastoralContext = buildPastoralContext(userProfile, effectiveUserId);
+  const pastoralContext = userProfile === undefined
+    ? "Use only the conversation provided for context."
+    : buildPastoralContext(userProfile, effectiveUserId);
 
   const effectiveDenomination = resolveEffectiveDenomination(
     userProfile?.denomination,
@@ -158,5 +160,7 @@ export function buildParrotSystemPrompt(params: {
   const secondaryPromptText = mapDenominationPrompt(effectiveDenomination);
   const coreSysPromptWithDenomination = prompts.CORE_SYS_PROMPT.replace("{denomination}", secondaryPromptText);
   const newParrotSysPrompt = prompts.PARROT_SYS_PROMPT_MAIN.replace("{CORE}", coreSysPromptWithDenomination);
-  return newParrotSysPrompt.replace("{PASTORAL_CONTEXT}", pastoralContext);
+  return newParrotSysPrompt
+    .replace("{PASTORAL_CONTEXT}", pastoralContext)
+    .replace("{MEMORY_TOOL_GUIDANCE}", userProfile === undefined ? "" : prompts.MEMORY_TOOL_GUIDANCE);
 }

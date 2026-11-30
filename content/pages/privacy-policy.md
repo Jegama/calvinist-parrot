@@ -1,7 +1,7 @@
 # Privacy Policy
 
 **Effective Date:** April 6, 2026  
-**Last Updated:** November 27, 2026
+**Last Updated:** November 29, 2026
 
 Calvinist Parrot ("we," "us," or "our") is a ministry project of [Calvinist Parrot Ministries](https://www.calvinistparrotministries.org/). We are committed to protecting your privacy and handling your data with transparency and care. This Privacy Policy explains what information we collect, how we use it, and what choices you have.
 
@@ -34,7 +34,7 @@ When you use our features, we store the content you provide:
 
 When you use a Parrot tool from ChatGPT, Codex, Claude, or another MCP client, the client sends the tool arguments to Parrot. For a question, these include the question text, a request identifier, and any denomination or conversation reference supplied. For a directory search, the client can send location, denomination, evaluation filters, and the identifier of a church you select. The client receives the answer and citations or the saved directory results. Its provider may retain this material in your conversation according to its own settings and privacy policy. [OpenAI privacy policy](https://openai.com/policies/privacy-policy/) · [Anthropic privacy policy](https://www.anthropic.com/legal/privacy)
 
-Parrot stores the question and reply even when you ask as a guest. Each guest question is isolated and skips account memory extraction. When you grant a client `chat.write` and it uses your account, Parrot saves its questions to your history, returns a reference for follow-ups, and can update the account memories described below. Parrot validates the client's access token with Appwrite. The tools provide no access to journals, prayer requests, or a list of your conversations.
+Guest questions have a 24-hour retry window. Each question is independent, including follow-ups from Claude. The Claude directory connector only offers guest access. When you grant a direct client `chat.write` and it uses your account, Parrot saves each question and reply to your history and returns a reference for follow-ups in that client. You can read and delete these transcripts on the Parrot website. We exclude MCP conversations from account memory extraction and omit inferred account profiles and memories when answering them. Parrot validates the client's access token with Appwrite. The tools provide no access to journals, prayer requests, or a list of your conversations.
 
 We use a digest of the account or connecting network address to enforce request limits. We count a successful saved church retrieval as client activity. This read uses the existing evaluation. Chat uses the model and research services described in Section 3.
 
@@ -49,7 +49,7 @@ We use a digest of the account or connecting network address to enforce request 
 
 ### AI Memory
 
-Our chat system learns your theological interests, preferred topics, and general spiritual context across conversations to provide more personalized pastoral responses. This memory is:
+Our website chat learns your theological interests, preferred topics, and general spiritual context across conversations to provide more personalized pastoral responses. This memory is:
 
 - Tied to your user account and never shared with other users
 - Extracted automatically from your conversations using AI
@@ -78,7 +78,7 @@ We use the following third-party services to operate Calvinist Parrot. Your data
 | Service | Data Shared | Purpose |
 |---------|-------------|---------|
 | **Appwrite** (Authentication) | Name, email, session tokens | User authentication and account management |
-| **Anthropic (Claude)** | Chat messages, conversation history, account or guest identifier, denomination, pastoral profile, and relevant AI memories and tool results. Personal Journal entry text, recent entry summaries and recurring themes. For Heritage Journal, parents’ observations, the child’s name and age, the entry category, any gospel connection the parent describes, and relevant character and competency goals. | Default chat provider for personalized theological responses. Generates journal reflections, biblical guidance, tags, prayer suggestions, and discipleship plan suggestions. |
+| **Anthropic (Claude)** | Chat messages, conversation history, account or guest identifier, denomination and relevant tool results. Website chat can also include a pastoral profile and relevant AI memories. Personal Journal entry text, recent entry summaries and recurring themes. For Heritage Journal, parents’ observations, the child’s name and age, the entry category, any gospel connection the parent describes, and relevant character and competency goals. | Default chat provider for personalized theological responses. Generates journal reflections, biblical guidance, tags, prayer suggestions, and discipleship plan suggestions. |
 | **OpenAI** | Chat messages and conversation context, including journal content you choose to continue in chat | AI-powered theological responses and memory extraction |
 | **Google Gemini** | Chat messages, including journal text you choose to continue in chat, church website content, and public news excerpts for the daily devotional | AI-powered theological responses, conversation titles, church doctrinal evaluations, and daily devotional generation |
 | **Tavily** | Search queries, church website URLs | Web search for supplemental theological articles, church website analysis, and daily devotional generation |
@@ -97,14 +97,14 @@ Anthropic processes API content under its [Commercial Terms](https://www.anthrop
 
 - **Account data:** Retained as long as your account is active.
 - **Chat history, journal entries, prayer requests, and discipleship data:** Retained as long as your account exists. You can delete individual conversations from the chat sidebar.
-- **AI memory:** Retained alongside your profile and updated as you have new conversations.
-- **Guest data:** The website's guest cookie expires after one year. Guest MCP questions use separate request identifiers and have no automatic transcript expiry. To ask about deletion, use the contact below.
+- **AI memory:** Retained alongside your profile and updated as you have new website conversations.
+- **Guest data:** The website's guest cookie expires after one year. Guest MCP questions use separate request identifiers. A completed answer can be replayed within 24 hours of the original request. A daily cleanup removes expired guest transcripts, including older transcripts. A record that expires after a cleanup is normally removed on the following day. To ask about deletion, use the contact below.
 - **Performance analytics:** Retained according to Vercel's data retention policies.
 - **Feature activity records.** Deleting an individual conversation or journal entry leaves a record of the activity for usage reporting. These records contain identifiers, event types, and times. You can request deletion of data associated with your account as described below.
 
 If you wish to delete your account and all associated data, please contact us at [contact@calvinistparrotministries.org](mailto:contact@calvinistparrotministries.org).
 
-Disconnecting a client or revoking its authorization leaves existing Parrot transcripts and account memories in place. Use the chat sidebar to delete a saved account conversation, contact us about other Parrot data, and manage the client provider's copy in that client.
+Disconnecting a client or revoking its authorization leaves saved account transcripts in your Parrot history. Use the chat sidebar to delete a saved account conversation, contact us about other Parrot data, and manage the client provider's copy in that client.
 
 ---
 

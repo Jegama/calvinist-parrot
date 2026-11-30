@@ -3,6 +3,7 @@
 import { createAgent } from "langchain";
 import { createParrotChatModel } from "./chatModel";
 import { toolsArray } from "./tools";
+import { userMemoryRecallTool } from "./tools/userMemoryRecallTool";
 import { bibleCommentaryTool } from "./tools/bibleCommentaryTool";
 import { bibleCrossReferencesTool } from "./tools/bibleCrossReferencesTool";
 import { getStudyBibleTools } from "./tools/studyBibleMcpTools";
@@ -13,48 +14,30 @@ const model = createParrotChatModel();
 // Get the shared memory store for long-term cross-thread memories
 const memoryStore = getMemoryStore();
 
-// Lazy singleton: initialized on first request, then reused
-let parrotWorkflowInstance: ReturnType<typeof createAgent> | null = null;
-let initPromise: Promise<ReturnType<typeof createAgent>> | null = null;
+// Signed-in MCP shares the research tools with the full app workflow.
+type ProfileAccess = "account" | "none";
+type Workflow = ReturnType<typeof createAgent>;
+const workflows: Partial<Record<ProfileAccess, Promise<Workflow>>> = {};
+let studyTools: ReturnType<typeof getStudyBibleTools> | undefined;
 
-async function initParrotWorkflow() {
-    // Load Study Bible MCP tools (returns empty array if URL not configured)
-    const mcpTools = await getStudyBibleTools();
-
+async function initParrotWorkflow(profileAccess: ProfileAccess) {
+    const mcpTools = await (studyTools ??= getStudyBibleTools());
     const allTools = [...toolsArray, ...mcpTools];
-
-    return createAgent({
-        model,
-        tools: allTools,
-        store: memoryStore,
-    });
+    if (profileAccess === "none") {
+        return createAgent({ model, tools: allTools.filter(tool => tool.name !== userMemoryRecallTool.name) });
+    }
+    return createAgent({ model, tools: allTools, store: memoryStore });
 }
 
-/**
- * Returns the parrot workflow agent, initializing it lazily on first call.
- * MCP tools are loaded once and cached for all subsequent requests.
- */
-export async function getParrotWorkflow() {
-    if (parrotWorkflowInstance) {
-        return parrotWorkflowInstance;
-    }
-
-    // Use a single init promise to prevent concurrent initialization
-    if (!initPromise) {
-        initPromise = initParrotWorkflow().then((workflow) => {
-            parrotWorkflowInstance = workflow;
-            return workflow;
-        });
-    }
-
-    return initPromise;
+export function getParrotWorkflow(profileAccess: ProfileAccess = "account") {
+    return workflows[profileAccess] ??= initParrotWorkflow(profileAccess);
 }
 
 let guestWorkflow: ReturnType<typeof createAgent> | undefined;
 
 export function getMcpGuestWorkflow() {
     guestWorkflow ??= createAgent({
-        model,
+        model: createParrotChatModel(process.env, true),
         tools: [bibleCommentaryTool, bibleCrossReferencesTool],
     });
     return guestWorkflow;

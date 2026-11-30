@@ -4,6 +4,8 @@ import { Prisma, PrismaClient } from "@prisma/client";
 import { config } from "dotenv";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { consumeMcpCallerLimit } from "@/lib/mcp/limits";
+import { reserveMcpGuestAttempt } from "@/lib/mcp/guest-budget";
+import { startUsageAttempt } from "@/lib/provider-usage";
 
 if (process.env.RUN_DATABASE_INTEGRATION_TESTS === "1") config();
 const databaseUrl = process.env.CI ? process.env.DATABASE_URL :
@@ -17,10 +19,15 @@ describe.skipIf(!databaseUrl)("MCP per-caller rate limits", () => {
     setup = new PrismaClient({ adapter: new PrismaPg({ connectionString: databaseUrl }) });
     await setup.$executeRaw`CREATE SCHEMA ${Prisma.raw(schema)}`;
     await setup.$executeRaw`CREATE TABLE ${Prisma.raw(schema)}."McpQuotaBucket" (LIKE public."McpQuotaBucket" INCLUDING ALL)`;
+    await setup.$executeRaw`CREATE TABLE ${Prisma.raw(schema)}."ProviderCallAttempt" (LIKE public."ProviderCallAttempt" INCLUDING ALL)`;
     const connection = new URL(databaseUrl!);
     connection.searchParams.set("options", `-c search_path=${schema}`);
     vi.stubEnv("DATABASE_URL", connection.toString());
     db = (await import("@/lib/prisma")).default;
+    // Run the deployed tariff definition against only this suite's receipt rows.
+    const [view] = await setup.$queryRaw<{ definition: string }[]>`
+      SELECT pg_get_viewdef('public.analytics_priced_model_attempt'::regclass) AS definition`;
+    await db.$executeRaw`CREATE VIEW analytics_priced_model_attempt AS ${Prisma.raw(view.definition)}`;
   });
   afterAll(async () => {
     await db?.$disconnect();
@@ -29,8 +36,33 @@ describe.skipIf(!databaseUrl)("MCP per-caller rate limits", () => {
     vi.unstubAllEnvs();
   });
 
+  it("reserves guest spend across networks, settles known receipts and counts incomplete attempts at full exposure", async () => {
+    const attempt = () => startUsageAttempt(
+      { feature: "chat", stage: "agent", operationId: randomUUID() }, { provider: "gemini", model: "gemini-4-hydrogen" },
+    );
+    const admit = () => reserveMcpGuestAttempt(attempt());
+    // Five simultaneous $2.10 worst-case requests exceed the $10 UTC-day cap.
+    const burst = await Promise.allSettled(Array.from({ length: 5 }, admit));
+    expect(burst.filter(result => result.status === "fulfilled")).toHaveLength(4);
+    await expect(admit()).rejects.toThrow("guest chat budget");
+    const rows = await db.$queryRaw<{ attemptId: string }[]>`SELECT "attemptId" FROM "ProviderCallAttempt"`;
+    expect(rows).toHaveLength(4);
+
+    // Even an error with some reported tokens or an unpriced success keeps its reservation.
+    await db.$executeRaw`UPDATE "ProviderCallAttempt" SET outcome = 'provider_error', "inputTokens" = 22, "outputTokens" = 1`;
+    await db.$executeRaw`UPDATE "ProviderCallAttempt" SET outcome = 'success', "outputTokens" = NULL WHERE "attemptId" = ${rows[0].attemptId}::uuid`;
+    await expect(admit()).rejects.toThrow("guest chat budget");
+    await db.$executeRaw`UPDATE "ProviderCallAttempt" SET outcome = 'success', "inputTokens" = 6424, "outputTokens" = 1507 WHERE "attemptId" = ${rows[0].attemptId}::uuid`;
+    await expect(admit()).resolves.toBeUndefined();
+    await expect(admit()).rejects.toThrow("guest chat budget");
+
+    // Historical reservations and unrelated provider receipts cannot close today's guest budget.
+    await db.$executeRaw`UPDATE "ProviderCallAttempt" SET "startedAt" = CURRENT_TIMESTAMP - interval '1 day'`;
+    await expect(admit()).resolves.toBeUndefined();
+  });
+
   it.each([
-    { kind: "guest_chat", maximum: 10 },
+    { kind: "guest_chat", maximum: 20 },
     { kind: "account_chat", maximum: 20 },
   ] as const)("admits $maximum concurrent $kind requests per caller", async ({ kind, maximum }) => {
     const caller = randomUUID();

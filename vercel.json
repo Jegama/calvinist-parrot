@@ -3,6 +3,10 @@
     {
       "path": "/api/cron/devotional",
       "schedule": "0 10 * * *"
+    },
+    {
+      "path": "/api/cron/mcp-guest-transcripts",
+      "schedule": "15 10 * * *"
     }
   ]
 }

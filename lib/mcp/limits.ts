@@ -2,12 +2,13 @@ import { createHash } from "node:crypto";
 
 const callerLimits = {
   directory: { seconds: 60, maximum: 60 },
-  guest_chat: { seconds: 3600, maximum: 10 },
+  guest_chat: { seconds: 3600, maximum: 20 },
   account_chat: { seconds: 60, maximum: 20 },
 };
 
 const accountChatAccess = `Connect a Parrot account for up to ${callerLimits.account_chat.maximum} chat requests per minute per account.`;
-export const mcpChatAccess = `Guests can send up to ${callerLimits.guest_chat.maximum} chat requests per hour per network. ${accountChatAccess}`;
+export const mcpGuestChatAccess = `Guests can send up to ${callerLimits.guest_chat.maximum} chat requests per hour per network.`;
+export const mcpChatAccess = `${mcpGuestChatAccess} ${accountChatAccess}`;
 
 export class McpLimitError extends Error {
   constructor(message: string, readonly status: 429 | 503) {
@@ -45,13 +46,15 @@ async function countRequest(key: string, seconds: number, maximum: number) {
 export async function consumeMcpCallerLimit(
   callerKey: string,
   kind: keyof typeof callerLimits,
+  guestOnly = false,
 ) {
   const { maximum, seconds } = callerLimits[kind];
   // Do not retain account identifiers or network addresses in quota records.
   const digest = createHash("sha256").update(callerKey).digest("hex");
   if (!await countRequest(`caller:${kind}:${digest}`, seconds, maximum)) {
     if (kind === "guest_chat") {
-      throw new McpLimitError(`This network reached its hourly guest chat limit. Try again next hour. ${accountChatAccess}`, 429);
+      const message = "This network reached its hourly guest chat limit. Try again next hour.";
+      throw new McpLimitError(guestOnly ? message : `${message} ${accountChatAccess}`, 429);
     }
     throw new McpLimitError("Caller rate limit reached. Try again later.", 429);
   }

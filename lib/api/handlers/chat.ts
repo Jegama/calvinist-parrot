@@ -13,13 +13,15 @@ import {
   HumanMessage,
   SystemMessage,
 } from "@langchain/core/messages";
+import { LangChainTracer } from "@langchain/core/tracers/tracer_langchain";
 import { getMcpGuestWorkflow, getParrotWorkflow } from "@/utils/langChainAgents/mainAgent";
 import { toolsArray } from "@/utils/langChainAgents/tools";
 import { generateConversationName } from "@/utils/generateConversationName";
+import { mcpGuestBudgetMessage } from "@/lib/mcp/guest-budget";
 import { updateUserMemoriesFromConversation } from "@/utils/memoryExtraction";
 import { buildParrotSystemPrompt } from "@/utils/buildParrotSystemPrompt";
 import { getChatActorId, resolveChatActor, type ChatActor } from "@/lib/guest";
-import { browserGuestCannotAccess, browserGuestChatFilter, MCP_CHAT_PREFIX } from "@/lib/mcp/ownership";
+import { browserGuestCannotAccess, browserGuestChatFilter, mcpReadOnlyMessage } from "@/lib/mcp/ownership";
 import { evaluateRetry } from "@/lib/chat-requests";
 import { chatOperationId, pendingVisibleReply, recordChatEvents, recordChatReply, type ChatChannel } from "@/lib/chat-analytics";
 import { recordEngagement } from "@/lib/analytics/engagement-store";
@@ -123,6 +125,7 @@ async function withRequestPersistenceLock<T>(
 type ChatCreationStore = Pick<Prisma.TransactionClient, "chatHistory" | "chatAnalyticsEvent">;
 
 type ChatCreationInput = {
+  startedViaMcp: boolean;
   initialQuestion: string;
   initialAnswer?: string;
   category: string;
@@ -146,6 +149,7 @@ async function findExistingChatCreation(
     },
     select: {
       id: true,
+      startedViaMcp: true,
       category: true,
       subcategory: true,
       issue_type: true,
@@ -195,6 +199,7 @@ function getIdempotentChatCreationResult(
   const expectedMessageCount = input.initialAnswer ? 2 : 1;
 
   const isSameRequest =
+    existing.startedViaMcp === input.startedViaMcp &&
     (!input.clientChatId || input.clientChatId === existing.id) &&
     existing.category === input.category &&
     existing.subcategory === input.subcategory &&
@@ -231,10 +236,10 @@ async function acquireMcpChatLease(tx: Prisma.TransactionClient, chatId: string,
   `;
 }
 
-async function loadChatContext(chatId: string, userId: string, denomination: string) {
+async function loadChatContext(chatId: string, denomination: string, profileUserId?: string) {
   const [userProfile, previousMessages] = await Promise.all([
-    prisma.userProfile.findUnique({
-      where: { appwriteUserId: userId },
+    profileUserId ? prisma.userProfile.findUnique({
+      where: { appwriteUserId: profileUserId },
       select: {
         denomination: true,
         preferredDepth: true,
@@ -247,7 +252,7 @@ async function loadChatContext(chatId: string, userId: string, denomination: str
         ministryContext: true,
         churchInvolvement: true,
       },
-    }),
+    }) : undefined,
     prisma.chatMessage.findMany({
       where: { chatId },
       orderBy: [{ timestamp: "asc" }, { id: "asc" }],
@@ -259,7 +264,7 @@ async function loadChatContext(chatId: string, userId: string, denomination: str
   const systemPrompt = buildParrotSystemPrompt({
     userProfile,
     denominationFallback: denomination,
-    effectiveUserId: userId,
+    effectiveUserId: profileUserId,
   });
   return { previousMessages, systemPrompt };
 }
@@ -290,7 +295,8 @@ export async function executeChatCommand(
   } = command;
 
   const actor = mcpActor ?? await resolveChatActor();
-  const isMcpGuest = channel === "mcp" && actor.kind === "guest";
+  const isMcp = channel === "mcp";
+  const isMcpGuest = isMcp && actor.kind === "guest";
   const effectiveUserId = getChatActorId(actor);
   const resolvedRequestId = requestId?.trim() || crypto.randomUUID();
 
@@ -301,13 +307,16 @@ export async function executeChatCommand(
   if (chatId && stop && requestId?.trim()) {
     const chatRecord = await prisma.chatHistory.findUnique({
       where: { id: chatId },
-      select: { userId: true },
+      select: { userId: true, startedViaMcp: true },
     });
     if (!chatRecord) {
       return NextResponse.json({ error: "Chat not found" }, { status: 404 });
     }
     if (chatRecord.userId !== effectiveUserId) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    if (chatRecord.startedViaMcp && channel !== "mcp") {
+      return NextResponse.json({ error: mcpReadOnlyMessage }, { status: 403 });
     }
 
     const stopResult = await withRequestPersistenceLock(
@@ -377,6 +386,7 @@ export async function executeChatCommand(
   // idempotently replay a chat creation.
   if (effectiveUserId && initialQuestion && !chatId) {
     const creationInput: ChatCreationInput = {
+      startedViaMcp: isMcp,
       initialQuestion,
       initialAnswer,
       category: category || "",
@@ -459,6 +469,7 @@ export async function executeChatCommand(
         data: {
           id: clientChatId ?? undefined,
           userId: effectiveUserId,
+          startedViaMcp: channel === "mcp",
           creationRequestId: resolvedRequestId,
           conversationName,
           category: creationInput.category,
@@ -519,7 +530,7 @@ export async function executeChatCommand(
 
     const chatRecord = await prisma.chatHistory.findUnique({
       where: { id: chatId },
-      select: { userId: true, denomination: true },
+      select: { userId: true, denomination: true, startedViaMcp: true },
     });
 
     if (!chatRecord) {
@@ -530,6 +541,10 @@ export async function executeChatCommand(
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
+    if (chatRecord.startedViaMcp && channel !== "mcp") {
+      return NextResponse.json({ error: mcpReadOnlyMessage }, { status: 403 });
+    }
+
     // The browser can submit a follow-up while its visibility receipt is still in flight.
     // Confirm the same verified operation first so network ordering cannot reverse the steps.
     const visible = channel === "web" && request.headers.get("x-parrot-visible-operation");
@@ -538,9 +553,8 @@ export async function executeChatCommand(
       if (pending === visible) await recordEngagement("chat", "reply_visible", visible);
     }
 
-    // All channels can continue an account's saved MCP conversation. Hold the
-    // same lease from submission until the stream has persisted its last event.
-    const holder = chatId.startsWith(MCP_CHAT_PREFIX) ? crypto.randomUUID() : undefined;
+    // Hold the MCP lease until the stream has persisted its last event.
+    const holder = chatRecord.startedViaMcp ? crypto.randomUUID() : undefined;
     // Finish generation before a crashed worker's five-minute lease can expire.
     const signal = holder ? AbortSignal.any([request.signal, AbortSignal.timeout(240_000)]) : request.signal;
     let leaseReleased = false;
@@ -632,7 +646,7 @@ export async function executeChatCommand(
     };
 
     const { previousMessages, systemPrompt: newParrotSysPrompt } =
-      await loadChatContext(chatId, resolvedUserId, resolvedDenomination).catch(async error => {
+      await loadChatContext(chatId, resolvedDenomination, isMcp ? undefined : resolvedUserId).catch(async error => {
         await releaseLease();
         throw error;
       });
@@ -772,6 +786,13 @@ export async function executeChatCommand(
             },
             controller,
           );
+          if (isMcpGuest) {
+            // Replay needs only the citations exposed by the MCP adapter.
+            if (normalizedToolName === "Theological Research" || normalizedToolName === "CCEL Retrieval") {
+              enqueueMessage("tool_summary", JSON.stringify({ toolName: normalizedToolName, content }));
+            }
+            return;
+          }
           enqueueMessage("tool_summary", JSON.stringify({ toolName: normalizedToolName, content, raw }));
           // Keep naming context lean and human-readable, avoid large raw payloads.
           conversationMessages.push({
@@ -865,14 +886,19 @@ export async function executeChatCommand(
             const parrotHistory = buildParrotHistory(conversationMessages, newParrotSysPrompt);
 
             // Start streaming LLM response using .stream() API with multiple modes
-            const workflow = isMcpGuest ? await getMcpGuestWorkflow() : await getParrotWorkflow();
+            const workflow = await (isMcpGuest ? getMcpGuestWorkflow() : getParrotWorkflow(isMcp ? "none" : "account"));
             const eventStream = await workflow.stream(
               { messages: parrotHistory },
               {
                 streamMode: ["updates", "messages", "custom"],
+                // LangChain propagates the turn's usage context through its run tree.
+                // Keep that tree local to this call by discarding trace creates and updates.
+                ...(isMcp && { callbacks: [new LangChainTracer({
+                  client: { async createRun() {}, async updateRun() {} },
+                })] }),
                 configurable: {
                   thread_id: capturedChatId,
-                  userId: capturedUserId,
+                  ...(!isMcp && { userId: capturedUserId }),
                   chatUsage,
                 },
                 signal,
@@ -900,7 +926,7 @@ export async function executeChatCommand(
                   const key = canonicalToolKey(customData.toolName);
                   customSummaryByTool.set(key, customData.content);
                 } else {
-                  console.log("⚠️ Unknown custom event format:", customData);
+                  console.warn("Unknown chat tool progress event");
                 }
                 continue;
               }
@@ -1050,10 +1076,11 @@ export async function executeChatCommand(
             if (generationStopped) {
               enqueueMessage("system_stopped", "Response stopped by the user.");
             } else {
-              const failureMessage = "We couldn't finish this response.";
+              const failureMessage = (isMcpGuest && error instanceof Error && mcpGuestBudgetMessage(error.message))
+                || "We couldn't finish this response.";
               enqueueMessage("system_error", failureMessage);
               sendError(
-                error,
+                isMcp ? undefined : error,
                 "parrot_response",
                 controller,
                 capturedRequestId,
@@ -1073,7 +1100,7 @@ export async function executeChatCommand(
               persistedTerminalState = await persistPendingMessages();
             } catch (retryError) {
               sendError(
-                retryError,
+                isMcp ? undefined : retryError,
                 "persist_messages",
                 controller,
                 capturedRequestId,
@@ -1120,13 +1147,13 @@ export async function executeChatCommand(
               );
             }
           } catch (error) {
-            console.error("Conversation naming failed:", error);
+            console.error("Conversation naming failed:", isMcp ? capturedRequestId : error);
             // Non-fatal: continue to close stream even if naming fails
           }
 
           // Keep the request alive for memory extraction and its usage receipt after streaming.
           if (
-            !isMcpGuest &&
+            !isMcp &&
             persistedTerminalState === "completed" &&
             capturedUserId &&
             parrotReply.trim()
@@ -1162,11 +1189,11 @@ export async function executeChatCommand(
               await persistPendingMessages().catch((persistError) => {
                 console.error(
                   "Failed to persist request failure:",
-                  persistError,
+                  isMcp ? capturedRequestId : persistError,
                 );
               });
             }
-            sendError(error, "general", controller, capturedRequestId);
+            sendError(isMcp ? undefined : error, "general", controller, capturedRequestId);
           }
         } finally {
           await releaseLease();
@@ -1214,7 +1241,7 @@ export async function executeGetChat(
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
   const [profile, messages] = await Promise.all([
-    prisma.userProfile.findUnique({
+    chat.startedViaMcp ? null : prisma.userProfile.findUnique({
       where: { appwriteUserId: chat.userId },
       select: { denomination: true },
     }),
@@ -1304,6 +1331,7 @@ export async function executeGetChat(
   }
 
   const response = NextResponse.json(parsedResponse.data);
+  if (options.website) response.headers.set("X-Parrot-Chat-Origin", chat.startedViaMcp ? "mcp" : "other");
   if (options.website && messages.some(row => row.sender === "parrot" && row.requestId)) {
     const operation = await pendingVisibleReply(chatId, prisma).catch(() => undefined);
     if (!operation) return response;

@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.0 — November 29, 2026
+
+- **Before deploying 3.0.0**, run the Deploy Prisma Migrations workflow against the target database. Apply `20261129000000_mcp_chat_origin` followed by `20261129000200_mcp_guest_budget`. Set `CRON_SECRET` in the target Vercel environment so the scheduled guest transcript cleanup can authenticate.
+- Saved MCP conversations are read-only on the Parrot website. Owners can read or delete them there and continue them in an authorized MCP client using the original conversation reference. Ordinary website chats still support follow-ups.
+- Claude users can connect to the guest-only server at `/api/mcp/claude` for cited answers and church searches. Direct integrations keep `/api/mcp`. MCP excludes account profile recall and extraction. Guest retries are available for 24 hours, and scheduled cleanup covers older anonymous transcripts. [#144](https://github.com/Jegama/calvinist-parrot/pull/144)
+
 ## 2.7.1 — November 27, 2026
 
 - Parrot accepts ChatGPT’s default OAuth scope request and omits email access when approving the connection. [#132](https://github.com/Jegama/calvinist-parrot/pull/132)

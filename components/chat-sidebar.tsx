@@ -170,8 +170,13 @@ export function AppSidebar({
                           prefetch={false}
                           title={`${chat.conversationName || "Unnamed Conversation"} — ${dateFormatter.format(new Date(chat.modifiedAt))}`}
                         >
-                          <span className="line-clamp-2 whitespace-normal break-words text-start leading-snug">
-                            {chat.conversationName || "Unnamed Conversation"}
+                          <span className="min-w-0 text-start leading-snug">
+                            <span className="line-clamp-2 whitespace-normal break-words">
+                              {chat.conversationName || "Unnamed Conversation"}
+                            </span>
+                            {chat.startedViaMcp && (
+                              <span className="block text-xs font-medium">Read-only · Started via MCP</span>
+                            )}
                           </span>
                         </Link>
                       </SidebarMenuButton>
@@ -185,13 +190,15 @@ export function AppSidebar({
                           </SidebarMenuAction>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="max-w-64">
-                          <DropdownMenuItem
-                            className="whitespace-normal"
-                            onSelect={() => openRename(chat)}
-                          >
-                            <Pencil className="h-4 w-4" />
-                            Rename
-                          </DropdownMenuItem>
+                          {!chat.startedViaMcp && (
+                            <DropdownMenuItem
+                              className="whitespace-normal"
+                              onSelect={() => openRename(chat)}
+                            >
+                              <Pencil className="h-4 w-4" />
+                              Rename
+                            </DropdownMenuItem>
+                          )}
                           <DropdownMenuItem
                             className="whitespace-normal text-destructive focus:text-destructive"
                             onSelect={() => setPendingAction({ type: "delete", chat })}
