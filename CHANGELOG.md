@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.1 — December 3, 2026
+
+- Dialogs stay horizontally centered as they open and close. This restores the subtle motion used before the Tailwind 4 upgrade. [#146](https://github.com/Jegama/calvinist-parrot/pull/146)
+
 ## 3.0.0 — November 29, 2026
 
 - **Before deploying 3.0.0**, run the Deploy Prisma Migrations workflow against the target database. Apply `20261129000000_mcp_chat_origin` followed by `20261129000200_mcp_guest_budget`. Set `CRON_SECRET` in the target Vercel environment so the scheduled guest transcript cleanup can authenticate.
