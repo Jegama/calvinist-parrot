@@ -131,7 +131,7 @@ urllib3==2.8.0
     # via
     #   appwrite
     #   requests
-websockets==16.1.1
+websockets==17.4
     # via google-genai
 wheel==0.47.0
     # via pip-tools
