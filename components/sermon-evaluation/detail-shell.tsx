@@ -360,7 +360,7 @@ function SermonDetail({
                 <AggregateFeedback evaluation={evaluation} />
               )}
 
-              <Tabs defaultValue="coaching" className="space-y-4">
+              <Tabs defaultValue="coaching" className="following-child:mt-4">
                 <TabsList className="h-auto max-w-full justify-start overflow-x-auto">
                   <TabsTrigger value="coaching">Coaching</TabsTrigger>
                   <TabsTrigger value="rubric">Rubric · {SERMON_CRITERIA_COUNT} criteria</TabsTrigger>

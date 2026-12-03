@@ -88,7 +88,7 @@ export function ChurchFiltersBar({
       </CardHeader>
       <CardContent className="space-y-6">
         {/* View Mode Toggle */}
-        <div className="space-y-2">
+        <div className="following-child:mt-2">
           <Label>View Mode</Label>
           <div className="inline-flex w-full rounded-md border border-border bg-muted/30 p-1">
             <Button
@@ -115,7 +115,7 @@ export function ChurchFiltersBar({
         <Separator />
 
         {/* State Filter */}
-        <div className="space-y-2">
+        <div className="following-child:mt-2">
           <Label htmlFor="state-filter">State</Label>
           <Select value={stateValue} onValueChange={handleStateChange}>
             <SelectTrigger id="state-filter">
@@ -132,13 +132,13 @@ export function ChurchFiltersBar({
         </div>
 
         {/* City Filter */}
-        <div className="space-y-2">
+        <div className="following-child:mt-2">
           <Label htmlFor="city-filter">City</Label>
           <Input id="city-filter" value={cityValue} onChange={handleCityChange} placeholder="e.g., Houston" />
         </div>
 
         {/* Denomination Filter */}
-        <div className="space-y-2">
+        <div className="following-child:mt-2">
           <Label htmlFor="denomination-filter">Denomination</Label>
           <Select value={denominationValue} onValueChange={handleDenominationChange}>
             <SelectTrigger id="denomination-filter">
@@ -155,7 +155,7 @@ export function ChurchFiltersBar({
         </div>
 
         {/* Status Filter - replaces Confessional */}
-        <div className="space-y-2">
+        <div className="following-child:mt-2">
           <Label htmlFor="status-filter">Church Status</Label>
           <Select value={statusValue} onValueChange={handleStatusChange}>
             <SelectTrigger id="status-filter">

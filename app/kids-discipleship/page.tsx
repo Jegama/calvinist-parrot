@@ -210,7 +210,7 @@ export default function KidsDiscipleshipPage() {
           <Tabs
             value={currentChildId || undefined}
             onValueChange={handleChildSelect}
-            className="space-y-6"
+            className="following-child:mt-6"
           >
             {/* Child tabs */}
             <TabsList className="flex flex-nowrap overflow-x-auto h-auto gap-3 bg-transparent p-0 mb-8 w-full justify-start pb-2 -mx-4 px-4 sm:mx-0 sm:px-0">

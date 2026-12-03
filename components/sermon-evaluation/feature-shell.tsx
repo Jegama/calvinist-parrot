@@ -178,7 +178,7 @@ export function SermonEvaluationFeature() {
           ) : !capabilitiesQuery.data?.hasAccess ? (
             <AccessDenied />
           ) : user ? (
-            <Tabs value={tab} onValueChange={setTab} className="space-y-6">
+            <Tabs value={tab} onValueChange={setTab} className="following-child:mt-6">
               <div className="flex items-center justify-between gap-4 overflow-x-auto">
                 <TabsList className="h-10">
                   <TabsTrigger value="dashboard" className="gap-2">

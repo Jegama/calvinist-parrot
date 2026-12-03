@@ -263,7 +263,7 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
               <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider border-b pb-2">Household Practice Plan</h4>
 
               <div className="grid gap-6 sm:grid-cols-2">
-                <div className="p-5 rounded-xl border border-accent/20 bg-accent/5 space-y-3">
+                <div className="p-5 rounded-xl border border-accent/20 bg-accent/5 following-child:mt-3">
                   <Label htmlFor="emphasize" className="text-xs font-bold uppercase tracking-wider text-accent">Emphasize</Label>
                   <Textarea
                     id="emphasize"
@@ -274,7 +274,7 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
                     className="bg-input-bg resize-none"
                   />
                 </div>
-                <div className="p-5 rounded-xl border border-warning/40 bg-warning/10 space-y-3">
+                <div className="p-5 rounded-xl border border-warning/40 bg-warning/10 following-child:mt-3">
                   <Label htmlFor="watchFor" className="text-xs font-bold uppercase tracking-wider text-warning-foreground/80">Watch For</Label>
                   <Textarea
                     id="watchFor"
@@ -288,7 +288,7 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
               </div>
 
               <div className="grid gap-6 sm:grid-cols-2">
-                <div className="p-5 rounded-xl border border-success/20 bg-success/5 space-y-3">
+                <div className="p-5 rounded-xl border border-success/20 bg-success/5 following-child:mt-3">
                   <Label htmlFor="encourage" className="text-xs font-bold uppercase tracking-wider text-success">Encourage (Blessings)</Label>
                   <Textarea
                     id="encourage"
@@ -302,7 +302,7 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
                     Biblical Basis: <BibleVerse reference="Ephesians 6:2-3" /> — Harvest of obedience
                   </p>
                 </div>
-                <div className="p-5 rounded-xl border border-destructive/20 bg-destructive/5 space-y-3">
+                <div className="p-5 rounded-xl border border-destructive/20 bg-destructive/5 following-child:mt-3">
                   <Label htmlFor="correct" className="text-xs font-bold uppercase tracking-wider text-destructive">Correct (Consequences)</Label>
                   <Textarea
                     id="correct"

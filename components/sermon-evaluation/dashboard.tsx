@@ -182,11 +182,11 @@ export function SermonDashboard({
               <SelectItem value="enabled">Adjustment on</SelectItem>
               <SelectItem value="disabled">Adjustment off</SelectItem>
             </FilterSelect>
-            <div className="space-y-2">
+            <div className="following-child:mt-2">
               <Label htmlFor="sermon-date-from">Preached from</Label>
               <Input id="sermon-date-from" type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} />
             </div>
-            <div className="space-y-2">
+            <div className="following-child:mt-2">
               <Label htmlFor="sermon-date-to">Preached through</Label>
               <Input id="sermon-date-to" type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} />
             </div>
@@ -385,7 +385,7 @@ function FilterSelect({
 }) {
   const id = `sermon-filter-${label.toLowerCase().replaceAll(" ", "-")}`;
   return (
-    <div className="space-y-2">
+    <div className="following-child:mt-2">
       <Label htmlFor={id}>{label}</Label>
       <Select value={value} onValueChange={onValueChange}>
         <SelectTrigger id={id}>

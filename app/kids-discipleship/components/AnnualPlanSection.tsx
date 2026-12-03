@@ -387,7 +387,7 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
             </div>
 
             {/* Theme Verse */}
-            <div className="p-5 rounded-xl border bg-card/50 space-y-3">
+            <div className="p-5 rounded-xl border bg-card/50 following-child:mt-3">
               <Label htmlFor="themeVerse" className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">
                 <ScrollText className="h-4 w-4" />
                 Theme Verse Reference (Optional)

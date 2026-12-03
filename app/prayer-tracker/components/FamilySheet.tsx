@@ -108,7 +108,7 @@ export function FamilySheet({
               />
             )}
           </div>
-          <div className="space-y-2">
+          <div className="following-child:mt-2">
             <label className="text-xs font-medium text-muted-foreground" htmlFor="family-last-prayed">
               Last prayed on
             </label>

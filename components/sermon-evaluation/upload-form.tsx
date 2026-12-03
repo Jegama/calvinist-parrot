@@ -541,7 +541,7 @@ export function SermonUploadForm({
       </CardHeader>
       <CardContent className="pt-6">
         <form onSubmit={handleSubmit} className="space-y-6">
-          <div className="space-y-2">
+          <div className="following-child:mt-2">
             <Label htmlFor="sermon-audio">Sermon audio</Label>
             <Input
               ref={inputRef}
@@ -621,7 +621,7 @@ export function SermonUploadForm({
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-2 sm:col-span-2">
+            <div className="following-child:mt-2 sm:col-span-2">
               <Label htmlFor="sermon-title">Sermon title</Label>
               <Input
                 id="sermon-title"
@@ -633,7 +633,7 @@ export function SermonUploadForm({
                 required
               />
             </div>
-            <div className="space-y-2">
+            <div className="following-child:mt-2">
               <Label htmlFor="sermon-preacher">Preacher</Label>
               <PreacherCombobox
                 preachers={preachers}
@@ -663,7 +663,7 @@ export function SermonUploadForm({
                 </p>
               )}
             </div>
-            <div className="space-y-2">
+            <div className="following-child:mt-2">
               <Label htmlFor="sermon-date">Date preached</Label>
               <div className="relative">
                 <CalendarDays className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
@@ -760,7 +760,7 @@ export function SermonUploadForm({
                   </span>
                 </label>
                 {preset === "CUSTOM" && (
-                  <div className="mt-3 max-w-xs space-y-2 pl-7">
+                  <div className="mt-3 max-w-xs following-child:mt-2 pl-7">
                     <Label htmlFor="custom-runs">Scoring runs</Label>
                     <Select
                       value={String(customRuns)}

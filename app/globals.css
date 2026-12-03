@@ -7,6 +7,8 @@
 @plugin "tailwindcss-animate";
 
 @custom-variant dark (&:where(.dark, .dark *));
+/* Keep the gap on the following control when an inline label or hidden tab precedes it. */
+@custom-variant following-child (& > :not([hidden]) ~ :not([hidden]));
 
 @theme inline {
   --color-background: hsl(var(--background));
