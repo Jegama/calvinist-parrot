@@ -3,6 +3,7 @@
 ## 3.0.1 — December 3, 2026
 
 - Dialogs stay horizontally centered as they open and close. This restores the subtle motion used before the Tailwind 4 upgrade. [#146](https://github.com/Jegama/calvinist-parrot/pull/146)
+- Annual-plan editor headings regain their original spacing above the fields in all four sections. [#147](https://github.com/Jegama/calvinist-parrot/pull/147)
 
 ## 3.0.0 — November 29, 2026
 
