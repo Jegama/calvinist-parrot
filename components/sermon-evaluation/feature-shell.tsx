@@ -178,7 +178,7 @@ export function SermonEvaluationFeature() {
           ) : !capabilitiesQuery.data?.hasAccess ? (
             <AccessDenied />
           ) : user ? (
-            <Tabs value={tab} onValueChange={setTab} className="space-y-6">
+            <Tabs value={tab} onValueChange={setTab} className="following-child:mt-6">
               <div className="flex items-center justify-between gap-4 overflow-x-auto">
                 <TabsList className="h-10">
                   <TabsTrigger value="dashboard" className="gap-2">
@@ -287,7 +287,7 @@ function AccessDenied() {
               Request access by email
             </a>
           </Button>
-          <p className="mt-3 break-words text-xs text-muted-foreground">
+          <p className="mt-3 wrap-break-word text-xs text-muted-foreground">
             contact@calvinistparrotministries.org
           </p>
         </div>

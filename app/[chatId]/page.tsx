@@ -767,7 +767,7 @@ function ChatPageContent() {
             ) : null}
           </div>
 
-          <div className="shrink-0 border-t border-border/70 bg-background/95 px-3 py-3 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-6">
+          <div className="shrink-0 border-t border-border/70 bg-background/95 px-3 py-3 backdrop-blur-sm supports-backdrop-filter:bg-background/80 sm:px-6">
             <div className="mx-auto w-full max-w-4xl">
               {readOnly ? (
                 <div className="text-sm">

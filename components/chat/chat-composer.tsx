@@ -112,11 +112,11 @@ export function ChatComposer({
           dir="auto"
           disabled={isLoading || isSubmitting || isStreaming}
           className={cn(
-            "resize-none border-input bg-input-bg text-base leading-relaxed shadow-none",
+            "resize-none border-input bg-input-bg text-base/relaxed shadow-none md:text-sm/5",
             layout === "inline" ? "flex-1" : "w-full shrink-0",
             size === "hero"
-              ? "min-h-36 max-h-[60vh] px-4 py-4 sm:text-base"
-              : "min-h-12 max-h-[200px] sm:min-h-[72px] sm:text-sm [@media(max-height:500px)]:min-h-12",
+              ? "min-h-36 max-h-[60vh] px-4 py-4 sm:text-base/6"
+              : "min-h-12 max-h-[200px] sm:min-h-[72px] sm:text-sm/5 [@media(max-height:500px)]:min-h-12",
           )}
         />
         {isStreaming ? (

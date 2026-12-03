@@ -34,7 +34,7 @@ function PeriodOverview({ report }: { report: AnalyticsReport }) {
             <div key={key} className="flex flex-col rounded-lg border bg-card p-5 text-card-foreground">
               <dt className="text-sm font-medium">{label}</dt>
               <dd className="mt-auto pt-2 text-4xl font-semibold tracking-tight tabular-nums">{numberLabel(current)}</dd>
-              {detail && <dd className="mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">{detail}</dd>}
+              {detail && <dd className="mt-1 text-sm text-muted-foreground wrap-anywhere">{detail}</dd>}
             </div>
           );
         })}
@@ -123,7 +123,7 @@ function ChatBreakdown({ metrics }: { metrics: AnalyticsReport["metrics"] }) {
         </p>
       </div>
       <div className="rounded-lg border bg-card p-2 sm:p-4">
-        <Table className="min-w-[35rem] tabular-nums">
+        <Table className="min-w-140 tabular-nums">
           <TableHeader>
             <TableRow>
               <TableHead scope="col">Channel</TableHead>

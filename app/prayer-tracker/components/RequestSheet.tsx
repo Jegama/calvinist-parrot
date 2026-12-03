@@ -70,7 +70,7 @@ export function RequestSheet({
             value={sheetState.linkedToFamily}
             onValueChange={(linkedToFamily) => onUpdate({ linkedToFamily })}
           />
-          <div className="space-y-2">
+          <div className="following-child:mt-2">
             <label className="text-xs font-medium text-muted-foreground" htmlFor="request-last-prayed">
               Last prayed on
             </label>

@@ -168,7 +168,7 @@ export function ChurchList({ items, page, pageSize, total, loading, onPageChange
                 return (
                   <Card
                     key={church.id}
-                    className="cursor-pointer transition bg-card shadow-sm hover:border-primary hover:shadow-md"
+                    className="cursor-pointer transition bg-card shadow-xs hover:border-primary hover:shadow-md"
                     onClick={() => onSelect(church)}
                   >
                     <CardHeader className="space-y-1.5">

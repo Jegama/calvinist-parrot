@@ -227,7 +227,7 @@ export function RequestsSection({
                   <div
                     key={item.id}
                     className={joinClassNames(
-                      "rounded-xl border border-border/60 bg-card px-4 py-3 shadow-sm transition-colors hover:border-primary/40",
+                      "rounded-xl border border-border/60 bg-card px-4 py-3 shadow-xs transition-colors hover:border-primary/40",
                       isAnswered ? "ring-1 ring-primary/40" : ""
                     )}
                   >

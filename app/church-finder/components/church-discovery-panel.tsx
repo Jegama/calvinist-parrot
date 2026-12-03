@@ -302,7 +302,7 @@ export function ChurchDiscoveryPanel({ onChurchCreated, onChurchView }: ChurchDi
   };
 
   return (
-    <Card className="border border-border bg-card shadow-sm">
+    <Card className="border border-border bg-card shadow-xs">
       <CardHeader>
         <CardTitle className="text-xl font-semibold text-foreground">Discover and add churches</CardTitle>
         <CardDescription>
@@ -357,7 +357,7 @@ export function ChurchDiscoveryPanel({ onChurchCreated, onChurchView }: ChurchDi
             </a>
             .
           </p>
-          <div className="grid gap-3 md:grid-cols-[2fr,1fr,auto]">
+          <div className="grid gap-3 md:grid-cols-[2fr_1fr_auto]">
             <Input
               value={city}
               onChange={(event) => setCity(event.target.value)}
@@ -380,14 +380,14 @@ export function ChurchDiscoveryPanel({ onChurchCreated, onChurchView }: ChurchDi
           </div>
           {searchError ? <p className="text-sm text-red-500">{searchError}</p> : null}
           {searchResults.length > 0 ? (
-            <div className="rounded-md border border-border bg-muted/30 p-3 text-sm shadow-sm">
+            <div className="rounded-md border border-border bg-muted/30 p-3 text-sm shadow-xs">
               <p className="mb-3 font-semibold text-foreground">
                 Found {searchResults.length} {searchResults.length === 1 ? "result" : "results"}
               </p>
               <ul className="space-y-3">
                 {existingChurchIds.size > 0 && <ChurchObservation step="results_viewed" />}
                 {searchResults.map((result) => (
-                  <li key={result.id} className="rounded-md border border-border bg-card shadow-sm p-3 space-y-2">
+                  <li key={result.id} className="rounded-md border border-border bg-card shadow-xs p-3 space-y-2">
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex-1 min-w-0">
                         <p className="font-medium text-foreground">{result.name}</p>
@@ -447,7 +447,7 @@ export function ChurchDiscoveryPanel({ onChurchCreated, onChurchView }: ChurchDi
             <section className="space-y-3">
               <h3 className="text-base font-semibold text-foreground">Admin Actions</h3>
               <Alert className="bg-primary/5 border-primary/20 dark:bg-primary/10 dark:border-primary/30">
-                <Info className="h-4 w-4 !text-primary" />
+                <Info className="h-4 w-4 text-primary!" />
                 <AlertTitle className="text-primary font-semibold">Bulk Re-evaluate All Churches</AlertTitle>
                 <AlertDescription className="space-y-3">
                   <p className="text-foreground/80">
@@ -456,7 +456,7 @@ export function ChurchDiscoveryPanel({ onChurchCreated, onChurchView }: ChurchDi
                   </p>
 
                   {bulkProgress && (
-                    <div className="rounded-md border border-primary/30 bg-card p-4 space-y-3 shadow-sm">
+                    <div className="rounded-md border border-primary/30 bg-card p-4 space-y-3 shadow-xs">
                       <div className="flex items-center justify-between">
                         <span className="font-medium text-foreground">
                           Progress: {bulkProgress.current} / {bulkProgress.total}

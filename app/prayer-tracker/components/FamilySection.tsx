@@ -221,7 +221,7 @@ export function FamilySection({
             <p className="text-sm text-muted-foreground">Tap a card for details.</p>
           </div>
           <div className="grid gap-3 sm:grid-cols-2 sm:items-end">
-            <label className="space-y-1 text-sm font-medium">
+            <label className="following-child:mt-1 text-sm font-medium">
               <span>Search families</span>
               <span className="relative block">
                 <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -268,7 +268,7 @@ export function FamilySection({
                   <div
                     key={family.id}
                     className={joinClassNames(
-                      "rounded-xl border border-border/60 bg-card p-4 shadow-sm transition-colors hover:border-primary/40",
+                      "rounded-xl border border-border/60 bg-card p-4 shadow-xs transition-colors hover:border-primary/40",
                       isArchived ? "opacity-75" : ""
                     )}
                   >

@@ -265,7 +265,7 @@ export function PrayerFocusSection({
               <p className="text-sm">Start logging parenting moments to generate prayer focus.</p>
             </div>
           ) : (
-            <Tabs defaultValue="needs" className="space-y-4">
+            <Tabs defaultValue="needs" className="following-child:mt-4">
               <TabsList className="grid w-full grid-cols-2">
                 <TabsTrigger value="needs" className="flex items-center gap-2">
                   <AlertCircle className="h-4 w-4 status-text--warning" />

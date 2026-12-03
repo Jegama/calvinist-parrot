@@ -49,7 +49,7 @@ export default function FeatureTable({ features, period, generatedAt }: Pick<Ana
       </div>
       <p id="pageview-coverage" className="text-sm text-muted-foreground">Anonymous website pageviews · {features.pageviewCoverage}</p>
       <div className="rounded-lg border bg-card p-2 sm:p-4">
-        <Table className="min-w-[60rem] tabular-nums">
+        <Table className="min-w-240 tabular-nums">
           <TableHeader>
             <TableRow>
               <TableHead scope="col">Feature</TableHead>

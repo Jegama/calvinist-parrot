@@ -832,7 +832,7 @@ export default function JournalPage() {
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              className="pl-10 bg-card border-border shadow-sm"
+              className="pl-10 bg-card border-border shadow-xs"
             />
           </div>
           {selectedTags.length > 0 && (

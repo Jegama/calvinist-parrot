@@ -943,7 +943,7 @@ function LogCard({
   return (
     <div
       className={`p-5 rounded-xl border ${
-        isNew ? "border-accent bg-accent/5" : "bg-card shadow-sm"
+        isNew ? "border-accent bg-accent/5" : "bg-card shadow-xs"
       }`}
     >
       <div className="mb-3 flex items-start justify-between gap-3">

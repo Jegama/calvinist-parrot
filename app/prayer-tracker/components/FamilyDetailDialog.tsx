@@ -86,7 +86,7 @@ export function FamilyDetailDialog({
                   const isAnswered = request.status === "ANSWERED";
 
                   return (
-                    <div key={request.id} className="rounded-lg border border-border bg-card p-4 shadow-sm">
+                    <div key={request.id} className="rounded-lg border border-border bg-card p-4 shadow-xs">
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex-1 space-y-1">
                           <p className="text-sm font-semibold">{request.requestText}</p>

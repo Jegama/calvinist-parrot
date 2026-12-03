@@ -239,12 +239,12 @@ export function ChurchDetailDialog({
               <div
                 className={cn(
                   "items-start gap-2 sm:gap-4",
-                  church.confessionAdopted ? "grid grid-cols-[minmax(0,1fr),auto]" : "grid grid-cols-1",
-                  "lg:grid-cols-[1fr,auto]"
+                  church.confessionAdopted ? "grid grid-cols-[minmax(0,1fr)_auto]" : "grid grid-cols-1",
+                  "lg:grid-cols-[1fr_auto]"
                 )}
               >
                 <DialogHeader className={cn("flex-1 text-left", !church.confessionAdopted && "pr-12 sm:pr-0")}>
-                  <DialogTitle className="text-xl font-semibold text-foreground sm:text-2xl break-words leading-tight">
+                  <DialogTitle className="text-xl font-semibold text-foreground sm:text-2xl wrap-break-word leading-tight">
                     {church.name}
                   </DialogTitle>
                   <DialogDescription className="text-sm">
@@ -323,7 +323,7 @@ export function ChurchDetailDialog({
                   className={cn(
                     STATUS_CONFIG[displayStatus].bgColor,
                     STATUS_CONFIG[displayStatus].borderColor,
-                    "shadow-sm"
+                    "shadow-xs"
                   )}
                 >
                   {(() => {
@@ -352,7 +352,7 @@ export function ChurchDetailDialog({
                   </p>
                   <div className="space-y-4">
                     {falseDoctrine.map((key) => (
-                      <div key={key} className="rounded-md border border-destructive/30 bg-background p-3 shadow-sm">
+                      <div key={key} className="rounded-md border border-destructive/30 bg-background p-3 shadow-xs">
                         <p className="mb-2 font-semibold text-destructive">❌ {CORE_LABELS[key]}</p>
                         <div className="space-y-2 text-sm">
                           <p className="text-foreground">
@@ -382,7 +382,7 @@ export function ChurchDetailDialog({
                       return (
                         <div
                           key={badge}
-                          className="rounded-md border border-destructive/30 bg-background p-3 shadow-sm"
+                          className="rounded-md border border-destructive/30 bg-background p-3 shadow-xs"
                         >
                           <p className="mb-2 font-semibold text-destructive">{badge}</p>
                           <p className="text-sm text-foreground/80">
@@ -407,7 +407,7 @@ export function ChurchDetailDialog({
                     <p className="text-sm font-medium status-text--warning">
                       The available church statements and adopted confession do not establish every required essential doctrine.
                     </p>
-                    <div className="rounded-md border border-destructive/30 bg-background p-4 shadow-sm">
+                    <div className="rounded-md border border-destructive/30 bg-background p-4 shadow-xs">
                       <div className="flex items-center justify-between mb-3">
                         <p className="font-semibold text-foreground">Essentials supported by published beliefs:</p>
                         <p className="text-2xl font-bold status-text--warning">
@@ -484,7 +484,7 @@ export function ChurchDetailDialog({
               <section className="space-y-4">
                 <h3 className="text-lg font-semibold text-foreground">Church Information</h3>
 
-                <div className="grid gap-6 overflow-hidden rounded-lg border border-border bg-card shadow-sm p-4 lg:grid-cols-2">
+                <div className="grid gap-6 overflow-hidden rounded-lg border border-border bg-card shadow-xs p-4 lg:grid-cols-2">
                   <div className="min-w-0 space-y-3 text-sm">
                     <p className="flex flex-col gap-1 sm:flex-row sm:gap-2">
                       <span className="font-medium text-muted-foreground">Website:</span>{" "}
@@ -492,12 +492,12 @@ export function ChurchDetailDialog({
                         href={church.website}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="break-words text-primary underline-offset-2 hover:underline"
+                        className="wrap-break-word text-primary underline-offset-2 hover:underline"
                       >
                         {church.website}
                       </a>
                     </p>
-                    <p className="break-words">
+                    <p className="wrap-break-word">
                       <span className="font-medium text-muted-foreground">Email:</span>{" "}
                       <span>{church.email ?? "Unavailable"}</span>
                     </p>
@@ -506,7 +506,7 @@ export function ChurchDetailDialog({
                     </p>
                   </div>
                   <div className="min-w-0 space-y-3 text-sm">
-                    <p className="break-words">
+                    <p className="wrap-break-word">
                       <span className="font-medium text-muted-foreground">Denomination:</span>{" "}
                       {church.denomination.label ?? "Unknown"}
                     </p>
@@ -527,7 +527,7 @@ export function ChurchDetailDialog({
                     <h4 className="text-base font-semibold text-foreground">Addresses</h4>
                     <div className="grid gap-3 md:grid-cols-2">
                       {church.addresses.map((address) => (
-                        <div key={address.id} className="rounded-md border border-border bg-card shadow-sm p-3 text-sm">
+                        <div key={address.id} className="rounded-md border border-border bg-card shadow-xs p-3 text-sm">
                           <p className="font-medium text-foreground">
                             {address.street1}
                             {address.street2 ? `, ${address.street2}` : ""}
@@ -580,7 +580,7 @@ export function ChurchDetailDialog({
                 <section className="space-y-4">
                   {/* Core Doctrines - Collapsible */}
                   <Collapsible open={coreDoctrinesOpen} onOpenChange={setCoreDoctrinesOpen}>
-                    <CollapsibleTrigger className="flex w-full items-center justify-between rounded-lg border border-border bg-card p-4 hover:bg-muted/20 shadow-sm">
+                    <CollapsibleTrigger className="flex w-full items-center justify-between rounded-lg border border-border bg-card p-4 hover:bg-muted/20 shadow-xs">
                       <div className="text-left">
                         <h3 className="text-lg font-semibold text-foreground">Core Doctrines</h3>
                         <p className="text-sm text-muted-foreground">
@@ -608,7 +608,7 @@ export function ChurchDetailDialog({
                                 ? "border-emerald-300 bg-emerald-100/70 dark:border-emerald-800 dark:bg-emerald-950/20"
                                 : value === "false"
                                   ? "border-red-300 bg-red-100/70 dark:border-red-800 dark:bg-red-950/20"
-                                  : "border-border bg-card shadow-sm"
+                                  : "border-border bg-card shadow-xs"
                             )}
                           >
                             <div className="mb-2 flex items-start justify-between">
@@ -673,7 +673,7 @@ export function ChurchDetailDialog({
                   {(Object.keys(evaluation.secondary ?? {}).length > 0 ||
                     Object.keys(evaluation.tertiary ?? {}).length > 0) && (
                       <Collapsible open={otherDoctrinesOpen} onOpenChange={setOtherDoctrinesOpen}>
-                        <CollapsibleTrigger className="flex w-full items-center justify-between rounded-lg border border-border bg-card p-4 hover:bg-muted/20 shadow-sm">
+                        <CollapsibleTrigger className="flex w-full items-center justify-between rounded-lg border border-border bg-card p-4 hover:bg-muted/20 shadow-xs">
                           <div className="text-left">
                             <h3 className="text-lg font-semibold text-foreground">Other Doctrines</h3>
                             <p className="text-sm text-muted-foreground">
@@ -690,7 +690,7 @@ export function ChurchDetailDialog({
                         <CollapsibleContent className="mt-4">
                           <div className="grid gap-4 md:grid-cols-2">
                             {Object.keys(evaluation.secondary ?? {}).length > 0 && (
-                              <div className="space-y-2 rounded-md border border-border bg-card shadow-sm p-4">
+                              <div className="space-y-2 rounded-md border border-border bg-card shadow-xs p-4">
                                 <h4 className="text-base font-semibold text-foreground">Doctrines</h4>
                                 <ul className="space-y-2 text-sm">
                                   {Object.entries(evaluation.secondary ?? {}).map(([key, value]) => (
@@ -703,7 +703,7 @@ export function ChurchDetailDialog({
                               </div>
                             )}
                             {Object.keys(evaluation.tertiary ?? {}).length > 0 && (
-                              <div className="space-y-2 rounded-md border border-border bg-card shadow-sm p-4">
+                              <div className="space-y-2 rounded-md border border-border bg-card shadow-xs p-4">
                                 <h4 className="text-base font-semibold text-foreground">Additional Positions</h4>
                                 <ul className="space-y-2 text-sm">
                                   {Object.entries(evaluation.tertiary ?? {}).map(([key, value]) => (
@@ -728,7 +728,7 @@ export function ChurchDetailDialog({
                         {remainingNotes.map((note, idx) => (
                           <li
                             key={`${note.label}-${note.source_url}-${idx}`}
-                            className="rounded-md border border-border bg-card shadow-sm p-3"
+                            className="rounded-md border border-border bg-card shadow-xs p-3"
                           >
                             <p className="font-medium text-foreground">{note.label}</p>
                             <p className="text-muted-foreground">{note.text}</p>
@@ -763,7 +763,7 @@ export function ChurchDetailDialog({
               </section>
 
               {/* Evaluation Notice */}
-              <Alert className="bg-card border-border shadow-sm">
+              <Alert className="bg-card border-border shadow-xs">
                 <Info className="h-4 w-4 text-primary" />
                 <AlertTitle className="text-foreground font-semibold">About these evaluations</AlertTitle>
                 <AlertDescription className="text-foreground/80">
@@ -786,7 +786,7 @@ export function ChurchDetailDialog({
                   <section className="space-y-3">
                     <h3 className="text-base font-semibold text-foreground">Admin Actions</h3>
                     <Alert className="bg-primary/5 border-primary/20 dark:bg-primary/10 dark:border-primary/30">
-                      <Info className="h-4 w-4 !text-primary" />
+                      <Info className="h-4 w-4 text-primary!" />
                       <AlertTitle className="text-primary font-semibold">Re-evaluate Church</AlertTitle>
                       <AlertDescription className="space-y-3">
                         <p className="text-foreground/80">
@@ -823,7 +823,7 @@ export function ChurchDetailDialog({
                     </Alert>
 
                     <Alert className="bg-destructive/5 border-destructive/20 dark:bg-destructive/10 dark:border-destructive/30">
-                      <AlertCircle className="h-4 w-4 !text-destructive" />
+                      <AlertCircle className="h-4 w-4 text-destructive!" />
                       <AlertTitle className="text-destructive font-semibold">Delete Church</AlertTitle>
                       <AlertDescription className="space-y-3">
                         <p className="text-foreground/80">
@@ -896,7 +896,7 @@ function renderBestPage(label: string, url: string | null) {
         href={url}
         target="_blank"
         rel="noopener noreferrer"
-        className="break-words text-primary underline-offset-2 hover:underline"
+        className="wrap-break-word text-primary underline-offset-2 hover:underline"
       >
         {url}
       </a>

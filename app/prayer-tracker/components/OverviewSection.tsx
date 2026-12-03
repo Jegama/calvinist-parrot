@@ -190,7 +190,7 @@ export function OverviewSection() {
 
         <div className="grid gap-6 md:grid-cols-3">
           {/* Prayer Stats */}
-          <Card className="bg-muted/10 border-border/60 shadow-sm">
+          <Card className="bg-muted/10 border-border/60 shadow-xs">
             <CardHeader className="pb-3 border-b">
               <CardTitle className="flex items-center gap-2 text-base font-medium">
                 <HandHeart className="h-4 w-4 text-primary" />
@@ -247,7 +247,7 @@ export function OverviewSection() {
           </Card>
 
           {/* Journal Stats */}
-          <Card className="bg-muted/10 border-border/60 shadow-sm">
+          <Card className="bg-muted/10 border-border/60 shadow-xs">
             <CardHeader className="pb-3 border-b">
               <CardTitle className="flex items-center gap-2 text-base font-medium">
                 <BookOpen className="h-4 w-4 text-accent" />
@@ -296,7 +296,7 @@ export function OverviewSection() {
           </Card>
 
           {/* Kids Stats */}
-          <Card className="bg-muted/10 border-border/60 shadow-sm">
+          <Card className="bg-muted/10 border-border/60 shadow-xs">
             <CardHeader className="pb-3 border-b">
               <CardTitle className="flex items-center gap-2 text-base font-medium">
                 <Baby className="h-4 w-4 text-primary" />

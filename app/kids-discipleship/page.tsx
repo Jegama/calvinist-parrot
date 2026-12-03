@@ -210,7 +210,7 @@ export default function KidsDiscipleshipPage() {
           <Tabs
             value={currentChildId || undefined}
             onValueChange={handleChildSelect}
-            className="space-y-6"
+            className="following-child:mt-6"
           >
             {/* Child tabs */}
             <TabsList className="flex flex-nowrap overflow-x-auto h-auto gap-3 bg-transparent p-0 mb-8 w-full justify-start pb-2 -mx-4 px-4 sm:mx-0 sm:px-0">
@@ -220,7 +220,7 @@ export default function KidsDiscipleshipPage() {
                   <TabsTrigger
                     key={child.id}
                     value={child.id}
-                    className="group flex-shrink-0 flex flex-col items-start gap-1.5 px-5 py-3 h-auto min-w-[140px] rounded-xl border border-transparent bg-muted/30 hover:bg-muted/60 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md transition-all ease-in-out duration-200"
+                    className="group shrink-0 flex flex-col items-start gap-1.5 px-5 py-3 h-auto min-w-[140px] rounded-xl border border-transparent bg-muted/30 hover:bg-muted/60 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md transition-all ease-in-out duration-200"
                   >
                     <div className="flex items-center gap-2">
                       <span className="font-serif font-bold text-lg tracking-tight">{child.displayName}</span>
@@ -250,7 +250,7 @@ export default function KidsDiscipleshipPage() {
                 {child.birthdate && getAgeBracket(child.birthdate) && (
                   <Alert className="bg-accent/10 border-accent/30">
                     <div className="flex items-start gap-3">
-                      <BookOpen className="h-4 w-4 text-accent flex-shrink-0 mt-1" />
+                      <BookOpen className="h-4 w-4 text-accent shrink-0 mt-1" />
                       <AlertDescription>
                         <strong>{AGE_BRACKET_CONFIG[getAgeBracket(child.birthdate)!].label}:</strong>{" "}
                         {AGE_BRACKET_CONFIG[getAgeBracket(child.birthdate)!].description}

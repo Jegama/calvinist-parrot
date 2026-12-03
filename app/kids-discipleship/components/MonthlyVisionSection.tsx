@@ -212,7 +212,7 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
           <div className="space-y-6">
             {/* Memory verse - hidden for infants/toddlers (0-3 years) */}
             {!isMemoryVerseExempt && (
-              <div className="p-5 rounded-xl border border-primary/20 bg-primary/5 shadow-sm space-y-3">
+              <div className="p-5 rounded-xl border border-primary/20 bg-primary/5 shadow-xs space-y-3">
                 <div className="flex items-center gap-2">
                     <BookOpen className="h-4 w-4 text-primary" />
                     <Label htmlFor="memoryVerse" className="text-xs font-bold uppercase tracking-wider text-primary">Memory Verse Reference</Label>
@@ -231,7 +231,7 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
             )}
 
             <div className="grid gap-6 sm:grid-cols-2">
-              <div className="flex flex-col p-5 rounded-xl border border-primary/20 bg-primary/5 shadow-sm space-y-3">
+              <div className="flex flex-col p-5 rounded-xl border border-primary/20 bg-primary/5 shadow-xs space-y-3">
                 <Label htmlFor="characterFocus" className="text-xs font-bold uppercase tracking-wider text-primary">Character Focus</Label>
                 <Input
                   id="characterFocus"
@@ -244,7 +244,7 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
                   Biblical Basis: <BibleVerse reference="2 Peter 1:5-7" /> — Christ-like character traits
                 </p>
               </div>
-              <div className="flex flex-col p-5 rounded-xl border border-accent/20 bg-accent/5 shadow-sm space-y-3">
+              <div className="flex flex-col p-5 rounded-xl border border-accent/20 bg-accent/5 shadow-xs space-y-3">
                 <Label htmlFor="competencyFocus" className="text-xs font-bold uppercase tracking-wider text-accent">Competency Focus</Label>
                 <Input
                   id="competencyFocus"
@@ -263,7 +263,7 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
               <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider border-b pb-2">Household Practice Plan</h4>
 
               <div className="grid gap-6 sm:grid-cols-2">
-                <div className="p-5 rounded-xl border border-accent/20 bg-accent/5 space-y-3">
+                <div className="p-5 rounded-xl border border-accent/20 bg-accent/5 following-child:mt-3">
                   <Label htmlFor="emphasize" className="text-xs font-bold uppercase tracking-wider text-accent">Emphasize</Label>
                   <Textarea
                     id="emphasize"
@@ -274,7 +274,7 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
                     className="bg-input-bg resize-none"
                   />
                 </div>
-                <div className="p-5 rounded-xl border border-warning/40 bg-warning/10 space-y-3">
+                <div className="p-5 rounded-xl border border-warning/40 bg-warning/10 following-child:mt-3">
                   <Label htmlFor="watchFor" className="text-xs font-bold uppercase tracking-wider text-warning-foreground/80">Watch For</Label>
                   <Textarea
                     id="watchFor"
@@ -288,7 +288,7 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
               </div>
 
               <div className="grid gap-6 sm:grid-cols-2">
-                <div className="p-5 rounded-xl border border-success/20 bg-success/5 space-y-3">
+                <div className="p-5 rounded-xl border border-success/20 bg-success/5 following-child:mt-3">
                   <Label htmlFor="encourage" className="text-xs font-bold uppercase tracking-wider text-success">Encourage (Blessings)</Label>
                   <Textarea
                     id="encourage"
@@ -302,7 +302,7 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
                     Biblical Basis: <BibleVerse reference="Ephesians 6:2-3" /> — Harvest of obedience
                   </p>
                 </div>
-                <div className="p-5 rounded-xl border border-destructive/20 bg-destructive/5 space-y-3">
+                <div className="p-5 rounded-xl border border-destructive/20 bg-destructive/5 following-child:mt-3">
                   <Label htmlFor="correct" className="text-xs font-bold uppercase tracking-wider text-destructive">Correct (Consequences)</Label>
                   <Textarea
                     id="correct"
@@ -343,7 +343,7 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
           // Display current vision
           <div className="space-y-6">
             {currentVision.memoryVerse && !isMemoryVerseExempt && (
-              <div className="p-6 rounded-xl border border-primary/20 bg-primary/5 shadow-sm">
+              <div className="p-6 rounded-xl border border-primary/20 bg-primary/5 shadow-xs">
                 <div className="flex items-center gap-2 mb-3">
                   <BookOpen className="h-5 w-5 text-primary" />
                   <span className="text-xs font-bold uppercase tracking-wider text-primary">Memory Verse</span>
@@ -356,13 +356,13 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
 
             <div className="grid gap-6 sm:grid-cols-2">
               {currentVision.characterFocus && (
-                <div className="flex flex-col p-5 rounded-xl border border-primary/20 bg-primary/5 shadow-sm">
+                <div className="flex flex-col p-5 rounded-xl border border-primary/20 bg-primary/5 shadow-xs">
                   <span className="text-xs font-bold uppercase tracking-wider text-primary mb-2">Character Focus</span>
                   <p className="font-serif text-lg font-bold text-foreground">{currentVision.characterFocus}</p>
                 </div>
               )}
               {currentVision.competencyFocus && (
-                <div className="flex flex-col p-5 rounded-xl border border-accent/20 bg-accent/5 shadow-sm">
+                <div className="flex flex-col p-5 rounded-xl border border-accent/20 bg-accent/5 shadow-xs">
                   <span className="text-xs font-bold uppercase tracking-wider text-accent mb-2">Competency Focus</span>
                   <p className="font-serif text-lg font-bold text-foreground">{currentVision.competencyFocus}</p>
                 </div>
@@ -371,25 +371,25 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
 
             <div className="grid gap-6 sm:grid-cols-2">
               {currentVision.emphasize && (
-                <div className="p-5 rounded-xl border border-accent/20 bg-accent/5 shadow-sm">
+                <div className="p-5 rounded-xl border border-accent/20 bg-accent/5 shadow-xs">
                   <span className="text-xs font-bold uppercase tracking-wider text-accent mb-2 block">Emphasize</span>
                   <p className="text-sm leading-relaxed">{currentVision.emphasize}</p>
                 </div>
               )}
               {currentVision.watchFor && (
-                <div className="p-5 rounded-xl border border-warning/40 bg-warning/10 shadow-sm">
+                <div className="p-5 rounded-xl border border-warning/40 bg-warning/10 shadow-xs">
                   <span className="text-xs font-bold uppercase tracking-wider text-warning-foreground/80 mb-2 block">Watch For</span>
                   <p className="text-sm leading-relaxed">{currentVision.watchFor}</p>
                 </div>
               )}
               {currentVision.encourage && (
-                <div className="p-5 rounded-xl border border-success/20 bg-success/5 shadow-sm">
+                <div className="p-5 rounded-xl border border-success/20 bg-success/5 shadow-xs">
                   <span className="text-xs font-bold uppercase tracking-wider text-success mb-2 block">Encourage</span>
                   <p className="text-sm leading-relaxed">{currentVision.encourage}</p>
                 </div>
               )}
               {currentVision.correct && (
-                <div className="p-5 rounded-xl border border-destructive/20 bg-destructive/5 shadow-sm">
+                <div className="p-5 rounded-xl border border-destructive/20 bg-destructive/5 shadow-xs">
                   <span className="text-xs font-bold uppercase tracking-wider text-destructive mb-2 block">Correct</span>
                   <p className="text-sm leading-relaxed">{currentVision.correct}</p>
                 </div>

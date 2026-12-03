@@ -19,7 +19,7 @@ export default function ChatCostDetails({ report }: { report: ChatSpendReport })
         Turns are grouped by submission date. Estimates include all recorded spend for those turns, including failed calls, retries and later background work.
         Retry spend includes calls made while retrying a provider request or resubmitting a failed turn. A reply available to the caller counts once. Spend shows the known portion. Unit cost requires a completed turn and full measured and priced coverage.
       </p>
-      <Table className="min-w-[48rem] tabular-nums">
+      <Table className="min-w-3xl tabular-nums">
         <caption className="caption-top pb-2 text-left font-semibold">Cost by entry channel</caption>
         <TableHeader><TableRow>
           {["Channel", "Completed turns", "Est. spend", "Retry spend", "Spend per completed turn", "Measurement coverage"].map(column =>
@@ -45,7 +45,7 @@ export default function ChatCostDetails({ report }: { report: ChatSpendReport })
         {" "}{moneyLabel(report.unattributed.estimatedSpendUsd)} estimated spend, {moneyLabel(report.unattributed.retrySpendUsd)} retry spend.
         {" "}{report.coverageNote}
       </p>
-      {report.stages.length > 0 && <Table className="min-w-[52rem] tabular-nums">
+      {report.stages.length > 0 && <Table className="min-w-208 tabular-nums">
         <caption className="caption-top pb-2 text-left font-semibold">Recorded tokens and estimated spend by stage and model</caption>
         <TableHeader><TableRow>
           {["Stage", "Model", "Uncached input", "Cache reads", "Cache writes", "Output", "Priced attempts", "Est. spend"].map(column =>

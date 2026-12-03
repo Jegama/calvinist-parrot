@@ -364,11 +364,11 @@ function ReevaluateDialog({
             The existing private audio is reused. No upload is needed, and a new evaluation is added to this fingerprint&apos;s history.
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-3">
+        <div className="following-child:mt-3">
           <label
             className={`block rounded-xl border-2 p-4 transition-colors ${
               preset === "STANDARD"
-                ? "border-primary bg-primary/10 shadow-sm"
+                ? "border-primary bg-primary/10 shadow-xs"
                 : "border-foreground/20 bg-card hover:border-primary/60 hover:bg-primary/5"
             } ${standardAvailable ? "cursor-pointer" : "opacity-60"}`}
           >
@@ -404,7 +404,7 @@ function ReevaluateDialog({
           <label
             className={`block rounded-xl border-2 p-4 transition-colors ${
               preset === "HIGH_CONFIDENCE"
-                ? "border-primary bg-primary/10 shadow-sm"
+                ? "border-primary bg-primary/10 shadow-xs"
                 : "border-foreground/20 bg-card hover:border-primary/60 hover:bg-primary/5"
             } ${highAvailable ? "cursor-pointer" : "opacity-60"}`}
           >
@@ -585,7 +585,7 @@ function ReattachDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
-          <div className="space-y-2">
+          <div className="following-child:mt-2">
             <Label htmlFor="reattach-sermon-audio">Original MP3, M4A, or WAV</Label>
             <Input
               ref={inputRef}
