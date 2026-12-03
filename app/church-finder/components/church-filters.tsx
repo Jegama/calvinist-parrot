@@ -81,7 +81,7 @@ export function ChurchFiltersBar({
   );
 
   return (
-    <Card className="sticky top-4 bg-card shadow-sm border-border">
+    <Card className="sticky top-4 bg-card shadow-xs border-border">
       <CardHeader>
         <CardTitle>Filter churches</CardTitle>
         <CardDescription>Refine results by location and denominational distinctives</CardDescription>

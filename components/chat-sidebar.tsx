@@ -138,7 +138,7 @@ export function AppSidebar({
           <div className="relative">
             <Search
               aria-hidden="true"
-              className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+              className="pointer-events-none absolute inset-s-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
             />
             <SidebarInput
               value={query}
@@ -171,7 +171,7 @@ export function AppSidebar({
                           title={`${chat.conversationName || "Unnamed Conversation"} — ${dateFormatter.format(new Date(chat.modifiedAt))}`}
                         >
                           <span className="min-w-0 text-start leading-snug">
-                            <span className="line-clamp-2 whitespace-normal break-words">
+                            <span className="line-clamp-2 whitespace-normal wrap-break-word">
                               {chat.conversationName || "Unnamed Conversation"}
                             </span>
                             {chat.startedViaMcp && (

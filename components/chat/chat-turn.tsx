@@ -55,12 +55,12 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
     >
       {turn.user ? (
         <section className="ms-auto w-fit max-w-[min(90%,42rem)]">
-          <div className="rounded-lg bg-user-message px-4 py-3 text-user-message-foreground shadow-sm">
+          <div className="rounded-lg bg-user-message px-4 py-3 text-user-message-foreground shadow-xs">
             <p className="mb-1 text-sm font-semibold">You</p>
             <div
               ref={userContentRef}
               dir="auto"
-              className="break-words [&>*:last-child]:mb-0"
+              className="wrap-break-word [&>*:last-child]:mb-0"
               onCopy={(event) => {
                 if (userContentRef.current) {
                   copySelectedMessageContent(
@@ -88,12 +88,12 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
 
       {turn.assistant ? (
         <section className="max-w-[72ch]">
-          <div className="rounded-lg border border-border/70 bg-card/85 px-4 py-4 text-card-foreground shadow-sm sm:px-5">
+          <div className="rounded-lg border border-border/70 bg-card/85 px-4 py-4 text-card-foreground shadow-xs sm:px-5">
             <p className="mb-2 text-sm font-semibold text-accent">Parrot</p>
             <div
               ref={assistantContentRef}
               dir="auto"
-              className="break-words leading-7 [&>*:last-child]:mb-0"
+              className="wrap-break-word leading-7 [&>*:last-child]:mb-0"
               onCopy={(event) => {
                 if (assistantContentRef.current) {
                   copySelectedMessageContent(

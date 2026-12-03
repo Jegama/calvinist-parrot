@@ -103,14 +103,14 @@ const MarkdownComponents: Components = {
   tbody: ({ ...props }) => <tbody className="[&_tr:last-child]:border-0" {...props} />,
   tr: ({ ...props }) => <tr className="border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted" {...props} />,
   th: ({ children, ...props }) => (
-    <th className="h-10 px-2 text-left align-middle font-medium text-muted-foreground [&:has([role=checkbox])]:pr-0" {...props}>
+    <th className="h-10 px-2 text-left align-middle font-medium text-muted-foreground has-[[role=checkbox]]:pr-0" {...props}>
       {React.Children.map(children, (child, index) => (
         <React.Fragment key={index}>{renderWithBibleVerses(child)}</React.Fragment>
       ))}
     </th>
   ),
   td: ({ children, ...props }) => (
-    <td className="p-2 align-middle [&:has([role=checkbox])]:pr-0" {...props}>
+    <td className="p-2 align-middle has-[[role=checkbox]]:pr-0" {...props}>
       {React.Children.map(children, (child, index) => (
         <React.Fragment key={index}>{renderWithBibleVerses(child)}</React.Fragment>
       ))}

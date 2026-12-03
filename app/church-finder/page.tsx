@@ -274,7 +274,7 @@ function ChurchFinderClient() {
           and the essentials of the faith. Filter by location and denominational distinctives, and contribute by{" "}
           <button
             onClick={handleScrollToDiscovery}
-            className="text-primary font-medium underline underline-offset-4 hover:text-primary/80 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 rounded-sm"
+            className="text-primary font-medium underline underline-offset-4 hover:text-primary/80 focus:outline-hidden focus:ring-2 focus:ring-primary focus:ring-offset-2 rounded-sm"
           >
             adding churches
           </button>{" "}
@@ -288,7 +288,7 @@ function ChurchFinderClient() {
             <Link href="/church-finder/guide">How evaluations work</Link>
           </Button>
         </div>
-        <Alert className="bg-card border-border shadow-sm">
+        <Alert className="bg-card border-border shadow-xs">
           <Info className="h-4 w-4 text-primary" />
           <AlertTitle className="text-foreground font-semibold">How these evaluations work</AlertTitle>
           <AlertDescription className="text-foreground/80">
@@ -306,7 +306,7 @@ function ChurchFinderClient() {
       </header>
 
       {/* Main content grid: List on left, Filters on right (desktop) */}
-      <div className="grid gap-6 lg:grid-cols-[1fr,320px] lg:items-start">
+      <div className="grid gap-6 lg:grid-cols-[1fr_320px] lg:items-start">
         <div className="space-y-4">
           {/* Filters shown between discovery and list on mobile */}
           <div className="lg:hidden">
@@ -333,7 +333,7 @@ function ChurchFinderClient() {
 
           {viewMode === "list" ? (
             churchQuery.isPending ? (
-              <div className="rounded-lg border border-border bg-card shadow-sm p-6 text-center text-sm text-muted-foreground">
+              <div className="rounded-lg border border-border bg-card shadow-xs p-6 text-center text-sm text-muted-foreground">
                 Loading churches…
               </div>
             ) : (
@@ -349,7 +349,7 @@ function ChurchFinderClient() {
               />
             )
           ) : churchQuery.isPending ? (
-            <div className="rounded-lg border border-border bg-card shadow-sm p-6 text-center text-sm text-muted-foreground">
+            <div className="rounded-lg border border-border bg-card shadow-xs p-6 text-center text-sm text-muted-foreground">
               Loading map data…
             </div>
           ) : (
@@ -417,7 +417,7 @@ export default function ChurchFinderPage() {
             <h1 className="text-3xl font-bold text-foreground mb-2">Church Finder</h1>
             <p className="text-muted-foreground">Loading…</p>
           </header>
-          <div className="rounded-lg border border-border bg-card shadow-sm p-6 text-center text-sm text-muted-foreground">
+          <div className="rounded-lg border border-border bg-card shadow-xs p-6 text-center text-sm text-muted-foreground">
             Preparing church data…
           </div>
         </div>

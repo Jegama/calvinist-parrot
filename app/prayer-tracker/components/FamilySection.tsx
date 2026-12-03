@@ -268,7 +268,7 @@ export function FamilySection({
                   <div
                     key={family.id}
                     className={joinClassNames(
-                      "rounded-xl border border-border/60 bg-card p-4 shadow-sm transition-colors hover:border-primary/40",
+                      "rounded-xl border border-border/60 bg-card p-4 shadow-xs transition-colors hover:border-primary/40",
                       isArchived ? "opacity-75" : ""
                     )}
                   >

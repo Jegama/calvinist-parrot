@@ -574,7 +574,7 @@ function ChartDataDetails({
 }) {
   return (
     <details className="mt-4 rounded-lg border border-border bg-muted/20 text-sm">
-      <summary className="cursor-pointer px-4 py-3 font-medium text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <summary className="cursor-pointer px-4 py-3 font-medium text-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring">
         View chart data
       </summary>
       <div className="overflow-x-auto border-t border-border p-3">

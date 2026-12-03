@@ -266,7 +266,7 @@ export function PreacherCombobox({
         role="listbox"
         align="start"
         onOpenAutoFocus={(event) => event.preventDefault()}
-        className="w-[var(--radix-popover-anchor-width)] min-w-64 p-1"
+        className="w-(--radix-popover-anchor-width) min-w-64 p-1"
       >
         {choices.length ? (
           choices.map((choice, index) => {

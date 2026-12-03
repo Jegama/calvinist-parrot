@@ -45,7 +45,7 @@ export function TopPerformerBar({ data }: TopPerformerBarProps) {
   }));
 
   return (
-    <div className="h-[22rem] w-full min-w-0 sm:h-80">
+    <div className="h-88 w-full min-w-0 sm:h-80">
       <ResponsiveContainer
         width="100%"
         height="100%"

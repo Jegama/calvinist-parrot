@@ -287,7 +287,7 @@ function AccessDenied() {
               Request access by email
             </a>
           </Button>
-          <p className="mt-3 break-words text-xs text-muted-foreground">
+          <p className="mt-3 wrap-break-word text-xs text-muted-foreground">
             contact@calvinistparrotministries.org
           </p>
         </div>

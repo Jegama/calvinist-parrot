@@ -368,7 +368,7 @@ function ReevaluateDialog({
           <label
             className={`block rounded-xl border-2 p-4 transition-colors ${
               preset === "STANDARD"
-                ? "border-primary bg-primary/10 shadow-sm"
+                ? "border-primary bg-primary/10 shadow-xs"
                 : "border-foreground/20 bg-card hover:border-primary/60 hover:bg-primary/5"
             } ${standardAvailable ? "cursor-pointer" : "opacity-60"}`}
           >
@@ -404,7 +404,7 @@ function ReevaluateDialog({
           <label
             className={`block rounded-xl border-2 p-4 transition-colors ${
               preset === "HIGH_CONFIDENCE"
-                ? "border-primary bg-primary/10 shadow-sm"
+                ? "border-primary bg-primary/10 shadow-xs"
                 : "border-foreground/20 bg-card hover:border-primary/60 hover:bg-primary/5"
             } ${highAvailable ? "cursor-pointer" : "opacity-60"}`}
           >

@@ -793,7 +793,7 @@ function HistoryDetail({ evaluation }: { evaluation: SermonEvaluationDetail }) {
             .sort((left, right) => new Date(right.createdAt).valueOf() - new Date(left.createdAt).valueOf())
             .map((item) => (
               <li key={item.id} className="relative">
-                <span className="absolute -left-[1.72rem] top-1 h-3 w-3 rounded-full border-2 border-background bg-primary" />
+                <span className="absolute left-[-1.72rem] top-1 h-3 w-3 rounded-full border-2 border-background bg-primary" />
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Link
                     href={`/sermon-evaluation/${item.id}`}
@@ -1077,7 +1077,7 @@ export function PrivateAudioCard({ evaluation }: { evaluation: SermonEvaluationD
             id="private-audio-error"
             role="alert"
             tabIndex={-1}
-            className="mt-3 text-sm text-destructive outline-none"
+            className="mt-3 text-sm text-destructive outline-hidden"
           >
             {error}
           </p>
@@ -1112,7 +1112,7 @@ function ProvenanceCard({ evaluation }: { evaluation: SermonEvaluationDetail }) 
             {entries.map(([key, value]) => (
               <div key={key} className="grid gap-1">
                 <dt className="text-xs font-medium text-muted-foreground">{formatMetricLabel(key)}</dt>
-                <dd className="break-words font-mono text-xs text-foreground">{String(value ?? "—")}</dd>
+                <dd className="wrap-break-word font-mono text-xs text-foreground">{String(value ?? "—")}</dd>
               </div>
             ))}
           </dl>

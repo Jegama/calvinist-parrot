@@ -78,7 +78,7 @@ export function EditMessageDialog({
           aria-label="Edit message"
         />
       ) : (
-        <div className="rounded-lg border border-primary/35 border-s-4 border-s-primary bg-card p-4 text-sm shadow-sm">
+        <div className="rounded-lg border border-primary/35 border-s-4 border-s-primary bg-card p-4 text-sm shadow-xs">
           <p>
             Editing this message will create a new conversation from this point.
             Your original conversation will stay unchanged.
@@ -137,7 +137,7 @@ export function EditMessageDialog({
       <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetContent
           side="bottom"
-          className="max-h-[90vh] overflow-y-auto rounded-t-[var(--radius)] pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+          className="max-h-[90vh] overflow-y-auto rounded-t-(--radius) pb-[max(1.5rem,env(safe-area-inset-bottom))]"
         >
           <SheetHeader className="text-start">
             <SheetTitle>

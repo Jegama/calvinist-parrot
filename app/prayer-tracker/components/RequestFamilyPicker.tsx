@@ -102,7 +102,7 @@ export function RequestFamilyPicker({ families, value, onValueChange }: RequestF
       <PopoverContent
         align="start"
         aria-label="Link to family"
-        className="flex max-h-[var(--radix-popover-content-available-height)] w-[var(--radix-popover-trigger-width)] flex-col gap-2 p-2"
+        className="flex max-h-(--radix-popover-content-available-height) w-(--radix-popover-trigger-width) flex-col gap-2 p-2"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           searchRef.current?.focus();

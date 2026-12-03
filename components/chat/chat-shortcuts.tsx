@@ -4,7 +4,7 @@ import Link from "next/link";
 import { BookOpen, Church, Flame, HandHeart, Sprout } from "lucide-react";
 
 const shortcutClassName =
-  "badge--neutral inline-flex min-h-10 items-center gap-1.5 whitespace-normal px-3 py-2 text-start text-sm transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "badge--neutral inline-flex min-h-10 items-center gap-1.5 whitespace-normal px-3 py-2 text-start text-sm transition-opacity hover:opacity-80 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring";
 
 export function ChatShortcuts() {
   return (

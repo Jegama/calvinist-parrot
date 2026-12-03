@@ -16,7 +16,7 @@ function label(value: string) {
 
 function ChannelCosts({ name, rows }: { name: string; rows: NonNullable<FeatureReport["evaluationChannels"]> }) {
   return (
-    <Table aria-label={name + " costs by entry channel"} className="min-w-[48rem] tabular-nums">
+    <Table aria-label={name + " costs by entry channel"} className="min-w-3xl tabular-nums">
       <TableHeader>
         <TableRow>
           <TableHead scope="col">Channel</TableHead>
@@ -48,7 +48,7 @@ function ChannelCosts({ name, rows }: { name: string; rows: NonNullable<FeatureR
 function StageCosts({ name, rows, showPreset }: { name: string; rows: EvaluationStage[]; showPreset: boolean }) {
   if (!rows.length) return <p>No attempts recorded in this period.</p>;
   return (
-    <Table aria-label={name + " costs by stage"} className="min-w-[40rem] tabular-nums">
+    <Table aria-label={name + " costs by stage"} className="min-w-160 tabular-nums">
       <TableHeader>
         <TableRow>
           {showPreset && <TableHead scope="col">Preset</TableHead>}

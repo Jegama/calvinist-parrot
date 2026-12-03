@@ -19,6 +19,8 @@ Links:
 
 ## 2 Design Foundations
 
+The site uses Tailwind CSS 4, which targets Safari 16.4+, Chrome 111+, and Firefox 128+. [Browser requirements](https://tailwindcss.com/docs/upgrade-guide#browser-requirements)
+
 ### 2.1 Color System (Core DNA)
 
 Core brand colors and their roles:
@@ -33,7 +35,7 @@ Supporting accents (use sparingly):
 - Mint Green (#5ABFB1) – Sidebar active states, subtle accent
 
 Implementation:
-- Use semantic CSS variables and Tailwind mappings defined in `app/globals.css` and `tailwind.config.ts`.
+- Use semantic CSS variables and Tailwind theme mappings defined in `app/globals.css`.
 - Never hardcode hex values in components. Prefer semantic classes (e.g., `bg-primary`, `text-accent`).
 
 Dark mode guidance:
@@ -76,7 +78,7 @@ Type scale (suggested):
 
 ### 2.4 Elevation & Radius
 
-- Radius: `--radius` (default 1rem) maps to `rounded-lg`, with md/sm derived in Tailwind config.
+- Radius: `--radius` (default 1rem) maps to `rounded-lg`, with md/sm derived in the CSS theme.
 - Shadows: subtle elevation for cards; increase opacity in dark mode sparingly.
 
 ### 2.5 Motion
@@ -241,7 +243,7 @@ All main feature pages use a standardized header pattern for consistency:
 
 ## 6 Implementation Notes
 
-- Tokens live in `app/globals.css`; Tailwind exposes them via semantic colors in `tailwind.config.ts`.
+- Tokens live in `app/globals.css`; the stylesheet’s `@theme inline` block exposes them as semantic Tailwind colors.
 - Fonts are loaded in `app/layout.tsx` and applied in `app/globals.css`:
   - Body uses Inter (variable) via `--font-sans`.
   - Headings use Source Serif 4 (variable) with Lora and Spectral fallbacks via `--font-serif`, `--font-serif-lora`, `--font-serif-spectral`.

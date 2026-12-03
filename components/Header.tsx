@@ -152,7 +152,7 @@ export function Header() {
                 <DropdownMenuTrigger asChild>
                   <button className="hover:opacity-70 transition-opacity">Labs</button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="bg-card border-border shadow-lg min-w-[12rem]">
+                <DropdownMenuContent align="start" className="bg-card border-border shadow-lg min-w-48">
                   <DropdownMenuItem asChild>
                     <Link href="/connect" prefetch={false} className="w-full">
                       Connect to Parrot
@@ -186,7 +186,7 @@ export function Header() {
                   More
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="bg-card border-border shadow-lg min-w-[8rem]">
+              <DropdownMenuContent align="end" className="bg-card border-border shadow-lg min-w-32">
                 <DropdownMenuItem asChild>
                   <Link href="/" prefetch={false} className="w-full">
                     Chat

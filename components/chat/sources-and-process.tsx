@@ -35,7 +35,7 @@ export function SourcesAndProcess({ sources }: SourcesAndProcessProps) {
       className="max-w-[72ch] rounded-lg border border-border/70 bg-muted/25"
     >
       <CollapsibleTrigger
-        className="flex min-h-11 w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-start text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex min-h-11 w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-start text-sm font-medium text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
         aria-expanded={open}
         aria-controls={contentId}
       >
@@ -57,7 +57,7 @@ export function SourcesAndProcess({ sources }: SourcesAndProcessProps) {
               <h3 className="mb-2 text-sm font-semibold text-accent">
                 {sourceLabel(source)}
               </h3>
-              <div className="break-words text-sm text-foreground" dir="auto">
+              <div className="wrap-break-word text-sm text-foreground" dir="auto">
                 <MarkdownWithBibleVerses content={source.content} />
               </div>
             </section>

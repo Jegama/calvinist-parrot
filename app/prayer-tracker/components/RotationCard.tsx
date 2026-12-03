@@ -117,7 +117,7 @@ export function RotationCard({
                     return (
                       <div
                         key={family.id}
-                        className="rounded-xl border border-border/60 bg-card p-4 shadow-sm transition-colors hover:border-primary/40"
+                        className="rounded-xl border border-border/60 bg-card p-4 shadow-xs transition-colors hover:border-primary/40"
                         style={
                           memberColor
                             ? {
@@ -200,7 +200,7 @@ export function RotationCard({
                   {rotation.personal.map((item) => (
                     <label
                       key={item.id}
-                      className="flex items-start gap-3 rounded-xl border border-border/60 bg-card px-4 py-3 shadow-sm transition-colors hover:border-primary/40"
+                      className="flex items-start gap-3 rounded-xl border border-border/60 bg-card px-4 py-3 shadow-xs transition-colors hover:border-primary/40"
                     >
                       <input
                         type="checkbox"
