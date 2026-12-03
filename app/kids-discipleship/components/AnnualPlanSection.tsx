@@ -227,7 +227,7 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
             
             <div className="grid gap-6 sm:grid-cols-2">
               {/* Character Focus Form - Primary (Deep Blue) */}
-              <div className="flex flex-col p-5 rounded-xl border border-primary/20 bg-primary/5 shadow-xs space-y-4">
+              <div className="flex flex-col p-5 rounded-xl border border-primary/20 bg-primary/5 shadow-xs gap-4">
                 <div className="flex items-center gap-2 mb-2">
                   <div className="flex items-center justify-center w-6 h-6 rounded-full bg-primary/10 text-primary text-xs font-bold ring-1 ring-primary/20">1</div>
                   <h3 className="text-xs font-bold uppercase tracking-wider text-primary">Character Focus</h3>
@@ -274,7 +274,7 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
               </div>
 
               {/* Competency Focus Form - Accent (Deep Teal) */}
-              <div className="flex flex-col p-5 rounded-xl border border-accent/20 bg-accent/5 shadow-xs space-y-4">
+              <div className="flex flex-col p-5 rounded-xl border border-accent/20 bg-accent/5 shadow-xs gap-4">
                 <div className="flex items-center gap-2 mb-2">
                   <div className="flex items-center justify-center w-6 h-6 rounded-full bg-accent/10 text-accent text-xs font-bold ring-1 ring-accent/20">2</div>
                   <h3 className="text-xs font-bold uppercase tracking-wider text-accent">Competency Focus</h3>
@@ -340,7 +340,7 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
 
             <div className="grid gap-6 sm:grid-cols-2">
                 {/* Blessings Form - Success (Green) */}
-                <div className="flex flex-col p-5 rounded-xl border border-success/20 bg-success/5 shadow-xs space-y-4">
+                <div className="flex flex-col p-5 rounded-xl border border-success/20 bg-success/5 shadow-xs gap-4">
                 <div className="flex items-center gap-2 mb-2">
                     <div className="flex items-center justify-center w-6 h-6 rounded-full bg-success/10 text-success text-xs font-bold ring-1 ring-success/20">3</div>
                     <h3 className="text-xs font-bold uppercase tracking-wider text-success">Blessings</h3>
@@ -363,7 +363,7 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
                 </div>
 
                 {/* Consequences Form - Destructive (Red) */}
-                <div className="flex flex-col p-5 rounded-xl border border-destructive/20 bg-destructive/5 shadow-xs space-y-4">
+                <div className="flex flex-col p-5 rounded-xl border border-destructive/20 bg-destructive/5 shadow-xs gap-4">
                 <div className="flex items-center gap-2 mb-2">
                     <div className="flex items-center justify-center w-6 h-6 rounded-full bg-destructive/10 text-destructive text-xs font-bold ring-1 ring-destructive/20">4</div>
                     <h3 className="text-xs font-bold uppercase tracking-wider text-destructive">Consequences</h3>
