@@ -42,11 +42,11 @@ h11==0.16.0
     #   httpcore2
 httpcore==1.0.9
     # via httpx
-httpcore2==2.16.0
+httpcore2==2.16.2
     # via httpx2
 httpx==0.28.1
     # via calvinist-parrot-sermon-evaluator (pyproject.toml)
-httpx2==2.16.0
+httpx2==2.16.2
     # via
     #   calvinist-parrot-sermon-evaluator (pyproject.toml)
     #   google-genai
