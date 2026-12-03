@@ -79,10 +79,26 @@ describe("chat interaction rendering", () => {
   });
 
   afterEach(async () => {
+    context.search.delete("autoSendMessageId");
     await act(async () => { root.unmount(); });
     container.remove();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
+  });
+
+  it.each([true, false])("labels MCP transcripts and blocks auto-send (origin header supplied: %s)", async hasHeader => {
+    context.params.chatId = `mcp1_${"A".repeat(43)}`;
+    context.search.set("autoSendMessageId", "u0");
+    const saved = transcript();
+    fetchMock.mockImplementationOnce(async () => Response.json({
+      chat: saved.chat,
+      messages: [messages[0]],
+    }, { headers: hasHeader ? { "X-Parrot-Chat-Origin": "mcp" } : {} }));
+    await act(async () => { root.render(<ChatPageWithHeader />); });
+    expect(container.textContent).toContain("Read-only · Started via MCP");
+    expect(container.textContent).toContain("Continue this conversation in your connected MCP client.");
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("does not reparse unchanged messages when typing into a loaded conversation", async () => {

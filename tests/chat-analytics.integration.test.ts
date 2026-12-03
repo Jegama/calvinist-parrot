@@ -201,6 +201,11 @@ describe.skipIf(!databaseUrl)("chat analytics through server entry points and Po
     // opaque chat ID is server-generated, and its guest owns no browser cookie.
     vi.stubEnv("APP_URL", new URL(mcpTestUrl).origin);
     vi.stubEnv("MCP_SECRET", randomUUID());
+    // An operator can enable tracing for website chats. The two MCP calls below
+    // must still reach only the model transport and keep their original operation.
+    vi.stubEnv("LANGCHAIN_TRACING_V2", "true");
+    vi.stubEnv("LANGSMITH_ENDPOINT", "http://127.0.0.1:1");
+    vi.stubEnv("LANGCHAIN_CALLBACKS_BACKGROUND", "false");
     vi.stubEnv("ANTHROPIC_API_KEY", "test-anthropic-key");
     vi.stubEnv("PARROT_AGENT_PROVIDER", "anthropic");
     vi.stubEnv("PARROT_ANTHROPIC_MODEL", "claude-haiku-5-5");

@@ -14,8 +14,8 @@ type ChatTurnProps = {
   turn: ChatTurnType;
   visibilityOperation?: string;
   onReplyVisible: (operation: string) => void;
-  onEdit: (message: ChatMessageRecord) => void;
-  onRetry: (turn: ChatTurnType) => void;
+  onEdit?: (message: ChatMessageRecord) => void;
+  onRetry?: (turn: ChatTurnType) => void;
 };
 
 export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onReplyVisible, onEdit, onRetry }: ChatTurnProps) {
@@ -78,7 +78,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
               markdown={turn.user.content}
               contentRef={userContentRef}
               ariaLabel="Actions for your message"
-              onEdit={() => onEdit(turn.user!)}
+              onEdit={onEdit ? () => onEdit(turn.user!) : undefined}
             />
           </div>
         </section>
@@ -131,17 +131,19 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
                 We couldn&apos;t finish this response.
               </p>
               <p className="mt-1 text-sm text-muted-foreground">
-                Your question is preserved. You can try this request again.
+                Your question is preserved.{onRetry ? " You can try this request again." : ""}
               </p>
-              <Button
-                type="button"
-                size="sm"
-                className="mt-3 min-h-9"
-                onClick={() => onRetry(turn)}
-                disabled={!turn.requestId}
-              >
-                Retry
-              </Button>
+              {onRetry && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="mt-3 min-h-9"
+                  onClick={() => onRetry(turn)}
+                  disabled={!turn.requestId}
+                >
+                  Retry
+                </Button>
+              )}
             </div>
           </div>
         </section>
@@ -154,7 +156,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
         >
           <div className="flex items-center gap-3 text-sm text-muted-foreground">
             <CircleStop className="h-5 w-5 shrink-0" aria-hidden="true" />
-            Response stopped. You can send a new message when you are ready.
+            Response stopped.{onRetry ? " You can send a new message when you are ready." : ""}
           </div>
         </section>
       ) : null}

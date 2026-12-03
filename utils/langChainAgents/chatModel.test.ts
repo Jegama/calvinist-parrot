@@ -12,8 +12,8 @@ import { z } from "zod";
 
 import { createParrotChatModel } from "./chatModel";
 
-const { upsert } = vi.hoisted(() => ({ upsert: vi.fn() }));
-vi.mock("@/lib/prisma", () => ({ default: { providerCallAttempt: { upsert } } }));
+const { upsert, reserve } = vi.hoisted(() => ({ upsert: vi.fn(), reserve: vi.fn() }));
+vi.mock("@/lib/prisma", () => ({ default: { providerCallAttempt: { upsert }, $transaction: reserve } }));
 
 const credentials = {
   ANTHROPIC_API_KEY: "test-anthropic-key",
@@ -379,4 +379,64 @@ it("rejects a truncated Haiku stream before a partial answer can be persisted", 
   expect(upsert.mock.lastCall?.[0].create).toMatchObject({
     operationId: "fixture-truncated", inputTokens: 20, outputTokens: null, outcome: "provider_error",
   });
+});
+
+it.each(["exhausted", "provider retry", "agent follow-up"] as const)(
+  "enforces guest admission before HTTP dispatch for %s", async scenario => {
+    reserve.mockReset().mockResolvedValue(0);
+    const model = createParrotChatModel(credentials, true);
+    if (!(model instanceof ChatAnthropic)) throw new Error("Expected Anthropic");
+    const wire = vi.fn<typeof fetch>();
+    model.clientOptions = { fetch: wire };
+    if (scenario !== "exhausted") {
+      reserve.mockResolvedValueOnce(1);
+      wire.mockResolvedValueOnce(scenario === "provider retry"
+        ? new Response("temporary", { status: 500 })
+        : streamedResponse([{
+          start: { type: "tool_use", id: "local-1", name: "lookupVerse", input: {} },
+          deltas: [{ type: "input_json_delta", partial_json: "{}" }],
+        }], "tool_use"));
+    }
+    const lookup = vi.fn(async () => "Fixture verse");
+    const agent = createAgent({ model, tools: [tool(lookup, {
+      name: "lookupVerse", description: "Return a fixture verse", schema: z.object({}),
+    })] });
+    // No ambient usage metadata is necessary to enforce the guest model's budget.
+    await expect(agent.invoke({ messages: [new HumanMessage("Read the verse")] })).rejects.toThrow("guest chat budget");
+    expect(wire).toHaveBeenCalledTimes(scenario === "exhausted" ? 0 : 1);
+    if (scenario !== "exhausted") {
+      expect(JSON.parse(String(wire.mock.calls[0][1]?.body))).toMatchObject({
+        service_tier: "standard_only", max_tokens: 16_384,
+      });
+    }
+    expect(reserve).toHaveBeenCalledTimes(scenario === "exhausted" ? 1 : 2);
+    expect(lookup).toHaveBeenCalledTimes(scenario === "agent follow-up" ? 1 : 0);
+  },
+);
+
+it("keeps an unpriced guest model or unavailable spending store from dispatching", async () => {
+  const wire = vi.fn<typeof fetch>();
+  reserve.mockReset().mockRejectedValue(new Error("offline"));
+  for (const modelName of ["custom-model", "claude-haiku-5-5"]) {
+    const model = createParrotChatModel({ ...credentials, PARROT_ANTHROPIC_MODEL: modelName }, true);
+    if (!(model instanceof ChatAnthropic)) throw new Error("Expected Anthropic");
+    model.clientOptions = { fetch: wire };
+    await expect(model.invoke("Read the verse")).rejects.toThrow("spending limits are temporarily unavailable");
+  }
+  expect(wire).not.toHaveBeenCalled();
+  expect(reserve).toHaveBeenCalledTimes(1);
+});
+
+it.each(["gemini", "openai"])("stops an exhausted %s guest model before its first request", async provider => {
+  reserve.mockReset().mockResolvedValue(0);
+  const wire = vi.fn<typeof fetch>();
+  vi.stubGlobal("fetch", wire);
+  try {
+    const model = createParrotChatModel({ ...credentials, PARROT_AGENT_PROVIDER: provider }, true);
+    await expect(model.invoke("Read the verse")).rejects.toThrow("guest chat budget");
+    expect(wire).not.toHaveBeenCalled();
+    expect(reserve).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

@@ -86,8 +86,8 @@ export async function getCommentariesForPassages(
             const data: CommentaryResponse = await response.json();
             const commentaryData = extractCommentary(data, parsed);
             return formatCommentary(commentaryData, passage, entry.name);
-          } catch (error) {
-            console.error(`Error fetching ${entry.name} commentary for`, passage, error);
+          } catch {
+            console.error("Error fetching commentary", commentaryId, bookId, chapter);
             return `[${entry.name}] Error loading commentary`;
           }
         })
@@ -220,8 +220,8 @@ export async function getCrossReferences(
       } else {
         results[passage] = `Cross-references for ${passage}:\n\n${crossRefs.join("\n")}`;
       }
-    } catch (error) {
-      console.error("Error fetching cross-references for", passage, error);
+    } catch {
+      console.error("Error fetching cross-references");
       results[passage] = "Error loading cross-references";
     }
   }

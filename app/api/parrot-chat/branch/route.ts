@@ -5,7 +5,7 @@ import { getChatActorId, resolveChatActor } from "@/lib/guest";
 import prisma from "@/lib/prisma";
 import { acquireChatCreationLocks } from "@/lib/api/handlers/request-persistence-lock";
 import { chatOperationId, derivedCreationRequestId, recordChatEvents } from "@/lib/chat-analytics";
-import { browserGuestCannotAccess } from "@/lib/mcp/ownership";
+import { browserGuestCannotAccess, mcpReadOnlyMessage } from "@/lib/mcp/ownership";
 import { deterministicConversationTitle } from "@/lib/chat-title";
 import { selectBranchPrefix } from "@/lib/chat-turns";
 import { generateConversationName } from "@/utils/generateConversationName";
@@ -64,6 +64,9 @@ export async function POST(request: Request) {
   }
   if (sourceChat.userId !== actorId) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  if (sourceChat.startedViaMcp) {
+    return NextResponse.json({ error: mcpReadOnlyMessage }, { status: 403 });
   }
 
   const sourceMessages = await prisma.chatMessage.findMany({

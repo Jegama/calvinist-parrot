@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getChatActorId, resolveChatActor } from '@/lib/guest';
 import { z } from 'zod';
-import { browserGuestCannotAccess, browserGuestChatFilter } from '@/lib/mcp/ownership';
+import { browserGuestCannotAccess, browserGuestChatFilter, mcpReadOnlyMessage } from '@/lib/mcp/ownership';
 
 const renameSchema = z.object({
   chatId: z.string().trim().min(1),
@@ -18,7 +18,7 @@ export async function GET(request: Request) {
 
   const chats = await prisma.chatHistory.findMany({
     where: { userId: authenticatedUserId, ...browserGuestChatFilter(actor) },
-    select: { id: true, conversationName: true, modifiedAt: true },
+    select: { id: true, conversationName: true, modifiedAt: true, startedViaMcp: true },
     orderBy: { modifiedAt: 'desc' },
   });
 
@@ -40,7 +40,7 @@ export async function PATCH(request: Request) {
   }
   const existing = await prisma.chatHistory.findUnique({
     where: { id: parsed.data.chatId },
-    select: { userId: true },
+    select: { userId: true, startedViaMcp: true },
   });
 
   if (!existing) {
@@ -48,6 +48,9 @@ export async function PATCH(request: Request) {
   }
   if (existing.userId !== effectiveUserId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  }
+  if (existing.startedViaMcp) {
+    return NextResponse.json({ error: mcpReadOnlyMessage }, { status: 403 });
   }
 
   const chat = await prisma.chatHistory.update({
@@ -83,9 +86,11 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    // Hard delete chat + cascade messages (chatMessage references chatHistory via relation)
-    await prisma.chatMessage.deleteMany({ where: { chatId } });
-    await prisma.chatHistory.delete({ where: { id: chatId } });
+    // An in-flight MCP turn must not leave a partially deleted transcript.
+    await prisma.$transaction([
+      prisma.chatMessage.deleteMany({ where: { chatId, chat: { userId: effectiveUserId } } }),
+      prisma.chatHistory.delete({ where: { id: chatId, userId: effectiveUserId } }),
+    ]);
 
     return NextResponse.json({ success: true, chatId });
   } catch (error) {

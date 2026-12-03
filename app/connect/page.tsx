@@ -15,9 +15,7 @@ export default function ConnectPage() {
     <main className="mx-auto max-w-3xl space-y-8 px-4 py-8 leading-relaxed sm:px-8 sm:py-12 [&_a]:underline [&_a]:underline-offset-4 [&_h2]:mb-3 [&_h2]:text-2xl [&_ol]:list-decimal [&_ol]:space-y-2 [&_ol]:pl-6">
       <header className="space-y-3">
         <h1 className="text-4xl font-semibold tracking-tight">Connect to Parrot</h1>
-        <p className="text-lg">Ask a theological question with Scripture citations or explore saved church evaluations from your AI client. All three clients use the same hosted MCP server.</p>
-        <p className="pt-2 text-sm font-medium">Server URL · Streamable HTTP</p>
-        <CopySnippet text={endpoint} label="Copy server URL" />
+        <p className="text-lg">Ask a theological question with Scripture citations or explore saved church evaluations from your AI client. Choose your client below for its server URL.</p>
         <p className="border-l-2 border-accent pl-3 text-sm"><strong>Service check · November 27, 2026.</strong> Codex returned a cited answer to a guest question, found churches and opened a saved evaluation. After sign-in and consent, Codex saved a question to a test account and continued that conversation. You can also ask a question in <Link href="/">Parrot web chat</Link>.</p>
       </header>
 
@@ -27,6 +25,7 @@ export default function ConnectPage() {
           <details className="py-3">
             <summary className="cursor-pointer py-1 font-serif text-xl font-semibold">ChatGPT</summary>
             <div className="space-y-3 py-3">
+              <CopySnippet text={endpoint} label="Copy ChatGPT server URL" />
               <p>On ChatGPT web, Business admins and owners can add a custom server. Enterprise and Edu can also grant members permission to create one. Only admins and owners can publish it for the workspace.</p>
               <ol>
                 <li>In Plugins, use the plus button to add a custom MCP server. In the legacy interface, go to Settings → Apps → Create.</li>
@@ -47,10 +46,11 @@ export default function ConnectPage() {
           <details className="py-3">
             <summary className="cursor-pointer py-1 font-serif text-xl font-semibold">Claude</summary>
             <div className="space-y-3 py-3">
+              <CopySnippet text={`${endpoint}/claude`} label="Copy Claude guest server URL" />
               <p>Custom web connectors are available on individual plans, with one custom connector on Free. On Team, an owner adds it under Organization settings → Connectors. Enterprise can also delegate this to a role with permission to manage access to Libraries.</p>
               <ol>
                 <li>On Claude web or Desktop, open Customize → Connectors. Choose Add → Custom → Web.</li>
-                <li>Name the connector Calvinist Parrot and enter the server URL. Continue to authentication, choose <strong>No sign in</strong> for guest access, then add it.</li>
+                <li>Name the connector Calvinist Parrot and enter the Claude guest server URL above. Choose <strong>No sign in</strong> and add it.</li>
                 <li>Enable Parrot in your chat’s Connectors menu. If your organization allows read-only tools, you can search the directory and open evaluations.</li>
               </ol>
               <p><a href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Claude custom connector setup</a> · <a href="https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities">Claude tool permissions</a></p>
@@ -61,14 +61,14 @@ export default function ConnectPage() {
 
       <section className="space-y-3">
         <h2>Try it without a Parrot account</h2>
-        <p><strong>Ask a question.</strong> “Ask Parrot what it means to show patience. Include the Scripture references from its answer.” The <code>ask_parrot</code> tool returns the final answer, including its inline citations. Parrot stores the question and reply. Each guest conversation is a single turn with no reusable conversation reference. The guest limit is 10 chat requests per hour per network.</p>
+        <p><strong>Ask a question.</strong> “Ask Parrot what it means to show patience. Include the Scripture references from its answer.” The <code>ask_parrot</code> tool returns the final answer, including its inline citations. Each guest question stands on its own. If a reply gets lost, your client can retry the same request within 24 hours. For a follow-up, send a new question with the specific passage or topic it needs. Guests share a limit of 20 requests per hour per network.</p>
         <p><strong>Find a church.</strong> “Find two evaluated churches in Houston. Open the first saved evaluation and show its supporting links.” The client calls <code>find_churches</code>, then <code>get_church</code> with a returned ID. Both read existing records and incur no new evaluation charge. If a city has no matches, ask for two evaluated churches across the directory.</p>
       </section>
 
       <section className="space-y-3">
         <h2>Save a conversation to your account</h2>
-        <p>For account access, choose OAuth in ChatGPT or the sign-in option in Claude. In Codex, run <code>codex mcp login parrot --scopes chat.write</code>. Sign in on the Parrot consent screen, check the named client and account, and approve <code>chat.write</code>.</p>
-        <p>All authorized questions and replies appear in your Parrot account history and can inform your account’s personalized chat memory. The limit is 20 chat requests per minute per account. Ask your client to start a saved conversation, then continue using the returned <code>conversationRef</code> with the same account. Keep that reference private.</p>
+        <p>For account access, choose OAuth for the direct ChatGPT connection. In Codex, run <code>codex mcp login parrot --scopes chat.write</code>. Sign in on the Parrot consent screen, check the named client and account, and approve <code>chat.write</code>.</p>
+        <p>Parrot saves every signed-in question and reply. You can read and delete these transcripts on the website. Continue the conversation in your connected client. MCP answers use the conversation itself and any denomination supplied for it. Your account’s inferred profile and memories are excluded. The limit is 20 chat requests per minute per account. Ask your client to start a saved conversation, then continue using the returned <code>conversationRef</code> with the same account. Keep that reference private.</p>
       </section>
 
       <section className="space-y-3">

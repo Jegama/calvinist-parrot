@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CORE_DOCTRINE_KEYS } from "@/lib/schemas/church-finder";
 import { askParrot } from "@/lib/mcp/chat";
-import { consumeMcpCallerLimit } from "@/lib/mcp/limits";
+import { consumeMcpCallerLimit, McpLimitError, mcpGuestChatAccess } from "@/lib/mcp/limits";
 import { getChurchResultSchema } from "@/lib/api/contracts/church";
 import { findChurches, retrievePublicChurch } from "@/lib/api/handlers/church";
 import { fixtureQuestion as question } from "@/tests/fixtures/chat-channels";
@@ -60,13 +60,13 @@ describe("Streamable HTTP client", () => {
       for (const tool of tools) expect(tool.annotations?.readOnlyHint).toBe(tool.name !== "ask_parrot");
       const description = tools.find(tool => tool.name === "ask_parrot")?.description;
       expect(description).toMatch(/persist|stor|sav/i);
-      expect(description).toContain("profile and memories");
-      expect(description).toContain("10 chat requests per hour per network");
+      expect(description).toContain("without recalling or building an account profile");
+      expect(description).toContain(mcpGuestChatAccess);
       expect(description).toContain("20 chat requests per minute per account");
     } finally { await client.close(); }
   });
 
-  it("passes bounded directory filters, then retrieves a saved evaluation with the original operation ID", async () => {
+  it.each(["direct", "claude"] as const)("passes directory filters and opens the saved evaluation with the original operation ID on %s", async (endpoint) => {
     const operationId = randomUUID();
     const detail = {
       ...summary, evaluationState: "evaluated", bestPages: { beliefs: null, about: null, confession: null, leadership: null },
@@ -76,7 +76,7 @@ describe("Streamable HTTP client", () => {
     vi.mocked(findChurches).mockResolvedValueOnce({ items: [], page: 2, pageSize: 1, hasMore: false });
     vi.mocked(retrievePublicChurch).mockResolvedValueOnce(NextResponse.json(getChurchResultSchema.parse(detail)));
     vi.mocked(retrievePublicChurch).mockResolvedValueOnce(NextResponse.json({ error: "Church not found" }, { status: 404 }));
-    const client = await connectMcpClient();
+    const client = await connectMcpClient(undefined, undefined, endpoint);
     try {
       const filters = { city: "Austin", denomination: "Presbyterian", status: "recommended", pageSize: 1 };
       const list = await client.callTool({ name: "find_churches", arguments: filters });
@@ -103,7 +103,6 @@ describe("Streamable HTTP client", () => {
       const result = await client.callTool({ name: "ask_parrot", arguments: { question, requestId } });
       expect(result.structuredContent).toEqual({ answer, sources, requestId });
       expect(askParrot).toHaveBeenCalledWith(expect.objectContaining({ question, requestId }), expect.objectContaining({ userId: null }));
-      expect(consumeMcpCallerLimit).toHaveBeenCalledWith(expect.any(String), "guest_chat");
       const privateCall = { name: "ask_parrot", arguments: { question, requestId: randomUUID(), saveConversation: true } };
       const challenge = await POST(new Request(mcpTestUrl, {
         method: "POST", headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json" },
@@ -176,5 +175,54 @@ describe("Streamable HTTP client", () => {
     expect(response.status).toBe(401);
     expect(response.headers.get("WWW-Authenticate")).toContain('error="invalid_token"');
     expect(askParrot).not.toHaveBeenCalled();
+  });
+});
+
+describe("Claude directory endpoint", () => {
+  it.each(["2025-11-25", "2026-07-28"])("advertises three anonymous tools and only focused chat arguments over %s", async (version) => {
+    const client = await connectMcpClient(undefined, { versionNegotiation: { mode: version === "2025-11-25" ? "legacy" : { pin: "2026-07-28" } } }, "claude");
+    try {
+      const { tools } = await client.listTools();
+      expect(tools.map(tool => tool.name).sort()).toEqual(["ask_parrot", "find_churches", "get_church"]);
+      for (const tool of tools) expect(tool._meta?.securitySchemes).toEqual([{ type: "noauth" }]);
+      const chat = tools.find(tool => tool.name === "ask_parrot")!;
+      expect(Object.keys(chat.inputSchema.properties ?? {}).sort()).toEqual(["denomination", "question", "requestId"]);
+      expect(chat.inputSchema.additionalProperties).toBe(false);
+      expect(chat.description).toContain("24 hours");
+      expect(chat.description).not.toMatch(/sign in|connect a parrot account/i);
+    } finally { await client.close(); }
+  });
+
+  it("treats bearer credentials as anonymous and rejects attempts to save or resume without an auth challenge", async () => {
+    const introspect = vi.fn();
+    vi.stubGlobal("fetch", introspect);
+    const client = await connectMcpClient("alice", undefined, "claude");
+    try {
+      const requestId = randomUUID();
+      vi.mocked(askParrot).mockResolvedValueOnce({ answer, requestId });
+      const result = await client.callTool({ name: "ask_parrot", arguments: { question, requestId } });
+      expect(result.structuredContent).toEqual({ answer, requestId });
+      expect(askParrot).toHaveBeenCalledWith({ question, requestId }, expect.objectContaining({ userId: null, guestOnly: true, callerKey: "network:shared" }));
+      for (const extra of [{ saveConversation: true }, { conversationRef: `mcp1_${"a".repeat(43)}` }]) {
+        const invalid = await client.callTool({
+          name: "ask_parrot", arguments: { question, requestId, ...extra }, _meta: { "openai/locale": "en-US" },
+        });
+        expect(invalid.isError).toBe(true);
+        expect(invalid._meta?.["mcp/www_authenticate"]).toBeUndefined();
+      }
+      expect(askParrot).toHaveBeenCalledTimes(1);
+      expect(introspect).not.toHaveBeenCalled();
+    } finally { await client.close(); }
+  });
+
+  it("returns ordinary quota feedback without an account-link challenge", async () => {
+    const client = await connectMcpClient(undefined, undefined, "claude");
+    try {
+      vi.mocked(askParrot).mockRejectedValueOnce(new McpLimitError("This network reached its hourly guest chat limit. Try again next hour.", 429));
+      const limited = await client.callTool({ name: "ask_parrot", arguments: { question, requestId: randomUUID() } });
+      expect(limited.isError).toBe(true);
+      expect(limited._meta?.["mcp/www_authenticate"]).toBeUndefined();
+      expect(limited.content).toEqual([{ type: "text", text: expect.stringContaining("guest chat limit") }]);
+    } finally { await client.close(); }
   });
 });

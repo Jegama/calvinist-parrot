@@ -8,6 +8,7 @@ export type ChatSummary = {
   id: string;
   conversationName: string;
   modifiedAt: string;
+  startedViaMcp?: boolean;
 };
 
 async function loadChats(): Promise<ChatSummary[]> {

@@ -210,6 +210,10 @@
     color: hsl(var(--sidebar-accent-foreground));
   }
 
+  :where(.dark) .sidebar-button[data-active="true"] {
+    --sidebar-accent-foreground: var(--background);
+  }
+
   /* Brand: Deep Teal text on cream background - matches main site header */
   /* Header dynamically adjusts height: 3.5rem (expanded) → 3rem (scrolled) */
   .app-header {

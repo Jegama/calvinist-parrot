@@ -67,9 +67,9 @@ What would you like to name this conversation? It can be a short name to remembe
       });
       const title = normalizeGeneratedTitle(result.data.name);
       if (title) return title;
-    } catch (error) {
+    } catch {
       if (attempt === MAX_NAME_ATTEMPTS - 1) {
-        console.error("Conversation naming failed after bounded retries:", error);
+        console.error("Conversation naming failed after bounded retries", turn.operationId);
       }
     }
   }
