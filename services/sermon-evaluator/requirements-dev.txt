@@ -75,7 +75,7 @@ psycopg==3.3.9
     # via calvinist-parrot-sermon-evaluator (pyproject.toml)
 psycopg-binary==3.3.9
     # via psycopg
-psycopg-pool==3.3.1
+psycopg-pool==3.3.3
     # via psycopg
 pyasn1==0.6.5
     # via pyasn1-modules
