@@ -60,7 +60,7 @@ iniconfig==2.3.0
     # via pytest
 mutagen==1.48.1
     # via calvinist-parrot-sermon-evaluator (pyproject.toml)
-packaging==26.2
+packaging==26.4
     # via
     #   build
     #   pytest
