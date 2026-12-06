@@ -107,7 +107,7 @@
     "@tanstack/eslint-plugin-query": "^5.91.2",
     "@types/jsdom": "^21.1.7",
     "@types/leaflet": "^1.9.21",
-    "@types/node": "^24.13.3",
+    "@types/node": "^26.6.11",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "baseline-browser-mapping": "^2.11.39",
