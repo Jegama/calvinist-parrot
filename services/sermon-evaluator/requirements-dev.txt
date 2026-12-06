@@ -24,7 +24,7 @@ cffi==2.1.1
     # via cryptography
 charset-normalizer==3.4.9
     # via requests
-click==8.4.2
+click==8.5.1
     # via pip-tools
 coverage==7.15.2
     # via pytest-cov
