@@ -96,7 +96,7 @@ pyproject-hooks==1.2.0
     # via
     #   build
     #   pip-tools
-pytest==9.1.1
+pytest==9.2.0
     # via
     #   calvinist-parrot-sermon-evaluator (pyproject.toml)
     #   pytest-cov
