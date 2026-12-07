@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.0.0 — December 7, 2026
+
+- Building or hosting the website now requires Node.js 26 LTS. Use Node.js 26 locally and on your deployment platform before upgrading. The website’s TypeScript definitions and CI use the same Node major.
+
 ## 3.0.1 — December 3, 2026
 
 - Dialogs stay horizontally centered as they open and close. This restores the subtle motion used before the Tailwind 4 upgrade. [#146](https://github.com/Jegama/calvinist-parrot/pull/146)
