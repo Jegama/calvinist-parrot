@@ -154,7 +154,10 @@ export async function generateGeminiStructured<T>(
   const spec: ModelSpec = { provider: "gemini", model: request.model };
   const attempt = usage && startUsageAttempt(usage, spec);
   if (attempt?.feature === "church" || attempt?.feature === "chat") await recordUsageAttempt(attempt, "started", 0);
-  const response = await client.models.generateContent(request).catch(async error => {
+  // Each usage attempt accounts for one provider request, including a partial response.
+  const response = await client.models.generateContent({
+    ...request, config: { ...request.config, automaticContinuation: false },
+  }).catch(async error => {
     if (attempt) {
       // This SDK exposes the HTTP error envelope as JSON in ApiError.message.
       let body;
