@@ -24,7 +24,7 @@ cffi==2.1.1
     # via cryptography
 charset-normalizer==3.4.9
     # via requests
-click==8.4.2
+click==8.5.1
     # via pip-tools
 coverage==7.15.2
     # via pytest-cov
@@ -60,7 +60,7 @@ iniconfig==2.3.0
     # via pytest
 mutagen==1.48.1
     # via calvinist-parrot-sermon-evaluator (pyproject.toml)
-packaging==26.2
+packaging==26.4
     # via
     #   build
     #   pytest
@@ -92,11 +92,11 @@ pydantic-core==2.50.5
     # via pydantic
 pygments==2.20.0
     # via pytest
-pyproject-hooks==1.2.0
+pyproject-hooks==1.3.3
     # via
     #   build
     #   pip-tools
-pytest==9.1.1
+pytest==9.2.0
     # via
     #   calvinist-parrot-sermon-evaluator (pyproject.toml)
     #   pytest-cov
