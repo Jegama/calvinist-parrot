@@ -105,6 +105,25 @@ describe("structured provider attempts", () => {
     expect(transport).toHaveBeenCalledTimes(1);
   });
 
+  it("records a partial Gemini response without starting a second billed request", async () => {
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({
+        candidates: [{
+          content: { role: "model", parts: [{ text: '{"title":' }] },
+          finishReason: "CONTINUATION", continuationToken: "fixture-checkpoint",
+        }],
+        modelVersion: "hydrogen-revision",
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4 },
+      }))
+      .mockResolvedValueOnce(Response.json({ error: { message: "continuation failed" } }, { status: 400 }));
+    vi.stubGlobal("fetch", transport);
+
+    await expect(parrotAI.generateStructured({ ...params, modelSpec: undefined })).rejects.toThrow();
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(upserts().map(row => row.create.outcome)).toEqual(["received", "invalid_output"]);
+    expect(upserts()[1].create).toMatchObject({ inputTokens: 10, outputTokens: 4 });
+  });
+
   it("preserves counters reported in a Gemini error envelope", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
       error: { message: "failed" }, modelVersion: "hydrogen-revision",
