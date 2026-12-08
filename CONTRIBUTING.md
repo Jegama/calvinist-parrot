@@ -2,7 +2,7 @@
 
 ## How to set up the project
 
-Fork the repository on GitHub and clone your fork. Use Node.js 24 (see `.nvmrc`), npm, Docker, and the Python 3.14 worker environment. The local development guide walks through configuring credentials, starting the database, applying migrations, and running the app and worker together. [Local development](./docs/technical/Local%20Development.md)
+Fork the repository on GitHub and clone your fork. Use Node.js 26 (see `.nvmrc`), npm, Docker, and the Python 3.14 worker environment. The local development guide walks through configuring credentials, starting the database, applying migrations, and running the app and worker together. [Local development](./docs/technical/Local%20Development.md)
 
 Maintainers can find the dashboard access requirements, metric definitions, and account deletion procedure in the [admin analytics guide](./docs/technical/admin-analytics.md).
 

@@ -12,7 +12,7 @@ The repo also had no CI workflow, no typecheck script, no Docker database, no se
 
 ## Prerequisites
 
-Local development uses Node.js 24, Docker, and the repository's existing Python 3.14 `cp_evals` virtualenvwrapper environment. If the Python environment does not exist yet, create it once:
+Local development uses Node.js 26, Docker, and the repository's existing Python 3.14 `cp_evals` virtualenvwrapper environment. If the Python environment does not exist yet, create it once:
 
 ```bash
 mkvirtualenv -p python3.14 cp_evals
