@@ -2,7 +2,7 @@
 
 ## 4.1.0 — December 9, 2026
 
-- Signed-in MCP clients can check a missing Parrot answer using the original request ID. Checking returns the saved result without generating another answer. Parrot can now deliver the answer while it finishes naming the conversation. [#160](https://github.com/Jegama/calvinist-parrot/issues/160)
+- Signed-in MCP clients can check a missing Parrot answer using the original request ID. Checking returns the saved result without generating another answer. Parrot can now deliver the answer while it finishes naming the conversation. [#164](https://github.com/Jegama/calvinist-parrot/pull/164)
 
 ## 4.0.0 — December 7, 2026
 
