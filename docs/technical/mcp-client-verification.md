@@ -14,6 +14,42 @@ The initial guest question failed before a conversation or provider attempt was 
 
 A dedicated, unprivileged production test account then approved the Codex grant. Codex exchanged the code for tokens, saved a question on James 1:19 in 14.77 seconds and returned a conversation reference. A second call used that reference to ask how to practice the teaching during a disagreement. It returned a cited answer in 10.51 seconds (Proverbs 18:13 and James 1:19–20). An authenticated read of the original chat contained both submitted questions and both exact returned replies. After the test, Appwrite accepted revocation of the temporary refresh and access tokens. The same access token went from HTTP 200 to HTTP 401 on the MCP endpoint, and Codex logged out. The account and its two-turn chat remain in production analytics.
 
+## December 5, 2026 voice follow-up
+
+An initial signed-in question reached ChatGPT voice over CarPlay and was read aloud. The next question continued the same Parrot conversation. The reporter heard ChatGPT say it was still waiting and later found the follow-up in Parrot history. A read-only production check matched exactly one signed-in follow-up, its provider receipts and its saved reply using the original operation. All times below are UTC. [Incident #160](https://github.com/Jegama/calvinist-parrot/issues/160)
+
+| Stage | Time | Evidence |
+| --- | --- | --- |
+| Follow-up submission | 00:11:22.293 | Database transaction start for the MCP submission receipt. |
+| Stored answer timestamp | 00:11:22.363 | The handler assigns transcript ordering timestamps from the start of streaming plus a sequence number. |
+| Model work | 00:11:22.367–00:12:05.218 | Four successful agent-stage provider receipts. The interval spans the earliest start through the last start plus its measured duration. This operation has zero title-stage receipts. |
+| Reply persistence | 00:12:05.339 | The committed transaction that saved the answer and reply receipt started 43.046 seconds after the submission transaction. PostgreSQL commit timestamp tracking was disabled, so the exact commit time is unavailable. |
+| Voice still waiting | 00:14:28 | Reporter’s ChatGPT transcript, approximately 2 minutes 23 seconds after the reply transaction started. The reporter heard no follow-up answer before the call ended. |
+
+Persistence is the last confirmed server stage for this production request. Vercel’s one-day runtime-log retention had expired by the December 9 investigation. For the ChatGPT client team, the remaining question is whether the tool response reached the active session, whether the client recorded a timeout or cancellation, and whether voice queued or played the answer. The available evidence leaves the MCP return and each subsequent stage open. [Chat handler](../../lib/api/handlers/chat.ts) · [Reply receipt](../../lib/chat-analytics.ts)
+
+### Controlled reproduction and recovery
+
+On December 9, a Streamable HTTP SDK client used the real MCP route, a fixture OAuth identity, a fixture model and local PostgreSQL. It asked an initial synthetic question, then sent a follow-up using the returned conversation reference and a fresh request ID. For the lost-response case, it sent one more follow-up and held the provider open long enough to observe `pending`. The test transport consumed the server’s complete response and discarded it before SDK receipt. The host then checked the saved result using the original turn identifiers.
+
+| Fixture turn | Agent start / end | Reply transaction start | Full MCP response at transport | Normal SDK receipt | Recovery SDK receipt |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Initial question | 1,482 / 1,506 ms | 1,535 ms | 1,555 ms | 1,556 ms | — |
+| Ordinary follow-up | 33 / 37 ms | 49 ms | 61 ms | 61 ms | — |
+| Dropped follow-up | 30 / 64 ms | 75 ms | 95 ms | Dropped | 99 ms |
+
+Each row measures elapsed time from its own route invocation in this in-process test. The normal follow-up reached the SDK in the same conversation with its citation. The lookup returned the dropped follow-up’s saved answer. Three submitted questions produced three model dispatches. The dropped turn had one saved reply and one provider receipt after recovery.
+
+A separate regression reproduced a Parrot-side delay on an unnamed saved conversation. Holding title generation open used to hold the follow-up tool response open after the answer had committed. With background naming, the same test receives the saved answer before the title job starts. The December 5 follow-up had no recorded title attempt, so the cause of that incident remains unresolved. [Title regression](../../lib/mcp/chat.integration.test.ts)
+
+Cancellation also differed by negotiated MCP version. With `2025-11-25`, cancelling the SDK call ended the wait on the client. Releasing the fixture model let the server finish, and the owner’s lookup returned the saved answer. With `2026-07-28`, cancellation aborted the active HTTP request, the lookup returned `stopped`, and the turn had zero saved answers. Neither lookup dispatched a model call.
+
+Run the regression from the repository root with a migrated local `TEST_DATABASE_URL`. The controlled host also uses a fake clock to exercise the two-minute initial wait, earlier transport timeout, 30-second checks, two-minute recovery limit and session end. These are host policies. Native ChatGPT voice controls its own timers and audio playback. For a host without polling, the signed-in user can ask it to “check the last Parrot answer.” [Recovery harness](../../tests/mcp-answer-recovery.integration.test.ts)
+
+```sh
+RUN_DATABASE_INTEGRATION_TESTS=1 npm test -- tests/mcp-answer-recovery.integration.test.ts lib/mcp/chat.integration.test.ts
+```
+
 ## Directory comparison
 
 Use Node.js 24 from the repository root to reproduce the compact output.

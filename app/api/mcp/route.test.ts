@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CORE_DOCTRINE_KEYS } from "@/lib/schemas/church-finder";
-import { askParrot } from "@/lib/mcp/chat";
+import { askParrot, getParrotAnswer } from "@/lib/mcp/chat";
 import { consumeMcpCallerLimit, McpLimitError, mcpGuestChatAccess } from "@/lib/mcp/limits";
 import { getChurchResultSchema } from "@/lib/api/contracts/church";
 import { findChurches, retrievePublicChurch } from "@/lib/api/handlers/church";
@@ -11,7 +11,7 @@ import { connectMcpClient, mcpTestUrl } from "@/tests/fixtures/mcp-client";
 import { POST } from "./route";
 
 vi.mock("@/lib/mcp/chat", async (original) => ({
-  ...await original<typeof import("@/lib/mcp/chat")>(), askParrot: vi.fn(),
+  ...await original<typeof import("@/lib/mcp/chat")>(), askParrot: vi.fn(), getParrotAnswer: vi.fn(),
 }));
 vi.mock("@/lib/mcp/limits", async (original) => ({
   ...await original<typeof import("@/lib/mcp/limits")>(), consumeMcpCallerLimit: vi.fn(),
@@ -54,6 +54,7 @@ describe("Streamable HTTP client", () => {
       const { tools } = await client.listTools();
       expect(Object.fromEntries(tools.map(tool => [tool.name, tool.title]))).toEqual({
         ask_parrot: "Ask Parrot a theology question",
+        get_parrot_answer: "Check the last Parrot answer",
         find_churches: "Find evaluated churches",
         get_church: "Read a saved church evaluation",
       });
@@ -63,6 +64,11 @@ describe("Streamable HTTP client", () => {
       expect(description).toContain("without recalling or building an account profile");
       expect(description).toContain(mcpGuestChatAccess);
       expect(description).toContain("20 chat requests per minute per account");
+      expect(description).toMatch(/two minutes or the call times out sooner.*get_parrot_answer/);
+      const lookup = tools.find(tool => tool.name === "get_parrot_answer")!;
+      expect(lookup._meta?.securitySchemes).toEqual([{ type: "oauth2", scopes: ["chat.write"] }]);
+      expect(Object.keys(lookup.inputSchema.properties ?? {}).sort()).toEqual(["conversationRef", "requestId"]);
+      expect(lookup.description).toMatch(/30 seconds while pending or unavailable for up to two additional minutes/);
     } finally { await client.close(); }
   });
 
@@ -150,6 +156,25 @@ describe("Streamable HTTP client", () => {
       expect(result.isError).toBe(true);
       expect(result._meta?.["mcp/www_authenticate"]).toEqual([expect.stringContaining('scope="chat.write"')]);
       expect(askParrot).not.toHaveBeenCalled();
+    } finally { await client.close(); }
+  });
+
+  it("requires account authorization to read a turn through the SDK or ChatGPT", async () => {
+    enableTestOAuth();
+    const client = await connectMcpClient();
+    const lookup = { name: "get_parrot_answer", arguments: { requestId: randomUUID() } };
+    try {
+      const challenge = await POST(new Request(mcpTestUrl, {
+        method: "POST", headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: lookup }),
+      }));
+      expect(challenge.status).toBe(401);
+      expect(challenge.headers.get("WWW-Authenticate")).toContain('scope="chat.write"');
+      const result = await client.callTool({ ...lookup, _meta: { "openai/locale": "en-US" } });
+      expect(result.isError).toBe(true);
+      expect(result._meta?.["mcp/www_authenticate"]).toEqual([expect.stringContaining('scope="chat.write"')]);
+      expect(getParrotAnswer).not.toHaveBeenCalled();
+      expect(consumeMcpCallerLimit).not.toHaveBeenCalled();
     } finally { await client.close(); }
   });
 

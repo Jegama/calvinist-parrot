@@ -112,7 +112,11 @@ describe.skipIf(!databaseUrl)("MCP chat adapter through the streamed chat servic
         expect(flow.prompts.at(-1)).not.toContain("userMemoryRecall");
         expect(flow.owners.at(-1)).toBeUndefined();
       }
-      expect(after).not.toHaveBeenCalled();
+      // Only the signed-in MCP turn schedules a title. Neither turn extracts memories.
+      expect(after).toHaveBeenCalledTimes(1);
+      const titleJob = vi.mocked(after).mock.lastCall?.[0];
+      if (typeof titleJob === "function") await titleJob();
+      expect(updateUserMemoriesFromConversation).not.toHaveBeenCalled();
       expect(profileRead).not.toHaveBeenCalled();
 
       browserUser = alice;
@@ -354,21 +358,42 @@ describe.skipIf(!databaseUrl)("MCP chat adapter through the streamed chat servic
     }
   });
 
-  it("returns the saved answer at the MCP deadline even if naming is still pending", async () => {
-    const naming = Promise.withResolvers<void>();
+  it("delivers a saved follow-up while its conversation title is pending", async () => {
+    const initial = await askParrot(newTurn(), caller(alice));
+    const chatId = initial.conversationRef!;
+    // A saved thread may still have the placeholder after a failed title update.
+    await db.chatHistory.update({ where: { id: chatId }, data: { conversationName: "New Conversation" } });
+    vi.mocked(after).mockClear();
+    const titleStarted = Promise.withResolvers<void>();
     const finishTitle = Promise.withResolvers<string>();
-    flow.title.mockImplementationOnce(() => { naming.resolve(); return finishTitle.promise; });
-    const deadline = new AbortController();
-    const turn = newTurn();
-    const asking = askParrot(turn, { ...caller(alice), signal: deadline.signal });
+    flow.title.mockImplementationOnce(() => { titleStarted.resolve(); return finishTitle.promise; });
+    const turn = { ...newTurn(), question: "How can I practice that?", conversationRef: chatId };
+    const asking = askParrot(turn, caller(alice));
     try {
-      await naming.promise;
-      deadline.abort();
+      expect(await Promise.race([asking.then(() => "answer"), titleStarted.promise.then(() => "title")])).toBe("answer");
       const result = await asking;
-      expect(result).toMatchObject({ answer, requestId: turn.requestId });
-      expect(await askParrot(turn, caller(alice))).toEqual(result);
+      expect(result).toMatchObject({ answer, requestId: turn.requestId, conversationRef: chatId });
+      expect(await db.chatMessage.count({ where: { chatId, requestId: turn.requestId, sender: "parrot" } })).toBe(1);
+
+      const titleJob = vi.mocked(after).mock.lastCall?.[0];
+      if (typeof titleJob !== "function") throw new Error("Missing title job");
+      // Both requests can finish before their background jobs get CPU time.
+      const next = await askParrot({ ...newTurn(), conversationRef: chatId }, caller(alice));
+      expect(next.answer).toBe(answer);
+      expect(after).toHaveBeenCalledTimes(2);
+      const laterJob = vi.mocked(after).mock.lastCall?.[0];
+      if (typeof laterJob !== "function") throw new Error("Missing later title job");
+      const pendingTitle = titleJob();
+      await titleStarted.promise;
+      const calls = flow.title.mock.calls.length;
+      await laterJob();
+      expect(flow.title).toHaveBeenCalledTimes(calls);
+      finishTitle.resolve("Patience");
+      await pendingTitle;
+      expect((await db.chatHistory.findUniqueOrThrow({ where: { id: chatId } })).conversationName).toBe("Patience");
     } finally {
       finishTitle.resolve("Patience");
+      await asking;
     }
   });
 

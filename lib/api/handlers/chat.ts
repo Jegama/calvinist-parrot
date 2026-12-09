@@ -16,6 +16,7 @@ import {
 import { LangChainTracer } from "@langchain/core/tracers/tracer_langchain";
 import { getMcpGuestWorkflow, getParrotWorkflow } from "@/utils/langChainAgents/mainAgent";
 import { toolsArray } from "@/utils/langChainAgents/tools";
+import { deterministicConversationTitle } from "@/lib/chat-title";
 import { generateConversationName } from "@/utils/generateConversationName";
 import { mcpGuestBudgetMessage } from "@/lib/mcp/guest-budget";
 import { updateUserMemoriesFromConversation } from "@/utils/memoryExtraction";
@@ -530,7 +531,7 @@ export async function executeChatCommand(
 
     const chatRecord = await prisma.chatHistory.findUnique({
       where: { id: chatId },
-      select: { userId: true, denomination: true, startedViaMcp: true },
+      select: { userId: true, denomination: true, startedViaMcp: true, conversationName: true },
     });
 
     if (!chatRecord) {
@@ -1111,44 +1112,52 @@ export async function executeChatCommand(
             generationStopped = true;
           }
 
-          // Handle conversation naming BEFORE closing stream so client can update sidebar
-          // This runs inline (not fire-and-forget) to ensure the event reaches the client
-          try {
-            const currentChat = await prisma.chatHistory.findUnique({
-              where: { id: capturedChatId },
-              select: { conversationName: true },
-            });
-
-            if (
-              !isMcpGuest &&
-              persistedTerminalState === "completed" &&
-              parrotReply.trim() &&
-              currentChat &&
-              currentChat.conversationName === "New Conversation"
-            ) {
-              const allMessagesStr = conversationMessages.map((m) => `${m.sender}: ${m.content}`).join("\n");
-              const conversationName = await generateConversationName(allMessagesStr, chatUsage, signal);
-              const finalName = conversationName || "New Conversation";
-
-              await prisma.chatHistory.update({
-                where: { id: capturedChatId },
-                data: { conversationName: finalName },
-              });
-
-              // The client may have disconnected while the title was being generated.
-              if (!signal.aborted) sendProgress(
-                {
-                  type: "conversationNameUpdated",
-                  chatId: capturedChatId,
-                  name: finalName,
-                  requestId: capturedRequestId,
-                },
-                controller
-              );
-            }
-          } catch (error) {
-            console.error("Conversation naming failed:", isMcp ? capturedRequestId : error);
-            // Non-fatal: continue to close stream even if naming fails
+          // Website clients consume the title event inline. An MCP tool returns only
+          // the saved answer, so its title work can run after the response is sent.
+          if (
+            !isMcpGuest &&
+            persistedTerminalState === "completed" &&
+            parrotReply.trim() &&
+            chatRecord.conversationName === "New Conversation"
+          ) {
+            const nameConversation = async () => {
+              try {
+                const transcript = conversationMessages.map(m => `${m.sender}: ${m.content}`).join("\n");
+                let expectedName = "New Conversation";
+                if (isMcp) {
+                  // Only one overlapping turn should pay for a title. Leave a useful
+                  // title in history even if this background task is interrupted.
+                  const fallback = deterministicConversationTitle(transcript);
+                  expectedName = fallback === "New Conversation" ? "Parrot conversation" : fallback;
+                  const claimed = await prisma.chatHistory.updateMany({
+                    where: { id: capturedChatId, conversationName: "New Conversation" },
+                    data: { conversationName: expectedName },
+                  });
+                  if (!claimed.count) return;
+                } else {
+                  // The owner may have renamed the chat while the answer streamed.
+                  const unnamed = await prisma.chatHistory.findFirst({
+                    where: { id: capturedChatId, conversationName: expectedName },
+                    select: { id: true },
+                  });
+                  if (!unnamed) return;
+                }
+                const generated = await generateConversationName(transcript, chatUsage, signal);
+                const finalName = generated && generated !== "New Conversation" ? generated : expectedName;
+                const updated = await prisma.chatHistory.updateMany({
+                  where: { id: capturedChatId, conversationName: expectedName },
+                  data: { conversationName: finalName },
+                });
+                if (updated.count && !isMcp && !signal.aborted) sendProgress(
+                  { type: "conversationNameUpdated", chatId: capturedChatId, name: finalName, requestId: capturedRequestId },
+                  controller,
+                );
+              } catch (error) {
+                console.error("Conversation naming failed:", isMcp ? capturedRequestId : error);
+              }
+            };
+            if (isMcp) after(nameConversation);
+            else await nameConversation();
           }
 
           // Keep the request alive for memory extraction and its usage receipt after streaming.
