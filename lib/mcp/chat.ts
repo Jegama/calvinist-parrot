@@ -28,6 +28,12 @@ export const askParrotInput = z.strictObject({
   saveConversation: z.boolean().optional().describe("Require an authorized account to save this conversation for follow-ups."),
 });
 
+// Both values are available to the client before it dispatches ask_parrot.
+export const getParrotAnswerInput = z.strictObject({
+  requestId: askParrotInput.shape.requestId.describe("The original ask_parrot requestId for the answer to check."),
+  conversationRef: askParrotInput.shape.conversationRef.describe("The conversationRef sent with the original follow-up. Omit for a first question."),
+});
+
 type AskInput = z.output<typeof askParrotInput>;
 type Caller = { userId: string | null; callerKey: string; signal: AbortSignal; guestOnly?: boolean };
 type CompletedAnswer = { answer: string; sources?: string[] };
@@ -47,16 +53,21 @@ function unavailableConversation() {
   return new McpChatError("Conversation unavailable. Start a new chat or reconnect the account that saved it.");
 }
 
-function interrupted() {
-  return new McpChatError("The answer did not finish. Retry the same question with the original requestId.");
+function interrupted(actor: ChatActor) {
+  return new McpChatError(actor.kind === "authenticated"
+    ? "The answer was not delivered. Use get_parrot_answer with the original turn identifiers to check the saved result."
+    : "The answer did not finish. Retry the same question with the original requestId.");
 }
 
-// Read the persisted version after the NDJSON stream closes. A partial model token
-// stream (including one with an in-band error or cancelled by the client) is not an answer.
-async function readTurn(chatId: string, requestId: string, userId: string) {
+// A missing conversation reference identifies the initial turn by its creation request.
+// A follow-up always carries the original conversation reference.
+async function readTurn(requestId: string, userId: string, chatId?: string) {
   return prisma.chatMessage.findMany({
-    where: { chatId, requestId, chat: { userId } },
-    select: { sender: true, content: true },
+    where: {
+      chatId, requestId,
+      chat: { userId, startedViaMcp: true, creationRequestId: chatId ? undefined : requestId },
+    },
+    select: { chatId: true, sender: true, content: true },
     orderBy: [{ timestamp: "asc" }, { id: "asc" }],
   });
 }
@@ -79,13 +90,24 @@ function completedAnswer(rows: Awaited<ReturnType<typeof readTurn>>): CompletedA
   return sources.length ? { answer: reply.content, sources } : { answer: reply.content };
 }
 
+export async function getParrotAnswer(input: z.output<typeof getParrotAnswerInput>, userId: string) {
+  const { requestId, conversationRef } = input;
+  const rows = await readTurn(requestId, userId, conversationRef);
+  if (!rows.length) return { status: "unavailable" as const, requestId };
+  const turn = { requestId, conversationRef: rows[0].chatId };
+  const answer = completedAnswer(rows);
+  if (answer) return { ...turn, status: "completed" as const, ...answer };
+  const state = getRequestTerminalState(rows);
+  return { ...turn, status: state === "open" ? "pending" as const : state };
+}
+
 async function answerTurn(
   input: AskInput, request: Request, actor: ChatActor, chatId: string,
   chargeGuestRetry?: () => Promise<void>,
 ): Promise<CompletedAnswer> {
   const { question, requestId } = input;
   const userId = getChatActorId(actor);
-  const rows = await readTurn(chatId, requestId, userId);
+  const rows = await readTurn(requestId, userId, chatId);
   const submission = rows.find(row => row.sender === "user");
   if (submission && submission.content !== question) {
     throw new McpChatError("This requestId already belongs to a different question.");
@@ -100,7 +122,7 @@ async function answerTurn(
       ((provider === "gemini" || actor.kind !== "guest") && process.env.GEMINI_NEXT_GEN_API_LOG === "debug")) {
     throw new McpChatError("Chat generation is unavailable while verbose model logging is enabled.");
   }
-  if (request.signal.aborted) throw interrupted();
+  if (request.signal.aborted) throw interrupted(actor);
   await chargeGuestRetry?.();
 
   // A killed worker can leave a submitted question plus a paid attempt without a
@@ -114,7 +136,7 @@ async function answerTurn(
   const response = await executeChatCommand(request, { chatId, requestId, message: question, retry }, "mcp", actor);
   if (response.status === 409) {
     // A concurrent delivery may have finished between our read and submission.
-    const latest = await readTurn(chatId, requestId, userId);
+    const latest = await readTurn(requestId, userId, chatId);
     if (latest.some(row => row.sender === "user" && row.content !== question)) {
       throw new McpChatError("This requestId already belongs to a different question.");
     }
@@ -122,10 +144,9 @@ async function answerTurn(
     if (replay) return replay;
     throw new McpChatError((await response.json()).error);
   }
-  if (!response.ok || !response.body) throw interrupted();
+  if (!response.ok || !response.body) throw interrupted(actor);
   const progress = response.body;
-  // A saved answer can precede the title event. Stop draining progress at the
-  // request deadline and return whatever has already committed.
+  // Stop draining at the deadline and return any answer that already committed.
   try {
     await progress.pipeTo(new WritableStream(), { signal: request.signal, preventCancel: true });
   } catch (error) {
@@ -134,11 +155,11 @@ async function answerTurn(
     after(() => progress.pipeTo(new WritableStream()));
   }
 
-  const terminal = await readTurn(chatId, requestId, userId);
+  const terminal = await readTurn(requestId, userId, chatId);
   const budgetError = terminal.find(row => row.sender === "system_error" && mcpGuestBudgetMessage(row.content));
   if (budgetError) throw new McpChatError(budgetError.content);
   const answer = completedAnswer(terminal);
-  if (!answer) throw interrupted();
+  if (!answer) throw interrupted(actor);
   return answer;
 }
 
@@ -157,7 +178,7 @@ export async function askParrot(rawInput: AskInput, caller: Caller): Promise<Ask
   const userId = getChatActorId(actor);
   const chatId = input.conversationRef ?? `${MCP_CHAT_PREFIX}${deriveId("chat", userId, requestId)}`;
   const { signal } = caller;
-  if (signal.aborted) throw interrupted();
+  if (signal.aborted) throw interrupted(actor);
   const request = new Request("https://parrot.invalid/api/mcp", { method: "POST", signal });
 
   let chargeGuestRetry: (() => Promise<void>) | undefined;
@@ -188,9 +209,9 @@ export async function askParrot(rawInput: AskInput, caller: Caller): Promise<Ask
       initialQuestion: input.question, clientChatId: chatId, requestId, denomination: input.denomination,
     }, "mcp", actor);
     if (response.status === 409) throw new McpChatError("This requestId already belongs to a different chat or question.");
-    if (!response.ok) throw interrupted();
+    if (!response.ok) throw interrupted(actor);
     const created = createChatResponseSchema.parse(await response.json());
-    if (created.chatId !== chatId || created.requestId !== requestId) throw interrupted();
+    if (created.chatId !== chatId || created.requestId !== requestId) throw interrupted(actor);
   }
 
   const answer = await answerTurn(input, request, actor, chatId, chargeGuestRetry);

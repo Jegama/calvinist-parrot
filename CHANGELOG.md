@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.1.0 — December 9, 2026
+
+- Signed-in MCP clients can check a missing Parrot answer using the original request ID. Checking returns the saved result without generating another answer. Parrot can now deliver the answer while it finishes naming the conversation. [#164](https://github.com/Jegama/calvinist-parrot/pull/164)
+
 ## 4.0.0 — December 7, 2026
 
 - Building or hosting the website now requires Node.js 26 LTS. Use Node.js 26 locally and on your deployment platform before upgrading. The website’s TypeScript definitions and CI use the same Node major. [#162](https://github.com/Jegama/calvinist-parrot/pull/162)

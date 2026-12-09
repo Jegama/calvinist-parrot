@@ -6,7 +6,7 @@ import {
 } from "@/lib/api/contracts/church";
 import { findChurches, retrievePublicChurch } from "@/lib/api/handlers/church";
 import { authenticateMcpRequest, getMcpResourceUrl, MCP_CHAT_SCOPE, requireMcpAccount } from "@/lib/mcp/auth";
-import { askParrot, askParrotInput, MCP_CHAT_TIMEOUT_MS, McpChatError } from "@/lib/mcp/chat";
+import { askParrot, askParrotInput, getParrotAnswer, getParrotAnswerInput, MCP_CHAT_TIMEOUT_MS, McpChatError } from "@/lib/mcp/chat";
 import { consumeMcpCallerLimit, mcpChatAccess, mcpGuestChatAccess, McpLimitError } from "@/lib/mcp/limits";
 import { MCP_GUEST_RETRY_HOURS } from "@/lib/mcp/retention";
 import { version } from "@/package.json";
@@ -29,14 +29,14 @@ function toolError(message: string) {
   return { isError: true, content: [{ type: "text" as const, text: message }] };
 }
 
-async function toolResult(action: () => Promise<Record<string, unknown> | null>) {
+async function toolResult(action: () => Promise<Record<string, unknown> | null>, failureMessage?: string) {
   try {
     const result = await action();
     if (result === null) return toolError("Church not found.");
     return { structuredContent: result, content: [{ type: "text" as const, text: JSON.stringify(result) }] };
   } catch (error) {
     if (error instanceof McpChatError || error instanceof McpLimitError) return toolError(error.message);
-    return toolError("The Parrot service is temporarily unavailable. Retry with the same operation identifiers.");
+    return toolError(failureMessage ?? "The Parrot service is temporarily unavailable. Retry with the same operation identifiers.");
   }
 }
 
@@ -44,6 +44,16 @@ async function toolResult(action: () => Promise<Record<string, unknown> | null>)
 // This presentation hint never supplies an identity or grants access.
 function usesAppChallenge(meta: unknown) {
   return typeof meta === "object" && meta !== null && ("openai/locale" in meta || "openai/userAgent" in meta);
+}
+
+function signInForSavedConversation() {
+  const challenge = requireMcpAccount().headers.get("WWW-Authenticate");
+  if (!challenge) return toolError("Private chat authorization is unavailable.");
+  const message = "Sign in to access a saved conversation.";
+  return {
+    ...toolError(message),
+    _meta: { "mcp/www_authenticate": [challenge + `, error="invalid_token", error_description="${message}"`] },
+  };
 }
 
 function createServer(request: Request, userId: string | null, access: Access) {
@@ -81,7 +91,7 @@ function createServer(request: Request, userId: string | null, access: Access) {
       if (userId) await consumeMcpCallerLimit(key, "account_chat");
       const signal = AbortSignal.any([request.signal, toolSignal, AbortSignal.timeout(MCP_CHAT_TIMEOUT_MS)]);
       return askParrot(args, { userId, callerKey: key, signal, guestOnly: access === "guest-only" });
-    });
+    }, userId ? "The Parrot service is temporarily unavailable. Check the original turn with get_parrot_answer." : undefined);
   }
   if (access === "guest-only") {
     server.registerTool("ask_parrot", {
@@ -92,9 +102,19 @@ function createServer(request: Request, userId: string | null, access: Access) {
     }, (args, ctx) => runChat(args, ctx.mcpReq.signal));
     return server;
   }
+  server.registerTool("get_parrot_answer", {
+    title: "Check the last Parrot answer",
+    description: "Read a signed-in turn by its original requestId. Include the conversationRef originally sent to ask_parrot for a follow-up. Omit it for a first question. Deliver the completed answer and citations. During timeout recovery, check every 30 seconds while pending or unavailable for up to two additional minutes. An early check can precede the first save. Stop when the answer arrives, the turn fails or stops, or the session ends. On expiry, say the answer could not be retrieved and point to the saved conversation in Parrot history. Hosts without timers can offer “check the last Parrot answer”.",
+    inputSchema: getParrotAnswerInput,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    _meta: { securitySchemes: [{ type: "oauth2", scopes: [MCP_CHAT_SCOPE] }] },
+    scopeChallenge: ({ request: rpc }) => {
+      if (!userId && !usesAppChallenge(rpc.params?._meta)) return { scopes: [MCP_CHAT_SCOPE] };
+    },
+  }, (args) => userId ? toolResult(() => getParrotAnswer(args, userId)) : signInForSavedConversation());
   server.registerTool("ask_parrot", {
     ...chatTool,
-    description: `${guestDescription} ${mcpChatAccess} Signed-in questions always appear in Parrot account history and return a reference for follow-ups through MCP. The website transcript is read-only. MCP questions use the current thread without recalling or building an account profile.`,
+    description: `${guestDescription} ${mcpChatAccess} Signed-in questions appear in Parrot account history and return a reference for follow-ups. The website transcript is read-only. MCP uses the current thread without recalling or building an account profile. Keep the requestId and any input conversationRef before sending. If a signed-in answer has not arrived after two minutes or the call times out sooner, immediately use get_parrot_answer with those identifiers. Never resubmit a question to check its status.`,
     inputSchema: askParrotInput,
     _meta: { securitySchemes: [{ type: "noauth" }, { type: "oauth2", scopes: [MCP_CHAT_SCOPE] }] },
     scopeChallenge: ({ request: rpc }) => {
@@ -104,12 +124,7 @@ function createServer(request: Request, userId: string | null, access: Access) {
     },
   }, (args, ctx) => {
     if (!userId && (args.saveConversation || args.conversationRef)) {
-      const challenge = requireMcpAccount().headers.get("WWW-Authenticate");
-      if (!challenge) return toolError("Private chat authorization is unavailable.");
-      return {
-        ...toolError("Sign in to continue a saved conversation."),
-        _meta: { "mcp/www_authenticate": [challenge + ', error="invalid_token", error_description="Sign in to continue a saved conversation."'] },
-      };
+      return signInForSavedConversation();
     }
     return runChat(args, ctx.mcpReq.signal);
   });

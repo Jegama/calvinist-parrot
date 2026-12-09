@@ -1,6 +1,6 @@
 # MCP account authorization
 
-Directory tools are public. The private `ask_parrot` path uses an Appwrite user grant with the `chat.write` permission. It saves the question and answer to that account and allows continuation with a conversation reference. The resource server checks the bearer token with Appwrite on each request. Appwrite session cookies are used only for the website's sign-in and consent screens. [Appwrite OAuth2 server](https://appwrite.io/docs/products/auth/oauth-server) · [MCP authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
+Directory tools are public. The private `ask_parrot` path uses an Appwrite user grant with the `chat.write` permission. It saves the question and answer to that account and allows continuation with a conversation reference. The same grant allows `get_parrot_answer` to read a single MCP turn owned by the account using its original identifiers. The resource server checks the bearer token with Appwrite on each request. Appwrite session cookies are used only for the website's sign-in and consent screens. [Appwrite OAuth2 server](https://appwrite.io/docs/products/auth/oauth-server) · [MCP authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
 
 ## Appwrite project configuration
 

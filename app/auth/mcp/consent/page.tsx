@@ -26,7 +26,7 @@ export default async function ConsentPage({ searchParams }: { searchParams: Prom
           </>}
           {consent.state === "grant" && <>
             <p><strong>{consent.client}</strong> ({consent.callbackHost}) is requesting access as <strong>{consent.account}</strong>.</p>
-            <p>This client can send questions and save answers to your Parrot account. It can continue conversations when it has their references and renew access while you are away.</p>
+            <p>This client can send questions and save answers to your Parrot account. It can check a saved answer using the original turn identifiers, continue a conversation using its reference, and renew access while you are away.</p>
             <p>You can read or delete these conversations on the Parrot website. Follow up through your connected client. MCP conversations are excluded from account memory and personalization. <Link href="/privacy-policy" className="underline">Read the privacy policy</Link>.</p>
             {consent.scopes.includes("openid") && <p>The client can identify your Parrot account.</p>}
             <form method="post" action="/auth/mcp/consent/decision" className="flex flex-wrap gap-3">

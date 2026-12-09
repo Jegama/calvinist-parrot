@@ -72,6 +72,11 @@ export default function ConnectPage() {
       </section>
 
       <section className="space-y-3">
+        <h2>Recover a missing answer</h2>
+        <p>If your connected client is still waiting on a signed-in question, say “Check the last Parrot answer.” Your client can use <code>get_parrot_answer</code> to check the original turn without asking the question again. You can also open the saved conversation in your Parrot chat sidebar.</p>
+      </section>
+
+      <section className="space-y-3">
         <h2>Disconnect</h2>
         <p>Remove Parrot in ChatGPT’s Plugins settings or disconnect it in Claude’s Customize → Connectors. In Codex, run <code>codex mcp logout parrot</code> if signed in, then <code>codex mcp remove parrot</code>.</p>
         <p>Removing the configuration stops the client from calling Parrot. To revoke an existing OAuth grant, use the client’s revocation action if available or <a href="mailto:contact@calvinistparrotministries.org">contact Parrot support</a> with the client name. Saved conversations remain in your account until you delete them in the chat sidebar. <Link href="/privacy-policy">Privacy policy</Link></p>
