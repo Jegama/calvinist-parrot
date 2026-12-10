@@ -1,5 +1,5 @@
 import { ChatAnthropic } from "@langchain/anthropic";
-import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
+import { ChatGoogle } from "@langchain/google";
 import { ChatOpenAI, ChatOpenAIResponses } from "@langchain/openai";
 
 import { ChatUsageCaller } from "./chatUsage";
@@ -50,7 +50,7 @@ export function createParrotChatModel(
     }
     case "gemini": {
       const model = env.PARROT_GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
-      const chat = new ChatGoogleGenerativeAI({
+      const chat = new ChatGoogle({
         model,
         apiKey: env.GEMINI_API_KEY || "",
         streaming: true,

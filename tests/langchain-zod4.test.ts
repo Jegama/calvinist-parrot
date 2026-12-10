@@ -1,8 +1,9 @@
-import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
+import { RunnableBinding } from "@langchain/core/runnables";
+import { ChatGoogle } from "@langchain/google";
 import { ChatOpenAI } from "@langchain/openai";
 import { PGVectorStore } from "@langchain/pgvector";
 import { tool } from "langchain";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 const lookupSchema = z.object({
@@ -34,10 +35,11 @@ describe("LangChain Zod 4 compatibility", () => {
       apiKey: "test",
       model: "gpt-4o-mini",
     }).bindTools([lookupTool]);
-    const googleModel = new ChatGoogleGenerativeAI({
+    const googleModel = new ChatGoogle({
       apiKey: "test",
       model: "gemini-2.5-flash",
-    }).bindTools([lookupTool]);
+    });
+    const boundGoogle = googleModel.bindTools([lookupTool]);
 
     expect(openAIModel).toMatchObject({
       defaultOptions: {
@@ -54,22 +56,21 @@ describe("LangChain Zod 4 compatibility", () => {
         ],
       },
     });
-    expect(googleModel).toMatchObject({
-      config: {
-        tools: [
-          {
-            functionDeclarations: [
-              {
-                name: "lookup",
-                parameters: {
-                  type: "object",
-                  required: expect.arrayContaining(["query"]),
-                },
+    assert.instanceOf(boundGoogle, RunnableBinding);
+    expect(googleModel.invocationParams(boundGoogle.config)).toMatchObject({
+      tools: [
+        {
+          functionDeclarations: [
+            {
+              name: "lookup",
+              parameters: {
+                type: "object",
+                required: expect.arrayContaining(["query"]),
               },
-            ],
-          },
-        ],
-      },
+            },
+          ],
+        },
+      ],
     });
   });
 

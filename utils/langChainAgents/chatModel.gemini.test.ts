@@ -57,10 +57,11 @@ it("streams a Hydrogen answer after a signed tool call", async () => {
     operationId: "fixture-turn", inputTokens: 12, outputTokens: 7, thinkingTokens: 3,
     returnedModel: "fixture-hydrogen", outcome: "success",
   });
-  for (const [url] of fetchMock.mock.calls) {
-    expect(new URL(String(url)).pathname).toMatch(/\/models\/gemini-4-hydrogen:streamGenerateContent$/);
+  const requests = fetchMock.mock.calls.map(([input, init]) => new Request(input, init));
+  for (const request of requests) {
+    expect(new URL(request.url).pathname).toMatch(/\/models\/gemini-4-hydrogen:streamGenerateContent$/);
   }
-  const followUp = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+  const followUp = await requests[1].json();
   expect(followUp.contents).toEqual(expect.arrayContaining([
     expect.objectContaining({ parts: [signedCall] }),
     expect.objectContaining({ parts: [{ functionResponse: { name: "lookupScripture", response: { result: verse } } }] }),
@@ -81,4 +82,29 @@ it("withholds final output usage when a Gemini stream ends after a nonterminal b
   expect(upsert.mock.lastCall?.[0].create).toMatchObject({
     inputTokens: 12, outputTokens: null, outcome: "provider_error", returnedModel: "fixture-hydrogen",
   });
+});
+
+it("keeps a fragmented billing snapshot when the Gemini connection fails", async () => {
+  upsert.mockClear();
+  const model = createParrotChatModel({ PARROT_AGENT_PROVIDER: "gemini", GEMINI_API_KEY: "test-key" });
+  const event = {
+    modelVersion: "fixture-α", usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 2 },
+    candidates: [{ content: { parts: [{ text: "Part" }] } }],
+  };
+  const bytes = new TextEncoder().encode(`data: ${JSON.stringify(event)}\r\n\r\n`);
+  const split = bytes.indexOf(0xce) + 1; // Inside the model name's UTF-8 character.
+  const chunks = [bytes.slice(0, split), bytes.slice(split)];
+  const body = new ReadableStream({
+    pull(controller) {
+      const chunk = chunks.shift();
+      if (chunk) controller.enqueue(chunk);
+      else controller.error(new Error("connection lost"));
+    },
+  });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body)));
+  await expect(model.invoke("Hello")).rejects.toThrow("connection lost");
+  const settled = upsert.mock.calls.map(([write]) => write.create).filter(row => row.outcome !== "started");
+  expect(settled).toMatchObject([{
+    inputTokens: 12, outputTokens: null, outcome: "provider_error", returnedModel: "fixture-α",
+  }]);
 });

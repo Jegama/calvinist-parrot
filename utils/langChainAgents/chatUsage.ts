@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createParser } from "eventsource-parser";
 import { getConfig } from "@langchain/langgraph";
 import { AsyncCaller, type AsyncCallerCallOptions, type AsyncCallerParams } from "@langchain/core/utils/async_caller";
 import { reserveMcpGuestAttempt } from "@/lib/mcp/guest-budget";
@@ -91,6 +92,13 @@ async function observeProviderCall<Result>(
   };
   try {
     const result = await call();
+    if (attempt.provider === "gemini" && result instanceof Response) {
+      return observeGeminiResponse(result, observe, () => completed, success => {
+        // A nonterminal snapshot prices only the output received so far.
+        if (!completed) delete usage.candidatesTokenCount;
+        return persist(success);
+      }) as Result;
+    }
     if (!result || typeof result !== "object" || !(Symbol.asyncIterator in result)) {
       observe(fields(result).response ?? result);
       if (attempt.stage === "ccel_embedding" && typeof usage.prompt_tokens === "number") {
@@ -119,11 +127,6 @@ async function observeProviderCall<Result>(
         observeError(error);
         throw error;
       } finally {
-        if (!completed && attempt.provider === "gemini") {
-          // A nonterminal cumulative snapshot cannot price the rest of the
-          // interrupted generation. Keep the reported input and partial detail.
-          delete usage.candidatesTokenCount;
-        }
         await persist(finished);
       }
     };
@@ -133,4 +136,44 @@ async function observeProviderCall<Result>(
     await persist(false);
     throw error;
   }
+}
+
+// ChatGoogle's retry boundary returns HTTP headers. Inspect the SSE records
+// inline so LangChain receives the original bytes, including thought signatures.
+function observeGeminiResponse(
+  response: Response, observe: (event: unknown) => void,
+  completed: () => boolean, persist: (success: boolean) => Promise<void>,
+) {
+  const reader = response.body?.getReader();
+  const decoder = new TextDecoder();
+  const parser = createParser({ onEvent: ({ data }) => {
+    if (data !== "[DONE]") observe(JSON.parse(data));
+  } });
+  let receipt: Promise<void> | undefined;
+  // Cancellation can race a pending read.
+  const finish = (success: boolean) => receipt ??= persist(success);
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const chunk = await reader?.read();
+        if (!chunk || chunk.done) {
+          parser.feed(decoder.decode());
+          if (!completed()) throw new Error("The provider stream ended before its final event.");
+          await finish(true);
+          controller.close();
+          return;
+        }
+        parser.feed(decoder.decode(chunk.value, { stream: true }));
+        controller.enqueue(chunk.value);
+      } catch (error) {
+        await finish(false);
+        controller.error(error);
+        await reader?.cancel(error);
+      }
+    },
+    async cancel(reason) {
+      await Promise.all([finish(false), reader?.cancel(reason)]);
+    },
+  });
+  return new Response(body, { headers: response.headers, status: response.body ? response.status : 200 });
 }
