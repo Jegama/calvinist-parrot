@@ -1,5 +1,5 @@
 import { ChatAnthropic } from "@langchain/anthropic";
-import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
+import { ChatGoogle } from "@langchain/google";
 import { ChatOpenAI } from "@langchain/openai";
 import {
   AIMessage,
@@ -103,7 +103,7 @@ describe("Parrot chat model", () => {
       ...credentials,
       PARROT_AGENT_PROVIDER: "gemini",
     });
-    expect(gemini).toBeInstanceOf(ChatGoogleGenerativeAI);
+    expect(gemini).toBeInstanceOf(ChatGoogle);
     expect(gemini.model).toBe("gemini-4-hydrogen");
     expect(gemini.streaming).toBe(true);
     expect(
@@ -113,6 +113,14 @@ describe("Parrot chat model", () => {
         PARROT_GEMINI_MODEL: "custom-gemini",
       }).model,
     ).toBe("custom-gemini");
+  });
+
+  it("caps Gemini guest output at 65,536 tokens", () => {
+    const guest = createParrotChatModel({ ...credentials, PARROT_AGENT_PROVIDER: "gemini" }, true);
+    if (!(guest instanceof ChatGoogle)) throw new Error("Expected Gemini");
+    expect(guest.invocationParams({})).toMatchObject({
+      generationConfig: { maxOutputTokens: 65_536 },
+    });
   });
 
   it("rejects an unknown provider instead of silently routing elsewhere", () => {
