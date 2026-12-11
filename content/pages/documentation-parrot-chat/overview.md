@@ -70,17 +70,17 @@ Memory extraction does not block the response stream. Failures are logged withou
 
 ## Identity and Privacy
 
-Identity is resolved by the server. Signed-in users are identified through the Appwrite session cookie, while guests receive a server-managed `guestId` cookie. When a guest signs in, eligible guest chats are transferred to the authenticated account.
+Identity is resolved by the server. Signed-in users are identified through the Appwrite session cookie, while guests receive a server-managed `guestId` cookie. Registering a new account or signing in with a password transfers eligible guest chats from the current browser into that account.
 
 The v1 API does not accept a caller-supplied `userId`. Browser clients should include credentials normally, and server integrations should retain the cookies returned for the conversation actor. Chat history access is checked against that resolved actor, and internal ownership identifiers are not part of the public response contract.
 
 The website sends new chat operations through its own first-party routes. Public clients continue to use the documented v1 endpoints with the same cookies, request identifiers and ownership checks. Analytics records the server entry point and actor when each chat or submission is created. Signing in later preserves the attribution of earlier turns.
 
-### Sharing and exporting a conversation on the website
+### Sharing a conversation on the website
 
-Open a saved conversation and choose **Share** to create a read-only snapshot. Save the link when it appears. Only the signed-in owner can create, replace, or revoke it. Replacing it captures the latest questions and replies and disables the previous link. Links expire after 30 days. A reader can select **Continue in my account** to keep an independent copy, including after signing in or registering. Review the transcript for personal details before sharing. [Privacy policy](/privacy-policy)
+Open a saved conversation and choose **Share**. Guests will see account options. To keep a guest conversation, create an account in the same browser or sign in with your password, then reopen the chat from your history.
 
-To save the conversation as a Word document, use the DOCX download in the conversation toolbar. The copy menu beside each reply also supports formatted paste into Word.
+Choose **Create link** to share a read-only snapshot. Save the link when it appears. Only the signed-in owner can create, replace, or revoke it. Replacing it captures the latest questions and replies and disables the previous link. Links expire after 30 days. A reader can select **Continue in my account** to keep an independent copy, including after signing in or registering. Review the transcript for personal details before sharing. [Privacy policy](/privacy-policy)
 
 ## Theological Commitments
 

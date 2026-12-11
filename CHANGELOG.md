@@ -3,7 +3,6 @@
 ## 4.2.0 — December 11, 2026
 
 - Signed-in owners can share a read-only conversation for 30 days, replace its link, or revoke it. Recipients can continue a separate copy in their own account. Shared pages keep transcripts out of search results and link previews. [#167](https://github.com/Jegama/calvinist-parrot/pull/167)
-- Download a complete chat as a Word document with headings, tables, links, and citations.
 - Apply the Prisma migration `20261211000000_conversation_sharing` before deployment.
 
 ## 4.1.1 — December 11, 2026

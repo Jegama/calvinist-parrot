@@ -16,7 +16,6 @@ import { ChatShell } from "@/components/chat/chat-shell";
 import { ChatTurn } from "@/components/chat/chat-turn";
 import { DenominationContextMenu } from "@/components/chat/denomination-context-menu";
 import { EditMessageDialog } from "@/components/chat/edit-message-dialog";
-import { ExportConversationButton } from "@/components/chat/export-conversation-button";
 import { ShareConversationButton } from "@/components/chat/share-conversation-button";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -83,7 +82,7 @@ function ChatPageContent() {
   const params = useParams() as { chatId: string };
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const { setConfig: setHeaderConfig } = useHeaderConfig();
   const {
     chats,
@@ -686,10 +685,7 @@ function ChatPageContent() {
         toolbarEnd={
           <>
             {chat?.id === params.chatId && turns.length > 0 && (
-              <>
-                <ExportConversationButton turns={turns} title={chat.conversationName} disabled={isStreaming} />
-                {user && <ShareConversationButton key={chat.id} chatId={chat.id} />}
-              </>
+              <ShareConversationButton chatId={chat.id} isAuthenticated={Boolean(user)} disabled={authLoading} />
             )}
             {canWrite && <DenominationContextMenu
               denomination={currentDenomination}

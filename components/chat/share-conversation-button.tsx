@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { Share2 } from "lucide-react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger,
@@ -12,6 +13,9 @@ import { Input } from "@/components/ui/input";
 const labels = {
   trigger: "Share",
   title: "Share conversation",
+  accountRequired: "An account is required to create and manage share links. To keep this guest conversation, create an account in this browser or sign in with your password. Then open the conversation from your chat history to share it.",
+  createAccount: "Create an account",
+  signIn: "Sign in",
   description: "Anyone with the link can read, copy, and forward the questions and replies shared so far, including personal details in the text. Later messages stay private.",
   lifetime: "The link expires after 30 days. You can revoke it sooner.",
   existing: "Save this link before closing the dialog. You can get a new one by replacing it.",
@@ -169,11 +173,15 @@ function ShareControls({ chatId }: { chatId: string }) {
   );
 }
 
-export function ShareConversationButton({ chatId }: { chatId: string }) {
+export function ShareConversationButton({ chatId, isAuthenticated, disabled }: {
+  chatId: string;
+  isAuthenticated: boolean;
+  disabled?: boolean;
+}) {
   return (
     <Dialog key={chatId}>
       <DialogTrigger asChild>
-        <Button type="button" variant="ghost" size="sm" aria-label={labels.title} title={labels.title}>
+        <Button type="button" variant="ghost" size="sm" disabled={disabled} aria-label={labels.title} title={labels.title}>
           <Share2 aria-hidden="true" />
           <span className="hidden sm:inline">{labels.trigger}</span>
         </Button>
@@ -181,9 +189,14 @@ export function ShareConversationButton({ chatId }: { chatId: string }) {
       <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-lg">
         <DialogHeader className="text-start">
           <DialogTitle className="pe-5">{labels.title}</DialogTitle>
-          <DialogDescription>{labels.description}</DialogDescription>
+          <DialogDescription>{isAuthenticated ? labels.description : labels.accountRequired}</DialogDescription>
         </DialogHeader>
-        <ShareControls chatId={chatId} />
+        {isAuthenticated ? <ShareControls chatId={chatId} /> : (
+          <div className="flex flex-wrap gap-2">
+            <Button asChild><Link href="/register">{labels.createAccount}</Link></Button>
+            <Button asChild variant="outline"><Link href="/login">{labels.signIn}</Link></Button>
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   );

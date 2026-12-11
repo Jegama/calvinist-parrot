@@ -26,7 +26,7 @@ describe("owner share controls", () => {
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
-    await act(async () => root.render(<ShareConversationButton chatId="chat-a" />));
+    await act(async () => root.render(<ShareConversationButton chatId="chat-a" isAuthenticated />));
   });
 
   afterEach(async () => {
