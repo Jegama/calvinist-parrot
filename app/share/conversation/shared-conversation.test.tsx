@@ -47,8 +47,11 @@ async function open() {
 }
 
 it("serves a generic shell and sends only a deliberate POST to read a snapshot", async () => {
-  expect(renderToStaticMarkup(viewer())).not.toContain(token);
+  const shell = new DOMParser().parseFromString(renderToStaticMarkup(viewer()), "text/html");
+  expect(shell.body.innerHTML).not.toContain(token);
+  expect(shell.querySelector("button")?.disabled).toBe(true);
   await act(async () => root.render(viewer()));
+  expect(container.querySelector("button")?.disabled).toBe(false);
   expect(transport).not.toHaveBeenCalled();
   expect(container.innerHTML).not.toContain(token);
   await open();

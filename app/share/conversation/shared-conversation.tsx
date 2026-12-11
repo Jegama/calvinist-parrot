@@ -30,10 +30,10 @@ export function SharedConversation() {
   const link = useSyncExternalStore(subscribeToLink, currentLink, () => "");
   const resume = link === resumeSharePath;
   const token = resume ? pendingShareToken() : link.slice(1);
-  return <Snapshot key={link} token={isShareToken(token) ? token : null} resume={resume} />;
+  return <Snapshot key={link} token={isShareToken(token) ? token : null} resume={resume} ready={Boolean(link)} />;
 }
 
-function Snapshot({ token, resume }: { token: string | null; resume: boolean }) {
+function Snapshot({ token, resume, ready }: { token: string | null; resume: boolean; ready: boolean }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [messages, setMessages] = useState<SharedMessage[] | null>(null);
@@ -125,7 +125,7 @@ function Snapshot({ token, resume }: { token: string | null; resume: boolean }) 
       </header>
       {unavailable ? <p role="alert">{text.unavailable}</p> : <>
         <div className="space-y-4">
-          <Button type="button" disabled={operation !== null} className="min-h-11 max-w-full whitespace-normal"
+          <Button type="button" disabled={!ready || operation !== null} className="min-h-11 max-w-full whitespace-normal"
             onClick={() => start(messages || resume ? "continue" : "read")}>
             {messages || resume ? text.continue : text.open}
           </Button>
