@@ -5,16 +5,13 @@ import ReactMarkdown, { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { Root } from 'mdast';
 import { visit } from 'unist-util-visit';
-import { BibleVerse } from './BibleVerse';
+import { BibleVerse, LoadVersesOnDemand } from './BibleVerse';
+import { stripChatControlCharacters } from "@/lib/chat-text";
 import { extractReferences } from '@/utils/bibleUtils';
 
 interface MarkdownWithBibleVersesProps {
   content: string;
-}
-
-// Sanitize content by removing control characters except common whitespace.
-function sanitizeContent(text: string): string {
-  return text.replace(/[\x00-\x08\x0B-\x0C\x0E-\x1F]/g, '');
+  sharedMessageIndex?: number;
 }
 
 function remarkRemoveHtmlComments() {
@@ -118,15 +115,19 @@ const MarkdownComponents: Components = {
   ),
 };
 
+function MarkdownLink({ href, children }: React.ComponentProps<"a">) {
+  return (
+    <a href={href} className="underline hover:text-primary break-all" target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  );
+}
+
 const customComponents: Components = {
   ...MarkdownComponents,
   p: ({ children }) => <p className="mb-4">{renderWithBibleVerses(children)}</p>,
   strong: ({ children }) => <strong className="font-semibold">{renderWithBibleVerses(children)}</strong>,
-  a: ({ href, children }) => (
-    <a href={href} className="underline hover:text-primary break-all" target="_blank" rel="noopener noreferrer">
-      {children}
-    </a>
-  ),
+  a: MarkdownLink,
   code: ({ className, children, ...props }) => {
     // Check if this is a code block:
     // 1. Has a language class (```language), OR
@@ -157,10 +158,35 @@ const customComponents: Components = {
 
 const remarkPlugins = [remarkGfm, remarkRemoveHtmlComments];
 
-export const MarkdownWithBibleVerses = memo(function MarkdownWithBibleVerses({ content }: MarkdownWithBibleVersesProps) {
-  return (
-    <ReactMarkdown remarkPlugins={remarkPlugins} components={customComponents}>
-      {sanitizeContent(content)}
+function sharedComponents(prefix: string): Components {
+  return {
+    ...customComponents,
+    // Preserve image descriptions without sending the reader's IP to an embedded URL.
+    img: ({ alt }) => alt || null,
+    h2: ({ id, children, className }) => <h2 id={id === "footnote-label" ? prefix + id : id}
+      className={className || "text-2xl font-semibold mt-4 mb-3"}>{children}</h2>,
+    a: ({ href, id, children, "aria-label": label, "aria-describedby": description }) => {
+      if (!href?.startsWith("#" + prefix)) return <MarkdownLink href={href}>{children}</MarkdownLink>;
+      // The share secret already occupies the URL fragment. Move focus locally so following
+      // a note or its backlink preserves the secret and its place in browser history.
+      return <button type="button" id={id} aria-label={label}
+        aria-describedby={description ? prefix + description : undefined}
+        className="inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center align-middle leading-normal underline hover:text-primary" onClick={() => {
+          const target = document.getElementById(href.slice(1));
+          if (target?.tagName === "LI") target.tabIndex = -1;
+          target?.focus();
+        }}>{children}</button>;
+    },
+  };
+}
+
+export const MarkdownWithBibleVerses = memo(function MarkdownWithBibleVerses({ content, sharedMessageIndex }: MarkdownWithBibleVersesProps) {
+  const prefix = sharedMessageIndex === undefined ? undefined : `shared-message-${sharedMessageIndex}-`;
+  const markdown = (
+    <ReactMarkdown remarkPlugins={remarkPlugins} components={prefix ? sharedComponents(prefix) : customComponents}
+      remarkRehypeOptions={prefix ? { clobberPrefix: prefix } : undefined}>
+      {stripChatControlCharacters(content)}
     </ReactMarkdown>
   );
+  return prefix ? <LoadVersesOnDemand.Provider value>{markdown}</LoadVersesOnDemand.Provider> : markdown;
 });

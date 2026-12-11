@@ -16,6 +16,8 @@ import { ChatShell } from "@/components/chat/chat-shell";
 import { ChatTurn } from "@/components/chat/chat-turn";
 import { DenominationContextMenu } from "@/components/chat/denomination-context-menu";
 import { EditMessageDialog } from "@/components/chat/edit-message-dialog";
+import { ExportConversationButton } from "@/components/chat/export-conversation-button";
+import { ShareConversationButton } from "@/components/chat/share-conversation-button";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useHeaderConfig } from "@/components/providers/header-config-provider";
@@ -682,10 +684,18 @@ function ChatPageContent() {
           )
         }
         toolbarEnd={
-          canWrite && <DenominationContextMenu
-            denomination={currentDenomination}
-            isAuthenticated={Boolean(user?.$id)}
-          />
+          <>
+            {chat?.id === params.chatId && turns.length > 0 && (
+              <>
+                <ExportConversationButton turns={turns} title={chat.conversationName} disabled={isStreaming} />
+                {user && <ShareConversationButton key={chat.id} chatId={chat.id} />}
+              </>
+            )}
+            {canWrite && <DenominationContextMenu
+              denomination={currentDenomination}
+              isAuthenticated={Boolean(user?.$id)}
+            />}
+          </>
         }
         onDelete={(chatId) =>
           deleteChat.mutateAsync(chatId).then(() => undefined)

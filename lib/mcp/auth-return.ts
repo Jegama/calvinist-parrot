@@ -1,12 +1,19 @@
+import { clearShareContinuation, pendingShareToken, resumeSharePath, shareAuthQuery } from "@/lib/share-continuation";
+
 export const consentPath = "/auth/mcp/consent";
 const returnKey = "parrot.mcpConsentQuery";
 
-export function consentAuthHref(page: "/login" | "/register", query: string | null) {
-  return query ? `${page}?${new URLSearchParams({ mcpConsent: query })}` : page;
+export function authFormHref(page: "/login" | "/register", query: string | null, shareReturn = false) {
+  if (query) return `${page}?${new URLSearchParams({ mcpConsent: query })}`;
+  return shareReturn ? page + shareAuthQuery : page;
 }
 
 // Keep a same-tab copy across Google sign-in and password recovery.
-export function rememberConsentRequest(query: string | null) {
+export function rememberAuthReturn(query: string | null, shareReturn: boolean) {
+  if (!shareReturn || query) clearShareContinuation();
+  if (shareReturn && !query && pendingShareToken()) {
+    try { sessionStorage.removeItem(returnKey); } catch { /* Storage may be disabled. */ }
+  }
   if (query) {
     try {
       sessionStorage.setItem(returnKey, `?${query}`);
@@ -24,5 +31,6 @@ export function afterLoginPath(query?: string | null) {
   } catch {
     // Storage can be disabled in the browser.
   }
-  return search?.startsWith("?") ? consentPath + search : "/";
+  if (search?.startsWith("?")) return consentPath + search;
+  return pendingShareToken() ? resumeSharePath : "/";
 }

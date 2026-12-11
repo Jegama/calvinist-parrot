@@ -76,6 +76,12 @@ The v1 API does not accept a caller-supplied `userId`. Browser clients should in
 
 The website sends new chat operations through its own first-party routes. Public clients continue to use the documented v1 endpoints with the same cookies, request identifiers and ownership checks. Analytics records the server entry point and actor when each chat or submission is created. Signing in later preserves the attribution of earlier turns.
 
+### Sharing and exporting a conversation on the website
+
+Open a saved conversation and choose **Share** to create a read-only snapshot. Save the link when it appears. Only the signed-in owner can create, replace, or revoke it. Replacing it captures the latest questions and replies and disables the previous link. Links expire after 30 days. A reader can select **Continue in my account** to keep an independent copy, including after signing in or registering. Review the transcript for personal details before sharing. [Privacy policy](/privacy-policy)
+
+To save the conversation as a Word document, use the DOCX download in the conversation toolbar. The copy menu beside each reply also supports formatted paste into Word.
+
 ## Theological Commitments
 
 Denominational modes affect secondary doctrines while sharing non-negotiable commitments: the Trinity; God's holy, sovereign, loving, and just character; the inspiration, inerrancy, and authority of Scripture; Christ's true deity and humanity; the incarnation and virgin birth; the necessity and sufficiency of Christ's atonement; the historical death, burial, and bodily resurrection of Christ; justification by grace alone through faith alone in Christ alone; Christ's bodily return; final judgment; and the renewal of all things.

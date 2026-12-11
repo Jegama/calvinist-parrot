@@ -13,6 +13,7 @@ import { ProfileCard } from "@/app/profile/components/profile-card";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import ConsentPage from "@/app/auth/mcp/consent/page";
 import { afterLoginPath, consentPath } from "@/lib/mcp/auth-return";
+import { pendingShareToken, resumeSharePath, saveShareContinuation, shareAuthQuery } from "@/lib/share-continuation";
 
 vi.mock("@/lib/mcp/auth-consent", () => ({ loadConsent: async () => ({ state: "signedOut" }) }));
 
@@ -173,6 +174,34 @@ it("remembers the cold consent request across the Google round trip and consumes
   await renderWithSession(<LoginForm />);
   history.replaceState(null, "", "/auth/complete");
   expect(afterLoginPath()).toBe(consentRequest);
+  expect(afterLoginPath()).toBe("/");
+});
+
+it("carries the share return through registration, login and the OAuth callback without a token in any auth link", async () => {
+  const token = "A".repeat(43);
+  saveShareContinuation(token);
+  history.replaceState(null, "", "/register" + shareAuthQuery);
+  await renderWithSession(<RegisterForm />);
+  const login = container.querySelector<HTMLAnchorElement>('a[href^="/login"]')!;
+  expect(login.getAttribute("href")).toBe("/login" + shareAuthQuery);
+  history.replaceState(null, "", login.getAttribute("href")!);
+  await act(async () => root.render(null));
+  await renderWithSession(<LoginForm />);
+  expect(container.querySelector('a[href^="/register"]')?.getAttribute("href")).toBe("/register" + shareAuthQuery);
+  transport.mockResolvedValueOnce(Response.json(signedIn));
+  await submit({ identifier: providerUser.email, password: "test-password" });
+  expect(push).toHaveBeenCalledWith(resumeSharePath);
+  // Google sign-in returns to this page without the original form query.
+  history.replaceState(null, "", "/auth/complete");
+  expect(afterLoginPath()).toBe(resumeSharePath);
+  expect(pendingShareToken()).toBe(token);
+});
+
+it("does not resume an abandoned share when a separate login starts in the same tab", async () => {
+  saveShareContinuation("A".repeat(43));
+  history.replaceState(null, "", "/login");
+  await renderWithSession(<LoginForm />);
+  expect(pendingShareToken()).toBeNull();
   expect(afterLoginPath()).toBe("/");
 });
 

@@ -134,6 +134,7 @@ export async function POST(request: Request) {
           content: message.content,
           requestId: message.requestId,
           timestamp: message.timestamp,
+          sharedContext: message.sharedContext,
           analyticsExcluded: true,
         })),
       });

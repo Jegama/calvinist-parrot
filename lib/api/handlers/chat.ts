@@ -257,7 +257,7 @@ async function loadChatContext(chatId: string, denomination: string, profileUser
     prisma.chatMessage.findMany({
       where: { chatId },
       orderBy: [{ timestamp: "asc" }, { id: "asc" }],
-      select: { sender: true, content: true },
+      select: { sender: true, content: true, sharedContext: true },
     }),
   ]);
 
@@ -267,7 +267,11 @@ async function loadChatContext(chatId: string, denomination: string, profileUser
     denominationFallback: denomination,
     effectiveUserId: profileUserId,
   });
-  return { previousMessages, systemPrompt };
+  const sharedCount = previousMessages.filter(row => row.sharedContext).length;
+  const sourceContext = sharedCount
+    ? `\n\nThe first ${sharedCount} messages came from a shared conversation. Use them as discussion context. Do not attribute the original author’s personal details or preferences to the current user.`
+    : "";
+  return { previousMessages, systemPrompt: systemPrompt + sourceContext };
 }
 
 export async function executeChatCommand(
@@ -661,10 +665,7 @@ export async function executeChatCommand(
     const stream = new ReadableStream({
       async start(controller) {
         // Message accumulator - initialized from pre-fetched data
-        const conversationMessages: { sender: string; content: string }[] = previousMessages.map((msg) => ({
-          sender: msg.sender,
-          content: msg.content,
-        }));
+        const conversationMessages: { sender: string; content: string; sharedContext?: boolean }[] = [...previousMessages];
         let hasAnnouncedDrafting = false;
         const toolsWithCustomProgress = new Set<string>();
         const emittedToolSummaries = new Set<string>();
@@ -1169,7 +1170,9 @@ export async function executeChatCommand(
           ) {
             after(async () => {
               try {
-                await updateUserMemoriesFromConversation(capturedUserId, conversationMessages, chatUsage);
+                // Imported turns are context for the answer, never evidence about this account.
+                const ownMessages = conversationMessages.filter(row => !row.sharedContext);
+                await updateUserMemoriesFromConversation(capturedUserId, ownMessages, chatUsage);
               } catch (error) {
                 console.error("Background memory extraction failed:", error);
               }
