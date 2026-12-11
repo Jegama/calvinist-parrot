@@ -1,7 +1,7 @@
 # Privacy Policy
 
 **Effective Date:** April 6, 2026  
-**Last Updated:** November 29, 2026
+**Last Updated:** December 11, 2026
 
 Calvinist Parrot ("we," "us," or "our") is a ministry project of [Calvinist Parrot Ministries](https://www.calvinistparrotministries.org/). We are committed to protecting your privacy and handling your data with transparency and care. This Privacy Policy explains what information we collect, how we use it, and what choices you have.
 
@@ -29,6 +29,14 @@ When you use our features, we store the content you provide:
 - **Prayer requests:** Personal and family prayer request text, prayer history, and rotation schedules
 - **Kids discipleship:** Annual plans, monthly visions, and discipleship observations for children in your household
 - **Family member information:** Names, relationships, and birth dates of household members you add to the prayer tracker
+
+### When You Share a Conversation
+
+Conversations are private by default. If you sign in and create a share link, anyone who receives the complete link can open a read-only snapshot of your questions and Parrot’s replies. Check the text for names, journal entries, or other details you would prefer to keep private. The snapshot excludes your account information, stored memories, tool records, and later messages.
+
+We do not list shared conversations or submit them to search engines. The shared page instructs search engines to exclude it. Opening the page or generating a link preview returns a generic page. Reading the transcript requires the secret in the full link and a separate action.
+
+Links expire after 30 days. You can revoke a link, replace it with a fresh snapshot, or delete the original conversation to disable access. Recipients can forward the link, download or save the text, or continue an independent copy in their own account. Revoking your link leaves those copies in their recipients’ hands.
 
 ### When You Connect a Chat App to Parrot
 

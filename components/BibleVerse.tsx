@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { extractText } from "@/utils/bibleUtils";
@@ -9,6 +9,9 @@ import { parseReference, type VerseSelection } from "@/utils/parseReference";
 import type { ChapterVerse, TranslationBookChapter } from "@/types/bible";
 
 const chapterCache = new Map<string, Promise<TranslationBookChapter>>();
+
+// Shared transcripts only contact the Bible service when the reader opens a reference.
+export const LoadVersesOnDemand = createContext(false);
 
 function loadChapter(bookId: string, chapter: number) {
   const url = `https://bible.helloao.org/api/BSB/${bookId}/${chapter}.json`;
@@ -38,12 +41,14 @@ function includesVerse(selection: VerseSelection | undefined, number: number) {
 }
 
 export function BibleVerse({ reference }: { reference: string }) {
+  const onDemand = useContext(LoadVersesOnDemand);
+  const [opened, setOpened] = useState(false);
   const parsed = useMemo(() => parseReference(reference), [reference]);
   const [loaded, setLoaded] = useState<{ reference: string; passage: ChapterVerse[] | string }>();
   const bookId = parsed && getBookId(parsed.book);
 
   useEffect(() => {
-    if (!parsed || !bookId) return;
+    if (!parsed || !bookId || (onDemand && !opened)) return;
 
     let active = true;
     loadChapter(bookId, parsed.chapter).then((data) => {
@@ -58,7 +63,7 @@ export function BibleVerse({ reference }: { reference: string }) {
       setLoaded({ reference, passage: "Error fetching data" });
     });
     return () => { active = false; };
-  }, [bookId, parsed, reference]);
+  }, [bookId, parsed, reference, onDemand, opened]);
 
   let passage: ChapterVerse[] | string = "Loading...";
   if (!parsed) passage = "Invalid reference";
@@ -79,7 +84,7 @@ export function BibleVerse({ reference }: { reference: string }) {
 
   if (!parsed || parsed.verses?.type === "single") {
     return (
-      <Popover>
+      <Popover onOpenChange={setOpened}>
         <PopoverTrigger asChild>{trigger}</PopoverTrigger>
         <PopoverContent aria-label={reference} collisionPadding={12} tabIndex={0}
           className="max-h-(--radix-popover-content-available-height) max-w-(--radix-popover-content-available-width) overflow-y-auto overscroll-contain">
@@ -90,7 +95,7 @@ export function BibleVerse({ reference }: { reference: string }) {
   }
 
   return (
-    <Dialog>
+    <Dialog onOpenChange={setOpened}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
       <DialogContent className="flex max-h-[85dvh] flex-col gap-0 overflow-hidden p-0 max-sm:top-auto max-sm:bottom-0 max-sm:max-w-none max-sm:translate-y-0 max-sm:rounded-t-xl sm:w-[calc(100%-2rem)] sm:max-w-xl [&>button]:top-2 [&>button]:right-2 [&>button]:grid [&>button]:size-11 [&>button]:place-items-center">
         <header className="shrink-0 border-b py-4 ps-5 pe-16 sm:ps-6">

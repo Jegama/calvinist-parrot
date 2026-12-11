@@ -112,10 +112,10 @@ export function groupChatMessagesIntoTurns(messages: ChatMessageRecord[]): ChatT
   return turns.sort((a, b) => a.firstMessageIndex - b.firstMessageIndex);
 }
 
-export function selectBranchPrefix(
-  messages: ChatMessageRecord[],
+export function selectBranchPrefix<T extends ChatMessageRecord>(
+  messages: T[],
   selectedUserMessageId: string,
-): ChatMessageRecord[] {
+): T[] {
   const selectedIndex = messages.findIndex(
     (message) => message.id === selectedUserMessageId && message.sender === "user",
   );

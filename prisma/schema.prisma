@@ -245,8 +245,23 @@ model chatHistory {
   denomination      String        @default("reformed-baptist")
   messages          chatMessage[] @relation("ChatMessages")
   mcpLease          McpChatLease?
+  share             ChatShare?
+  // Internal provenance only. Deleting the source never cascades to a reader's copy.
+  sharedFromChatId     String?
+  sharedFromSnapshotId String? @db.Uuid
 
   @@unique([userId, creationRequestId])
+  @@unique([userId, sharedFromSnapshotId])
+}
+
+// There is at most one live snapshot per chat. Rotation replaces the generation and secret.
+model ChatShare {
+  chatId     String      @id
+  snapshotId String      @db.Uuid
+  tokenHash  String      @unique
+  messages   Json
+  expiresAt  DateTime
+  chat       chatHistory @relation(fields: [chatId], references: [id], onDelete: Cascade)
 }
 
 // Held while an MCP adapter drains a live streamed turn. A crashed host releases by expiry.
@@ -265,6 +280,7 @@ model chatMessage {
   content           String
   timestamp         DateTime    @default(now())
   analyticsExcluded Boolean     @default(false)
+  sharedContext     Boolean     @default(false)
   chat              chatHistory @relation("ChatMessages", fields: [chatId], references: [id])
 
   @@index([chatId, requestId])
@@ -933,7 +949,7 @@ model AnalyticsEngagementEvent {
   @@index([occurredAt])
 }
 
-// UUID-shaped verified OAuth subjects must never be accepted as browser guest cookies.
+// Verified UUID account subjects must never be accepted as browser guest cookies.
 model McpAccountIdentity {
   userId String @id
 }

@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth, type AuthResponse } from "@/hooks/use-auth";
-import { afterLoginPath, consentAuthHref, rememberConsentRequest } from "@/lib/mcp/auth-return";
+import { afterLoginPath, authFormHref, rememberAuthReturn } from "@/lib/mcp/auth-return";
 
 export function LoginForm() {
   const [identifier, setIdentifier] = useState("");
@@ -19,10 +19,11 @@ export function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const consentQuery = searchParams.get("mcpConsent");
+  const shareReturn = searchParams.get("continue") === "share" || searchParams.has("oauth");
   const { setUser } = useAuth();
 
   useEffect(() => {
-    rememberConsentRequest(consentQuery);
+    rememberAuthReturn(consentQuery, shareReturn);
     if (searchParams.get("oauth") === "failed") {
       setErrorMessage("Google sign-in failed. Please try again.");
       return;
@@ -31,7 +32,7 @@ export function LoginForm() {
     if (searchParams.get("oauth") === "missing_credentials") {
       setErrorMessage("Google sign-in could not be completed.");
     }
-  }, [consentQuery, searchParams]);
+  }, [consentQuery, searchParams, shareReturn]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -91,7 +92,7 @@ export function LoginForm() {
             <div className="grid gap-2">
               <div className="flex items-center">
                 <Label htmlFor="password">Password</Label>
-                <Link href="/forgot-password" className="ml-auto inline-block text-sm underline">
+                <Link href={authFormHref("/forgot-password", null, shareReturn)} className="ml-auto inline-block text-sm underline">
                   Forgot your password?
                 </Link>
               </div>
@@ -112,7 +113,7 @@ export function LoginForm() {
           </div>
           <div className="mt-4 text-center text-sm">
             Don&apos;t have an account?{" "}
-            <Link href={consentAuthHref("/register", consentQuery)} className="underline">
+            <Link href={authFormHref("/register", consentQuery, shareReturn)} className="underline">
               Sign up
             </Link>
           </div>

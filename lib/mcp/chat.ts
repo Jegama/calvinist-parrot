@@ -4,11 +4,12 @@ import { z } from "zod";
 import { createChatRequestSchema, createChatResponseSchema } from "@/lib/api/contracts/chat";
 import { executeChatCommand } from "@/lib/api/handlers/chat";
 import { chatOperationId } from "@/lib/chat-analytics";
+import { reserveChatAccountId } from "@/lib/chat-transfer";
 import { getRequestTerminalState } from "@/lib/chat-request-state";
 import { getChatActorId, type ChatActor } from "@/lib/guest";
 import prisma from "@/lib/prisma";
 
-import { browserGuestIdSchema, MCP_CHAT_PREFIX, mcpConversationRefSchema } from "./ownership";
+import { MCP_CHAT_PREFIX, mcpConversationRefSchema } from "./ownership";
 import { mcpGuestBudgetMessage } from "./guest-budget";
 import { consumeMcpCallerLimit } from "./limits";
 import { guestRetryWindow } from "./retention";
@@ -194,12 +195,7 @@ export async function askParrot(rawInput: AskInput, caller: Caller): Promise<Ask
     else chargeGuestRetry = charge;
   }
 
-  // Only UUIDv4 account subjects can collide with existing browser guest cookies.
-  // Reserve a verified subject before writing the first chat, including after a
-  // previous chat deletion. Do not retain identifiers for other account formats.
-  if (caller.userId && browserGuestIdSchema.safeParse(caller.userId).success) {
-    await prisma.mcpAccountIdentity.createMany({ data: [{ userId: caller.userId }], skipDuplicates: true });
-  }
+  if (caller.userId) await reserveChatAccountId(caller.userId);
 
   if (input.conversationRef) {
     const owned = await prisma.chatHistory.findFirst({ where: { id: chatId, userId, startedViaMcp: true }, select: { id: true } });

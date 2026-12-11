@@ -16,6 +16,7 @@ import { ChatShell } from "@/components/chat/chat-shell";
 import { ChatTurn } from "@/components/chat/chat-turn";
 import { DenominationContextMenu } from "@/components/chat/denomination-context-menu";
 import { EditMessageDialog } from "@/components/chat/edit-message-dialog";
+import { ShareConversationButton } from "@/components/chat/share-conversation-button";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useHeaderConfig } from "@/components/providers/header-config-provider";
@@ -81,7 +82,7 @@ function ChatPageContent() {
   const params = useParams() as { chatId: string };
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const { setConfig: setHeaderConfig } = useHeaderConfig();
   const {
     chats,
@@ -682,10 +683,15 @@ function ChatPageContent() {
           )
         }
         toolbarEnd={
-          canWrite && <DenominationContextMenu
-            denomination={currentDenomination}
-            isAuthenticated={Boolean(user?.$id)}
-          />
+          <>
+            {chat?.id === params.chatId && turns.length > 0 && (
+              <ShareConversationButton chatId={chat.id} isAuthenticated={Boolean(user)} disabled={authLoading} />
+            )}
+            {canWrite && <DenominationContextMenu
+              denomination={currentDenomination}
+              isAuthenticated={Boolean(user?.$id)}
+            />}
+          </>
         }
         onDelete={(chatId) =>
           deleteChat.mutateAsync(chatId).then(() => undefined)

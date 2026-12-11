@@ -8,8 +8,9 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { authFormHref } from "@/lib/mcp/auth-return";
 
-export function ForgotPasswordForm() {
+export function ForgotPasswordForm({ shareReturn }: { shareReturn: boolean }) {
   const [email, setEmail] = useState("");
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
@@ -48,7 +49,9 @@ export function ForgotPasswordForm() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {message && <p role="status" className="text-success mb-4">{message}</p>}
+          {message && <p role="status" className="text-success mb-4">{message}
+            {shareReturn && " If you reset your password in another tab, return here to sign in and continue your shared conversation."}
+          </p>}
           {errorMessage && <p role="alert" className="text-destructive mb-4">{errorMessage}</p>}
           <div className="grid gap-4">
             <div className="grid gap-2">
@@ -64,7 +67,7 @@ export function ForgotPasswordForm() {
             </div>
             <Button type="submit" className="w-full">Send Recovery Email</Button>
             <div className="mt-4 text-center text-sm">
-              <Link href="/login" className="underline">
+              <Link href={authFormHref("/login", null, shareReturn)} className="underline">
                 Back to Login
               </Link>
             </div>

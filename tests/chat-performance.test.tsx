@@ -16,7 +16,7 @@ vi.mock("next/navigation", () => ({ useParams: () => context.params, useRouter: 
 vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: null }) }));
 vi.mock("@/hooks/use-chat-list", () => ({ useChatList: () => context.chats }));
 vi.mock("@/lib/api/contracts/chat", () => ({ getChatResponseSchema: { parse: (v: unknown) => v }, chatStreamEventSchema: { parse: (v: unknown) => v } }));
-vi.mock("@/components/chat/chat-shell", () => ({ ChatShell: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
+vi.mock("@/components/chat/chat-shell", () => ({ ChatShell: ({ children, toolbarEnd }: { children: ReactNode; toolbarEnd: ReactNode }) => <><main>{children}</main><header>{toolbarEnd}</header></> }));
 vi.mock("@/components/chat/chat-composer", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/components/chat/chat-composer")>();
   return { ...original, ChatComposer: (props: ComponentProps<typeof original.ChatComposer>) => {
@@ -99,6 +99,18 @@ describe("chat interaction rendering", () => {
     expect(container.textContent).toContain("Continue this conversation in your connected MCP client.");
     expect(container.querySelector("textarea")).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers guest owners account options from Share without inspecting or creating a link", async () => {
+    await act(async () => { root.render(<ChatPageWithHeader />); });
+    const share = container.querySelector<HTMLButtonElement>('header button[aria-label="Share conversation"]');
+    expect(share).not.toBeNull();
+    await act(async () => { share!.click(); });
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain("An account is required");
+    expect(dialog?.querySelector('a[href="/register"]')?.textContent).toBe("Create an account");
+    expect(dialog?.querySelector('a[href="/login"]')?.textContent).toBe("Sign in");
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(["/api/web/chats/performance-test"]);
   });
 
   it("does not reparse unchanged messages when typing into a loaded conversation", async () => {

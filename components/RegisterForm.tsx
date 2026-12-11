@@ -11,7 +11,7 @@ import { ProfileIdentityFields } from "@/components/ProfileIdentityFields";
 import { Label } from "@/components/ui/label";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth, type AuthResponse } from "@/hooks/use-auth";
-import { afterLoginPath, consentAuthHref, rememberConsentRequest } from "@/lib/mcp/auth-return";
+import { afterLoginPath, authFormHref, rememberAuthReturn } from "@/lib/mcp/auth-return";
 
 export function RegisterForm() {
   const [submitting, setSubmitting] = useState(false);
@@ -21,10 +21,11 @@ export function RegisterForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const consentQuery = searchParams.get("mcpConsent");
+  const shareReturn = searchParams.get("continue") === "share" || searchParams.has("oauth");
   const { user, setUser, verificationEmailSent, updateCredentials } = useAuth();
 
   useEffect(() => {
-    rememberConsentRequest(consentQuery);
+    rememberAuthReturn(consentQuery, shareReturn);
     if (searchParams.get("oauth") === "failed") {
       setErrorMessage("Google signup failed. Please try again.");
       return;
@@ -33,7 +34,7 @@ export function RegisterForm() {
     if (searchParams.get("oauth") === "missing_credentials") {
       setErrorMessage("Google signup could not be completed.");
     }
-  }, [consentQuery, searchParams]);
+  }, [consentQuery, searchParams, shareReturn]);
 
   const handleRegister = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -156,7 +157,7 @@ export function RegisterForm() {
             </Button>
             <div className="mt-4 text-center text-sm">
               Already have an account?{" "}
-              <Link href={consentAuthHref("/login", consentQuery)} className="underline">
+              <Link href={authFormHref("/login", consentQuery, shareReturn)} className="underline">
                 Login
               </Link>
             </div>

@@ -35,9 +35,7 @@ async function getUserConversationCounts(): Promise<
       id: true,
     },
     where: {
-      messages: {
-        some: {},
-      },
+      messages: { some: { sharedContext: false } },
     },
     orderBy: {
       _count: {
@@ -77,10 +75,11 @@ async function processUserConversations(
     const conversations = await prisma.chatHistory.findMany({
       where: {
         userId,
-        messages: { some: {} },
+        messages: { some: { sharedContext: false } },
       },
       include: {
         messages: {
+          where: { sharedContext: false },
           orderBy: { timestamp: "asc" },
           select: { sender: true, content: true },
         },
@@ -187,7 +186,7 @@ async function backfillMemories(options: BackfillOptions = {}) {
       const count = await prisma.chatHistory.count({
         where: {
           userId,
-          messages: { some: {} },
+          messages: { some: { sharedContext: false } },
         },
       });
       usersToProcess = [{ userId, count }];

@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { loadConsent } from "@/lib/mcp/auth-consent";
-import { consentAuthHref } from "@/lib/mcp/auth-return";
+import { authFormHref } from "@/lib/mcp/auth-return";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Connect to Calvinist Parrot", robots: { index: false, follow: false } };
@@ -22,7 +22,7 @@ export default async function ConsentPage({ searchParams }: { searchParams: Prom
           {consent.state === "invalid" && <p>This authorization request has expired or is unsupported. Start a new connection from your MCP client.</p>}
           {consent.state === "signedOut" && <>
             <p>Sign in to review which client is requesting access to your saved Parrot conversations.</p>
-            <Button asChild><Link href={consentAuthHref("/login", stringify(params))}>Sign in to review request</Link></Button>
+            <Button asChild><Link href={authFormHref("/login", stringify(params))}>Sign in to review request</Link></Button>
           </>}
           {consent.state === "grant" && <>
             <p><strong>{consent.client}</strong> ({consent.callbackHost}) is requesting access as <strong>{consent.account}</strong>.</p>
