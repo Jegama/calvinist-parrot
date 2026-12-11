@@ -7,6 +7,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LoginForm } from "@/components/LoginForm";
 import { RegisterForm } from "@/components/RegisterForm";
+import ForgotPasswordPage from "@/app/forgot-password/page";
+import ResetPasswordPage from "@/app/reset-password/page";
 import { AccountCredentials } from "@/app/profile/components/account-credentials";
 import { ProfileCard } from "@/app/profile/components/profile-card";
 
@@ -17,9 +19,9 @@ import { pendingShareToken, resumeSharePath, saveShareContinuation, shareAuthQue
 
 vi.mock("@/lib/mcp/auth-consent", () => ({ loadConsent: async () => ({ state: "signedOut" }) }));
 
-const push = vi.hoisted(() => vi.fn());
+const { push, replace } = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push }),
+  useRouter: () => ({ push, replace }),
   useSearchParams: () => new URLSearchParams(window.location.search),
 }));
 
@@ -84,7 +86,7 @@ async function followColdConsentLink(params: Record<string, string | string[]> =
 }
 
 function setField(name: string, value: string) {
-  const field = container.querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
+  const field = container.querySelector<HTMLInputElement>(`input[name="${name}"], input[id="${name}"]`)!;
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
   field.dispatchEvent(new Event("input", { bubbles: true }));
 }
@@ -203,6 +205,58 @@ it("does not resume an abandoned share when a separate login starts in the same 
   await renderWithSession(<LoginForm />);
   expect(pendingShareToken()).toBeNull();
   expect(afterLoginPath()).toBe("/");
+});
+
+it("preserves a shared conversation when the reader returns from the recovery form to sign in", async () => {
+  const token = "A".repeat(43);
+  saveShareContinuation(token);
+  history.replaceState(null, "", "/login" + shareAuthQuery);
+  await renderWithSession(<LoginForm />);
+  const forgotHref = container.querySelector('a[href^="/forgot-password"]')!.getAttribute("href")!;
+  expect(forgotHref).toBe("/forgot-password" + shareAuthQuery);
+  history.replaceState(null, "", forgotHref);
+  const page = await ForgotPasswordPage({ searchParams: Promise.resolve(Object.fromEntries(new URLSearchParams(location.search))) });
+  await act(async () => root.render(page));
+  transport.mockResolvedValueOnce(Response.json({ success: true }));
+  await submit({ email: providerUser.email });
+  expect(transport).toHaveBeenLastCalledWith("/api/auth/password/recovery", expect.objectContaining({
+    body: JSON.stringify({ email: providerUser.email }),
+  }));
+  expect(container.querySelector('[role="status"]')?.textContent).toContain("return here to sign in");
+  const loginHref = container.querySelector('a[href^="/login"]')!.getAttribute("href")!;
+  expect(loginHref).toBe("/login" + shareAuthQuery);
+  history.replaceState(null, "", loginHref);
+  await renderWithSession(<LoginForm />);
+  transport.mockResolvedValueOnce(Response.json(signedIn));
+  await submit({ identifier: providerUser.email, password: "new-password" });
+  expect(push).toHaveBeenCalledWith(resumeSharePath);
+  expect(pendingShareToken()).toBe(token);
+});
+
+it.each(["original", "independent"])("resets a password from the email link in an %s tab", async tab => {
+  const originalTab = tab === "original";
+  if (originalTab) saveShareContinuation("A".repeat(43));
+  history.replaceState(null, "", "/reset-password?userId=reader&secret=reset-credential");
+  await act(async () => root.render(<ResetPasswordPage />));
+  const marker = originalTab ? shareAuthQuery : "";
+  expect(container.querySelector("a")?.getAttribute("href")).toBe("/forgot-password" + marker);
+  transport.mockResolvedValueOnce(Response.json({ success: true }));
+  vi.useFakeTimers();
+  try {
+    await submit({ password: "new-password", "confirm-password": "new-password" });
+    expect(transport).toHaveBeenLastCalledWith("/api/auth/password/reset", expect.objectContaining({
+      body: JSON.stringify({ userId: "reader", secret: "reset-credential", password: "new-password" }),
+    }));
+    await act(async () => vi.advanceTimersByTime(1200));
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(replace).toHaveBeenCalledWith("/login" + marker);
+  history.replaceState(null, "", replace.mock.calls[0][0]);
+  await renderWithSession(<LoginForm />);
+  transport.mockResolvedValueOnce(Response.json(signedIn));
+  await submit({ identifier: providerUser.email, password: "new-password" });
+  expect(push).toHaveBeenCalledWith(originalTab ? resumeSharePath : "/");
 });
 
 it("ignores an older session refresh that finishes after a credential or profile update", async () => {

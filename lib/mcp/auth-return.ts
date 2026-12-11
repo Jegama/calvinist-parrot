@@ -3,7 +3,7 @@ import { clearShareContinuation, pendingShareToken, resumeSharePath, shareAuthQu
 export const consentPath = "/auth/mcp/consent";
 const returnKey = "parrot.mcpConsentQuery";
 
-export function authFormHref(page: "/login" | "/register", query: string | null, shareReturn = false) {
+export function authFormHref(page: "/login" | "/register" | "/forgot-password", query: string | null, shareReturn = false) {
   if (query) return `${page}?${new URLSearchParams({ mcpConsent: query })}`;
   return shareReturn ? page + shareAuthQuery : page;
 }
