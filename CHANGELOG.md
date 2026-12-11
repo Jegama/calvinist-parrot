@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.1.1 — December 11, 2026
+
+- Open multi-verse citations in a scrollable passage reader that fits narrow and unfolded screens and keeps the reference visible while reading. [#166](https://github.com/Jegama/calvinist-parrot/pull/166)
+
 ## 4.1.0 — December 9, 2026
 
 - Signed-in MCP clients can check a missing Parrot answer using the original request ID. Checking returns the saved result without generating another answer. Parrot can now deliver the answer while it finishes naming the conversation. [#164](https://github.com/Jegama/calvinist-parrot/pull/164)

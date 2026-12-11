@@ -74,7 +74,7 @@ export async function getBibleCommentary(
     }
 }
 
-function extractText(contentItem: VerseContent | string): string {
+export function extractText(contentItem: VerseContent | string): string {
   if (typeof contentItem === 'string') {
     return contentItem;
   } else if ('text' in contentItem && contentItem.text) {
