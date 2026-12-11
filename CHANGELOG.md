@@ -2,7 +2,7 @@
 
 ## 4.1.1 — December 11, 2026
 
-- Open multi-verse citations in a scrollable passage reader that fits narrow and unfolded screens and keeps the reference visible while reading.
+- Open multi-verse citations in a scrollable passage reader that fits narrow and unfolded screens and keeps the reference visible while reading. [#166](https://github.com/Jegama/calvinist-parrot/pull/166)
 
 ## 4.1.0 — December 9, 2026
 
