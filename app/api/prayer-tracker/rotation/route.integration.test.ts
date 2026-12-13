@@ -231,16 +231,26 @@ describe.skipIf(!databaseUrl)("prayer rotation endpoints", () => {
       expect(await receipts()).toEqual(["rotation_confirmed", "rotation_shown"]);
       const simultaneous = await Promise.all([patch({ markAnswered: true }), patch({ markAnswered: true })]);
       expect(simultaneous.map(response => response.status)).toEqual([200, 200]);
-      expect((await patch({ markAnswered: true })).status).toBe(200);
+      const beforeRetry = await key();
+      const replay = await patch({ markAnswered: true });
+      expect(replay.status).toBe(200);
+      expect(await replay.json()).toEqual(await simultaneous[0].json());
+      expect(await key()).toEqual(beforeRetry);
+      const profiles = { appwriteUserId: { in: [userId, member2] } };
+      const answerCounts = () => prisma.userProfile.findMany({
+        where: profiles, select: { answeredPersonalCount: true },
+      }).then(rows => rows.map(profile => profile.answeredPersonalCount));
+      expect(await answerCounts()).toEqual([1, 1]);
       expect(await receipts()).toEqual(["request_answered", "rotation_confirmed", "rotation_shown"]);
       expect((await patch({ status: "ACTIVE" })).status).toBe(200);
       expect((await patch({ markAnswered: true })).status).toBe(200);
+      expect(await answerCounts()).toEqual([2, 2]);
       expect(await receipts()).toEqual(["request_answered", "request_answered", "rotation_confirmed", "rotation_shown"]);
     } finally {
       await prisma.analyticsEngagementEvent.deleteMany({ where: { flowId: { in: flowIds() } } });
       ids.mockRestore();
       await prisma.prayerPersonalRequest.delete({ where: { id: request.id } });
-      await prisma.userProfile.deleteMany({ where: { appwriteUserId: userId } });
+      await prisma.userProfile.deleteMany({ where: { appwriteUserId: { in: [userId, member2] } } });
     }
   });
 

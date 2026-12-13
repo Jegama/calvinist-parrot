@@ -92,9 +92,12 @@ it("syncs a shared session, keeps edits on rename and shows a partner’s receip
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(fetchFixture.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
 
+    const profile = ["profile-overview", "viewer"];
+    client.setQueryData(profile, { profile: { answeredPersonalCount: 1 } });
     active = false;
     version = "confirmed";
     await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(client.getQueryState(profile)?.isInvalidated).toBe(true);
     expect(selection()).toBeNull();
     expect(container.textContent).toContain("Prayer recorded by Hélène");
     expect(container.textContent).not.toContain("Family Intercession");

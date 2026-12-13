@@ -31,13 +31,16 @@ function PrayerTrackerContent() {
     usePrayerSpace({ user, authLoading });
 
   const refreshLists = useCallback(async () => {
+    // A partner or a retry can already have recorded this action. Refresh
+    // profile totals from the server instead of counting successful responses.
+    if (user) void queryClient.invalidateQueries({ queryKey: ["profile-overview", user.$id] });
     const refreshed = await refreshAll({ silent: true });
     if (refreshed) void queryClient.invalidateQueries({ queryKey: ["prayer-tracker", "overview"] });
     return refreshed;
-  }, [refreshAll, queryClient]);
+  }, [refreshAll, queryClient, user]);
 
   const familyManager = useFamilyManager({ user, families, refreshLists });
-  const requestManager = useRequestManager({ user, refreshLists, queryClient });
+  const requestManager = useRequestManager({ user, refreshLists });
   const rotationWorkflow = useRotationWorkflow({
     session, members, families, requests, refresh: refreshLists,
   });

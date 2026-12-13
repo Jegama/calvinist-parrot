@@ -2,7 +2,7 @@
 
 ## 4.3.0 — December 13, 2026
 
-- Pray together from separate devices with one shared set of assignments and a receipt. Recording the same session twice gives credit only once. [#178](https://github.com/Jegama/calvinist-parrot/pull/178)
+- Pray together from separate devices with one shared set of assignments and a receipt. Repeated taps count once when recording a session or marking a request answered. [#178](https://github.com/Jegama/calvinist-parrot/pull/178)
 - Confirm permanent deletions, keep a partner’s changes when updating family cards, and preserve prayer dates when editing other details.
 - See what your household will receive before sharing a personal journal suggestion. Repeated taps and retries reuse the saved request.
 - Apply the Prisma migrations `20261213000000_shared_prayer_sessions` and `20261213001000_journal_prayer_suggestions` before deploying the app.

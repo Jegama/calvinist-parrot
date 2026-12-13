@@ -1,5 +1,4 @@
 import { useCallback, useRef, useState } from "react";
-import type { QueryClient } from "@tanstack/react-query";
 import * as api from "../api";
 import { dateInputToIso, isoToDateInput, resetPersonalForm, validatePersonalForm } from "../utils";
 import type { AppwriteUser, NewPersonalFormState, PersonalSheetState, UnifiedRequest } from "../types";
@@ -16,10 +15,9 @@ const EMPTY_REQUEST_SHEET: PersonalSheetState = {
 type UseRequestManagerOptions = {
   user: AppwriteUser | null;
   refreshLists: () => Promise<boolean>;
-  queryClient: QueryClient;
 };
 
-export function useRequestManager({ user, refreshLists, queryClient }: UseRequestManagerOptions) {
+export function useRequestManager({ user, refreshLists }: UseRequestManagerOptions) {
   const [newRequest, setNewRequest] = useState<NewPersonalFormState>({
     text: "",
     notes: "",
@@ -223,27 +221,8 @@ export function useRequestManager({ user, refreshLists, queryClient }: UseReques
 
       await refreshLists();
       setAnsweringRequestId(null);
-
-      queryClient.setQueryData(["profile-overview", user.$id], (oldData: unknown) => {
-        if (!oldData || typeof oldData !== "object" || !("profile" in oldData)) return oldData;
-        const data = oldData as { profile?: { answeredPersonalCount?: number; answeredFamilyCount?: number } };
-        if (!data.profile) return oldData;
-        const profile = data.profile;
-        return {
-          ...data,
-          profile: {
-            ...profile,
-            answeredPersonalCount: isHouseholdRequest
-              ? (profile.answeredPersonalCount || 0) + 1
-              : profile.answeredPersonalCount,
-            answeredFamilyCount: !isHouseholdRequest
-              ? (profile.answeredFamilyCount || 0) + 1
-              : profile.answeredFamilyCount,
-          },
-        };
-      });
     },
-    [queryClient, refreshLists, requestSheet.id, user]
+    [refreshLists, requestSheet.id, user]
   );
 
   return {
