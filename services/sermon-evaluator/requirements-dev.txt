@@ -34,7 +34,7 @@ distro==1.9.0
     # via google-genai
 google-auth==2.56.2
     # via google-genai
-google-genai==3.3.0
+google-genai==3.9.0
     # via calvinist-parrot-sermon-evaluator (pyproject.toml)
 h11==0.16.0
     # via
