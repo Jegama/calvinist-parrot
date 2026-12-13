@@ -359,6 +359,39 @@ describe.skipIf(!databaseUrl)("household prayer tracking", () => {
     }
   });
 
+  it.each(["household", "family"])("rejects stale %s sheet saves and moves but permits an explicit reopen", async location => {
+    userId = account();
+    const { space } = await json(createSpace(request({})));
+    const family = await json(addFamily(request({ familyName: "Friends" })));
+    const household = location === "household";
+    const from = household ? "household" : family.id;
+    const answeredAt = new Date("2026-11-13T16:01:02.123Z");
+    const data = { requestText: "Answered prayer", status: "ANSWERED" as const, answeredAt, lastPrayedAt: answeredAt };
+    const prayer = household
+      ? await db.prayerPersonalRequest.create({ data: { ...data, spaceId: space.id } })
+      : await db.prayerFamilyRequest.create({ data: { ...data, familyId: family.id } });
+    const changed = await trackRevision(space.id);
+    const patch = (fields: object) => updateRequest(request({ isHouseholdRequest: household, ...fields }, "PATCH"),
+      { params: Promise.resolve({ requestId: prayer.id }) });
+    for (const to of [household ? family.id : "household", from]) {
+      const stale = await patch({
+        requestText: data.requestText, notes: "Old edit", status: "ACTIVE", lastPrayedAt: null,
+        linkedToFamily: to, originalLinkedToFamily: from,
+      });
+      expect(stale.status).toBe(409);
+      expect((await stale.json()).error).toMatch(/refresh/i);
+      await changed(0);
+    }
+    const stamp = answeredAt.toISOString();
+    expect(await json(listRequests())).toMatchObject([{
+      id: prayer.id, status: "ANSWERED", answeredAt: stamp, lastPrayedAt: stamp, notes: null,
+    }]);
+    expect(await json(patch({ status: "ACTIVE" }))).toMatchObject({
+      id: prayer.id, status: "ACTIVE", answeredAt: null, lastPrayedAt: stamp,
+    });
+    await changed();
+  });
+
   it("increments once for each prayer mutation, including multi-row confirmations, moves, and deletes", async () => {
     userId = account();
     const { space, membership } = await json(createSpace(request({})));

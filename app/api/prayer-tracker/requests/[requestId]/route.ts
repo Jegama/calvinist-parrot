@@ -68,6 +68,16 @@ export async function PATCH(request: Request, context: RouteContext) {
   const membership = await prisma.prayerMember.findFirst({ where: { appwriteUserId: authenticatedUserId } });
   if (!membership) return NextResponse.json({ error: "No family space found" }, { status: 404 });
 
+  // Older tabs include the status and prayer date on every save. Only an
+  // explicit status action may reopen a request that a partner just answered.
+  const editsRequest = requestText !== undefined || notes !== undefined || lastPrayedAt !== undefined ||
+    linkedToFamily !== undefined || originalLinkedToFamily !== undefined;
+  if (status !== undefined && editsRequest) {
+    return NextResponse.json({
+      error: "Copy your edits, then refresh Prayer Tracker and check this request before saving again.",
+    }, { status: 409 });
+  }
+
   // Check if family assignment changed - if so, need to move between tables
   const familyChanged =
     linkedToFamily !== undefined && originalLinkedToFamily !== undefined && linkedToFamily !== originalLinkedToFamily;
