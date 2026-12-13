@@ -241,7 +241,8 @@ export function RotationCard({
 
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
             <div className="flex flex-col gap-2 border-t pt-4 md:flex-row md:items-center md:justify-end">
-              <ConfirmAction label="Discard session" title="Discard this session for everyone?"
+              {/* An open confirmation applies only to the assignments that were reviewed. */}
+              <ConfirmAction key={session?.version} label="Discard session" title="Discard this session for everyone?"
                 description="Your household will lose these assignments. No prayers will be recorded."
                 confirm="Discard session" disabled={isConfirming} onConfirm={onCancelRotation} />
               <Button onClick={() => onConfirmRotation(shown.current)} disabled={isConfirming || !hasSelections}>

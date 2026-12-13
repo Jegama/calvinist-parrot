@@ -210,40 +210,39 @@ export async function POST(request: Request) {
           SELECT id FROM "journalEntry" WHERE id = ${linkedEntry.id} FOR UPDATE
         `;
         if (!locked.length) return null;
-        const suggestion = {
-          linkedJournalEntryId: linkedEntry.id,
-          OR: [
-            { suggestionKey: key },
-            // Existing requests predate the stored key.
-            { suggestionKey: null, requestText, notes: notes || null, linkedScripture: linkedScripture || null },
-          ],
-        };
         const feature = linkedEntry.entryType === "PERSONAL" ? "personal_journal" : "heritage_journal";
         await recordJournalFollowOn(tx, feature, "prayer_saved", linkedEntry.id);
-        const existing = await tx.prayerPersonalRequest.findFirst({
-          where: { ...suggestion, spaceId: membership.spaceId },
-          orderBy: { suggestionKey: { sort: "asc", nulls: "last" } },
+
+        // A moved request keeps its identity. Check both destinations before
+        // adopting any older copy whose text happens to match.
+        const source = { linkedJournalEntryId: linkedEntry.id };
+        const household = { ...source, spaceId: membership.spaceId };
+        const family = { ...source, family: { spaceId: membership.spaceId } };
+        const include = { family: { select: { familyName: true } } } as const;
+        const existing = await tx.prayerPersonalRequest.findFirst({ where: { ...household, suggestionKey: key } });
+        if (existing) return existing;
+        const moved = await tx.prayerFamilyRequest.findFirst({ where: { ...family, suggestionKey: key }, include });
+        if (moved) return { ...moved, subjectMemberId: null };
+
+        const legacy = { suggestionKey: null, requestText, notes: notes || null, linkedScripture: linkedScripture || null };
+        const original = await tx.prayerPersonalRequest.findFirst({
+          where: { ...household, ...legacy, subjectMemberId: subjectMemberId || null },
+          orderBy: { id: "asc" },
         });
-        if (existing) {
-          if (!existing.suggestionKey) {
-            await tx.prayerPersonalRequest.updateMany({
-              where: { id: existing.id, suggestionKey: null }, data: { suggestionKey: key },
-            });
-          }
-          return existing;
+        if (original) {
+          await tx.prayerPersonalRequest.updateMany({
+            where: { id: original.id, suggestionKey: null }, data: { suggestionKey: key },
+          });
+          return original;
         }
-        const moved = await tx.prayerFamilyRequest.findFirst({
-          where: { ...suggestion, family: { spaceId: membership.spaceId } },
-          orderBy: { suggestionKey: { sort: "asc", nulls: "last" } },
-          include: { family: { select: { familyName: true } } },
+        const linked = await tx.prayerFamilyRequest.findFirst({
+          where: { ...family, ...legacy }, include, orderBy: { id: "asc" },
         });
-        if (moved) {
-          if (!moved.suggestionKey) {
-            await tx.prayerFamilyRequest.updateMany({
-              where: { id: moved.id, suggestionKey: null }, data: { suggestionKey: key },
-            });
-          }
-          return { ...moved, subjectMemberId: null };
+        if (linked) {
+          await tx.prayerFamilyRequest.updateMany({
+            where: { id: linked.id, suggestionKey: null }, data: { suggestionKey: key },
+          });
+          return { ...linked, subjectMemberId: null };
         }
       }
       const saved = await tx.prayerPersonalRequest.create({

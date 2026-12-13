@@ -82,10 +82,15 @@ it("syncs a shared session, keeps edits on rename and shows a partner’s receip
     expect(selection()?.checked).toBe(false);
     expect(container.textContent).toContain("by Hélène");
     expect(container.querySelector('[role="combobox"]')?.textContent).toContain("Hélène");
+    const discard = [...container.querySelectorAll("button")].find(button => button.textContent === "Discard session");
+    await act(async () => discard!.click());
+    expect(document.querySelector('[role="dialog"]')).toBeTruthy();
     selected = true;
     version = "partner edit";
     await act(async () => window.dispatchEvent(new Event("focus")));
     expect(selection()?.checked).toBe(true);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(fetchFixture.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
 
     active = false;
     version = "confirmed";

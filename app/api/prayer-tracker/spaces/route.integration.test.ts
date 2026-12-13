@@ -284,6 +284,13 @@ describe.skipIf(!databaseUrl)("household prayer tracking", () => {
       userId = owner;
       expect(await json(add())).toMatchObject({ id: moved.id, familyId: family.id, requestText: "Edited prayer" });
       expect(await json(listRequests())).toHaveLength(1);
+      // A historical duplicate in the household table must never take over
+      // the identity of the edited request that moved to a family.
+      const duplicate = await db.prayerPersonalRequest.create({
+        data: { spaceId: space.id, linkedJournalEntryId: entry.id, requestText: "Pray for patience" },
+      });
+      expect(await json(add())).toMatchObject({ id: moved.id, requestText: "Edited prayer" });
+      expect((await db.prayerPersonalRequest.findUniqueOrThrow({ where: { id: duplicate.id } })).suggestionKey).toBeNull();
     } finally {
       await db.journalEntry.delete({ where: { id: entry.id } });
     }
