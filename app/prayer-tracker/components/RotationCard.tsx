@@ -78,20 +78,23 @@ export function RotationCard({
         <CardTitle className="text-2xl font-serif">
           {rotation ? "Shared prayer session" : "Pray together"}
         </CardTitle>
-        {rotation ? (
+        {rotation && (
           <CardDescription role="status">
             Started by {name(session?.rotation?.startedById)}{session?.rotation && (
               <> on {new Date(session.rotation.createdAt).toLocaleDateString()}</>
             )}. Changes appear for everyone in your household.
             When you finish, one person can mark the session as prayed for everyone.
           </CardDescription>
-        ) : receipt ? (
-          <div role="status" className="rounded-xl bg-primary/10 p-4 text-sm">
+        )}
+        {receipt && (
+          <div role="status" className="rounded-xl bg-primary/10 px-4 py-3 text-sm">
+            {rotation && <p className="mb-1 text-xs font-semibold uppercase tracking-wide">Previous session</p>}
             <p className="font-medium">Prayer recorded by {name(receipt.confirmedById)}</p>
             <p>{new Date(receipt.confirmedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</p>
             <p>{receipt.familyCount} {receipt.familyCount === 1 ? "family" : "families"} · {receipt.requestCount} {receipt.requestCount === 1 ? "request" : "requests"}</p>
           </div>
-        ) : (
+        )}
+        {!rotation && !receipt && (
           <CardDescription>
             Prepare one rotation for your household. Everyone can open Prayer Tracker to follow along and change assignments.
           </CardDescription>

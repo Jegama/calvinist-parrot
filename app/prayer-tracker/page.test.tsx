@@ -93,6 +93,13 @@ it("syncs a shared session, keeps edits on rename and shows a partner’s receip
     expect(selection()).toBeNull();
     expect(container.textContent).toContain("Prayer recorded by Hélène");
     expect(container.textContent).not.toContain("Family Intercession");
+
+    const restart = [...container.querySelectorAll("button")].find(button => button.textContent === "Start another session");
+    await act(async () => restart!.click());
+    expect(container.textContent).toContain("Family Intercession");
+    expect(container.textContent).toContain("Previous session");
+    expect(container.textContent).toContain("Prayer recorded by Hélène");
+    expect(container.textContent).toContain("1 family · 0 requests");
   } finally {
     await act(async () => root.unmount());
     container.remove();
