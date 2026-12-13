@@ -222,13 +222,29 @@ export async function POST(request: Request) {
         await recordJournalFollowOn(tx, feature, "prayer_saved", linkedEntry.id);
         const existing = await tx.prayerPersonalRequest.findFirst({
           where: { ...suggestion, spaceId: membership.spaceId },
+          orderBy: { suggestionKey: { sort: "asc", nulls: "last" } },
         });
-        if (existing) return existing;
+        if (existing) {
+          if (!existing.suggestionKey) {
+            await tx.prayerPersonalRequest.updateMany({
+              where: { id: existing.id, suggestionKey: null }, data: { suggestionKey: key },
+            });
+          }
+          return existing;
+        }
         const moved = await tx.prayerFamilyRequest.findFirst({
           where: { ...suggestion, family: { spaceId: membership.spaceId } },
+          orderBy: { suggestionKey: { sort: "asc", nulls: "last" } },
           include: { family: { select: { familyName: true } } },
         });
-        if (moved) return { ...moved, subjectMemberId: null };
+        if (moved) {
+          if (!moved.suggestionKey) {
+            await tx.prayerFamilyRequest.updateMany({
+              where: { id: moved.id, suggestionKey: null }, data: { suggestionKey: key },
+            });
+          }
+          return { ...moved, subjectMemberId: null };
+        }
       }
       const saved = await tx.prayerPersonalRequest.create({
         data: {

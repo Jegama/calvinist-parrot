@@ -244,6 +244,42 @@ describe.skipIf(!databaseUrl)("prayer rotation endpoints", () => {
     }
   });
 
+  it("leaves the profile free while a concurrent request edit holds the household revision", async () => {
+    await seedMembers(1, 1);
+    await seedFamilies({ id: a });
+    await prisma.userProfile.create({ data: { appwriteUserId: userId, displayName: "Leader" } });
+    const current = await begin();
+    const editor = await pool.connect();
+    let confirmation: Promise<Response> | undefined;
+    try {
+      await editor.query("BEGIN");
+      // Simulate a request edit after its revision bump and before its profile update.
+      await editor.query('UPDATE "prayerFamilySpace" SET version = version + 1 WHERE id = $1', [spaceId]);
+      confirmation = POST(mutation(current));
+      await vi.waitFor(async () => {
+        await editor.query("SELECT pg_stat_clear_snapshot()");
+        const waiting = await editor.query(
+          "SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+        );
+        expect(waiting.rowCount).toBeGreaterThan(0);
+      }, { timeout: 3000, interval: 10 });
+      await editor.query('SELECT id FROM "userProfile" WHERE "appwriteUserId" = $1 FOR UPDATE NOWAIT', [userId]);
+      await editor.query("COMMIT");
+      expect((await confirmation).status).toBe(409);
+      expect(await prisma.prayerLog.count({ where: { spaceId } })).toBe(0);
+      expect((await POST(mutation(await key()))).status).toBe(200);
+      const profile = await prisma.userProfile.findUniqueOrThrow({ where: { appwriteUserId: userId } });
+      expect(profile.lastPrayerAt).toEqual((await prisma.prayerLog.findUniqueOrThrow({
+        where: { rotationId: current.rotationId },
+      })).confirmedAt);
+    } finally {
+      await editor.query("ROLLBACK");
+      editor.release();
+      await confirmation;
+      await prisma.userProfile.deleteMany({ where: { appwriteUserId: userId } });
+    }
+  });
+
   it("serializes simultaneous partners and returns the original receipt even during a later session", async () => {
     await seedMembers(1, 1);
     await seedFamilies({ id: a }, { id: b });

@@ -26,7 +26,7 @@ export async function changeSession(
   member: HouseholdMembership,
   key: Key,
   apply: (tx: Prisma.TransactionClient, plan?: PrayerPlan) => Promise<boolean | NextResponse>,
-  confirming = false
+  onConfirmed?: (tx: Prisma.TransactionClient, confirmedAt: Date) => Promise<void>
 ) {
   const { spaceId, rotationId } = key;
   if (member.spaceId !== spaceId) return conflict();
@@ -43,7 +43,7 @@ export async function changeSession(
       });
       if (!current) return conflict();
       if (rotationId && !rotation) {
-        const receipt = confirming && await tx.prayerLog.findFirst({ where: { rotationId, spaceId } });
+        const receipt = onConfirmed && await tx.prayerLog.findFirst({ where: { rotationId, spaceId } });
         return receipt ? NextResponse.json({ ok: true, receipt }) : conflict();
       }
       if (current.space.version.toString() !== key.version) return conflict();
@@ -58,7 +58,11 @@ export async function changeSession(
         data: { version: { increment: 1 } },
       });
       if (!changed.count) throw new StaleSession();
-      const receipt = confirming ? await tx.prayerLog.findUnique({ where: { rotationId } }) : undefined;
+      if (!onConfirmed) return NextResponse.json({ ok: true });
+      // Match request edits and journal deletion: prayer rows, household, then
+      // profiles. A repeated confirmation returns above without touching any of them.
+      const receipt = await tx.prayerLog.findUniqueOrThrow({ where: { rotationId } });
+      await onConfirmed(tx, receipt.confirmedAt);
       return NextResponse.json({ ok: true, receipt });
     });
   } catch (error) {

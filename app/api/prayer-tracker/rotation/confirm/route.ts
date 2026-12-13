@@ -14,6 +14,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Refresh the tracker to use your shared session." }, { status: 409 });
   }
   const { rotationId, spaceId } = input.data;
+  const participants: string[] = [];
   return changeSession(member, input.data, async (tx, plan) => {
     if (!plan) return false;
     const now = new Date();
@@ -48,7 +49,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Choose a family or request to record." }, { status: 400 });
     }
 
-    const participants: string[] = [];
     for (const { id, appwriteUserId } of members) {
       const count = counts.get(id);
       if (!count) continue;
@@ -63,6 +63,8 @@ export async function POST(request: Request) {
       data: [{ feature: "prayer", step: "rotation_confirmed", channel: "web", flowId: rotationId }],
       skipDuplicates: true,
     });
+    return true;
+  }, async (tx, now) => {
     await tx.userProfile.updateMany({
       where: { appwriteUserId: userId }, data: { lastPrayerAt: now, lastSeenAt: now },
     });
@@ -71,6 +73,5 @@ export async function POST(request: Request) {
         where: { appwriteUserId: { in: participants } }, data: { lastPrayerAt: now },
       });
     }
-    return true;
-  }, true);
+  });
 }
