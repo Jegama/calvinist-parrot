@@ -296,7 +296,9 @@ describe.skipIf(!databaseUrl)("household prayer tracking", () => {
     }
   });
 
-  it.each(["household", "family"])("adopts an older %s suggestion before a partner edits it", async location => {
+  it.each([
+    ["household", "before"], ["household", "after"], ["family", "before"], ["family", "after"],
+  ])("keeps the original %s suggestion when edited %s the first replay", async (location, timing) => {
     userId = account();
     const { space } = await json(createSpace(request({})));
     const author = await db.userProfile.create({ data: { appwriteUserId: userId, displayName: "Author" } });
@@ -312,7 +314,7 @@ describe.skipIf(!databaseUrl)("household prayer tracking", () => {
             data: { ...suggestion, familyId: (await json(addFamily(request({ familyName: "Friends" })))).id },
           });
       const retry = () => json(addRequest(request(suggestion)));
-      expect((await retry()).id).toBe(legacy.id);
+      if (timing === "after") expect((await retry()).id).toBe(legacy.id);
       const owner = userId;
       userId = account();
       await json(acceptInvite(request({ shareCode: space.shareCode })));
@@ -320,6 +322,37 @@ describe.skipIf(!databaseUrl)("household prayer tracking", () => {
         { params: Promise.resolve({ requestId: legacy.id }) }));
       userId = owner;
       expect(await retry()).toMatchObject({ id: legacy.id, notes: "Edited later" });
+      expect(await json(listRequests())).toHaveLength(1);
+    } finally {
+      await db.journalEntry.delete({ where: { id: entry.id } });
+    }
+  });
+
+  it("recognizes a legacy Heritage prayer after moving it to a family and back", async () => {
+    userId = account();
+    const { space } = await json(createSpace(request({})));
+    const author = await db.userProfile.create({ data: { appwriteUserId: userId, displayName: "Parent" } });
+    const child = await json(addMember(request({ displayName: "Child" })));
+    const family = await json(addFamily(request({ familyName: "Friends" })));
+    const entry = await db.journalEntry.create({
+      data: { spaceId: space.id, authorProfileId: author.id, entryType: "DISCIPLESHIP", subjectMemberId: child.id,
+        entryText: "Source", tags: [] },
+    });
+    try {
+      const suggestion = { requestText: "Patience", linkedJournalEntryId: entry.id, subjectMemberId: child.id };
+      const old = await db.prayerPersonalRequest.create({ data: { ...suggestion, spaceId: space.id } });
+      const move = (requestId: string, from: string, to: string) => json(updateRequest(
+        request({ originalLinkedToFamily: from, linkedToFamily: to }, "PATCH"), { params: Promise.resolve({ requestId }) },
+      ));
+      const moved = await move(old.id, "household", family.id);
+      const returned = await move(moved.id, family.id, "household");
+      const retry = () => json(addRequest(request(suggestion)));
+      expect(await retry()).toMatchObject({ id: returned.id, subjectMemberId: child.id });
+      // A move completed on an older build could already have lost both fields.
+      await db.prayerPersonalRequest.update({
+        where: { id: returned.id }, data: { suggestionKey: null, subjectMemberId: null },
+      });
+      expect(await retry()).toMatchObject({ id: returned.id, subjectMemberId: child.id });
       expect(await json(listRequests())).toHaveLength(1);
     } finally {
       await db.journalEntry.delete({ where: { id: entry.id } });

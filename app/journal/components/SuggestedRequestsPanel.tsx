@@ -2,7 +2,6 @@
 // Displays suggested prayer requests from Call 2 with "Add" buttons
 // Phase 4: Now passes linkedJournalEntryId for cross-linking
 
-import { useState } from "react";
 import { suggestionKey } from "@/app/prayer-tracker/suggestion-key";
 import { fetchUnifiedRequests } from "@/app/prayer-tracker/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -42,15 +41,20 @@ async function addPrayerRequest(
 
 export function SuggestedRequestsPanel({ call2, hasHousehold, entryId }: SuggestedRequestsPanelProps) {
   const queryClient = useQueryClient();
-  const [addedRequests, setAddedRequests] = useState<Set<string>>(new Set());
+  const queryKey = ["prayer-requests", "suggestions", entryId] as const;
 
   const existing = useQuery({
-    queryKey: ["prayer-requests", "suggestions", entryId],
+    queryKey,
     enabled: hasHousehold && Boolean(call2.suggestedPrayerRequests?.length),
+    // The tracker or a partner can delete a request while this journal is open.
+    staleTime: 0,
+    refetchInterval: 15_000,
     queryFn: async () => {
       const result = await fetchUnifiedRequests();
       if (!result.success) throw new Error(result.error);
-      return result.data.filter(item => item.linkedJournalEntryId === entryId);
+      return result.data
+        .filter(item => item.linkedJournalEntryId === entryId)
+        .map(item => item.suggestionKey ?? suggestionKey(entryId, item.requestText, item.notes, item.linkedScripture, item.subjectMemberId));
     },
   });
 
@@ -58,8 +62,10 @@ export function SuggestedRequestsPanel({ call2, hasHousehold, entryId }: Suggest
     mutationFn: (params: { title: string; notes: string; linkedScripture: string | null; key: string }) =>
       addPrayerRequest(params.title, params.notes, params.linkedScripture, entryId),
     onSuccess: (_, variables) => {
-      setAddedRequests(prev => new Set(prev).add(variables.key));
-      queryClient.invalidateQueries({ queryKey: ["prayer-requests"] });
+      // A failed refresh should not erase the successful save. A later
+      // successful read replaces this cache, including a partner's deletions.
+      queryClient.setQueryData<string[]>(queryKey, (keys = []) => [...keys, variables.key]);
+      return queryClient.invalidateQueries({ queryKey });
     },
   });
 
@@ -102,10 +108,7 @@ export function SuggestedRequestsPanel({ call2, hasHousehold, entryId }: Suggest
         {addMutation.isError && <p role="alert">Couldn’t confirm the addition. You can safely retry.</p>}
         {requests.map((req, i) => {
           const key = suggestionKey(entryId, req.title, req.notes, req.linkedScripture);
-          const isAdded = addedRequests.has(key) || existing.data?.some(item =>
-            item.suggestionKey === key || (!item.suggestionKey && item.requestText === req.title && (item.notes || "") === (req.notes || "") &&
-            (item.linkedScripture || "") === (req.linkedScripture || ""))
-          );
+          const isAdded = existing.data?.includes(key);
           const isAdding = addMutation.isPending && addMutation.variables?.key === key;
 
           return (

@@ -1,8 +1,24 @@
 import { NextResponse } from "next/server";
+import { suggestionKey } from "@/app/prayer-tracker/suggestion-key";
 import { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { bumpSpaceVersion } from "@/lib/householdService";
 import { requireAuthenticatedUser } from "@/lib/auth";
+
+// A legacy request may be edited before its first replay. Capture the
+// identity from the original content while it can still be matched.
+function keyBeforeEdit(previous: {
+  linkedJournalEntryId: string | null;
+  suggestionKey: string | null;
+  requestText: string;
+  notes: string | null;
+  linkedScripture: string | null;
+  subjectMemberId?: string | null;
+}, subject?: string | null) {
+  if (previous.suggestionKey || !previous.linkedJournalEntryId) return previous.suggestionKey;
+  return suggestionKey(previous.linkedJournalEntryId, previous.requestText, previous.notes,
+    previous.linkedScripture, previous.subjectMemberId ?? subject);
+}
 
 type RouteContext = { params: Promise<{ requestId: string }> };
 
@@ -66,7 +82,9 @@ export async function PATCH(request: Request, context: RouteContext) {
         : Prisma.sql`SELECT request."linkedJournalEntryId" FROM "prayerFamilyRequest" AS request
             JOIN "prayerFamily" AS family ON family.id = request."familyId"
             WHERE request.id = ${requestId} AND family."spaceId" = ${membership.spaceId}`;
-      await tx.$queryRaw`SELECT id FROM "journalEntry" WHERE id = (${sourceLink}) FOR KEY SHARE`;
+      const [source] = await tx.$queryRaw<{ subjectMemberId: string | null }[]>`
+        SELECT "subjectMemberId" FROM "journalEntry" WHERE id = (${sourceLink}) FOR KEY SHARE
+      `;
       const previous = wasHousehold
         ? await tx.prayerPersonalRequest.delete({
             where: { id: requestId, spaceId: membership.spaceId },
@@ -79,7 +97,7 @@ export async function PATCH(request: Request, context: RouteContext) {
         notes: notes !== undefined ? (notes ? notes.trim() : null) : previous.notes,
         linkedScripture: previous.linkedScripture,
         linkedJournalEntryId: previous.linkedJournalEntryId,
-        suggestionKey: previous.suggestionKey,
+        suggestionKey: keyBeforeEdit(previous, source?.subjectMemberId),
         dateAdded: previous.dateAdded,
         status: previous.status,
         lastPrayedAt: lastPrayedAt === undefined ? previous.lastPrayedAt : lastPrayedAt ? new Date(lastPrayedAt) : null,
@@ -88,7 +106,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       const moved = destination
         ? await tx.prayerFamilyRequest.create({ data: { ...data, familyId: destination.id } })
         : await tx.prayerPersonalRequest.create({
-            data: { ...data, spaceId: membership.spaceId, requesterMemberId: membership.id },
+            data: { ...data, spaceId: membership.spaceId, requesterMemberId: membership.id, subjectMemberId: source?.subjectMemberId },
           });
       await bumpSpaceVersion(tx, membership.spaceId);
       return moved;
@@ -152,10 +170,12 @@ export async function PATCH(request: Request, context: RouteContext) {
 
   const transactions: Prisma.PrismaPromise<unknown>[] = [];
 
+  const source = { linkedEntry: { select: { subjectMemberId: true } } };
   // Update the request in the appropriate table
   if (isHouseholdRequest) {
     // Verify it exists in household requests
     const requestRecord = await prisma.prayerPersonalRequest.findFirst({
+      include: source,
       where: { id: requestId, spaceId: membership.spaceId },
     });
     if (!requestRecord) return NextResponse.json({ error: "Request not found" }, { status: 404 });
@@ -163,13 +183,14 @@ export async function PATCH(request: Request, context: RouteContext) {
     transactions.push(
       prisma.prayerPersonalRequest.update({
         where: { id: requestId },
-        data,
+        data: { ...data, suggestionKey: keyBeforeEdit(requestRecord, requestRecord.linkedEntry?.subjectMemberId) },
         omit: { linkedJournalEntryId: true, suggestionKey: true },
       })
     );
   } else {
     // Verify it exists in family requests
     const requestRecord = await prisma.prayerFamilyRequest.findFirst({
+      include: source,
       where: {
         id: requestId,
         family: { spaceId: membership.spaceId },
@@ -180,7 +201,7 @@ export async function PATCH(request: Request, context: RouteContext) {
     transactions.push(
       prisma.prayerFamilyRequest.update({
         where: { id: requestId },
-        data,
+        data: { ...data, suggestionKey: keyBeforeEdit(requestRecord, requestRecord.linkedEntry?.subjectMemberId) },
         omit: { linkedJournalEntryId: true, suggestionKey: true },
       })
     );

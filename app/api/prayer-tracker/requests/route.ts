@@ -128,7 +128,7 @@ export async function GET() {
 async function findLinkableJournalEntry(id: string, userId: string, spaceId: string) {
   const entry = await prisma.journalEntry.findUnique({
     where: { id },
-    select: { id: true, entryType: true, spaceId: true, authorProfileId: true },
+    select: { id: true, entryType: true, spaceId: true, authorProfileId: true, subjectMemberId: true },
   });
   if (!entry) return null;
   if (entry.entryType === "DISCIPLESHIP") return entry.spaceId === spaceId ? entry : null;
@@ -225,15 +225,21 @@ export async function POST(request: Request) {
         if (moved) return { ...moved, subjectMemberId: null };
 
         const legacy = { suggestionKey: null, requestText, notes: notes || null, linkedScripture: linkedScripture || null };
+        // Older moves back from a family lost the child ID. Restore it only
+        // when the validated Heritage entry identifies the same child.
+        const restoreSubject = subjectMemberId && linkedEntry.entryType === "DISCIPLESHIP" &&
+          linkedEntry.subjectMemberId === subjectMemberId;
         const original = await tx.prayerPersonalRequest.findFirst({
-          where: { ...household, ...legacy, subjectMemberId: subjectMemberId || null },
-          orderBy: { id: "asc" },
+          where: {
+            ...household, ...legacy,
+            OR: [{ subjectMemberId: subjectMemberId || null }, ...(restoreSubject ? [{ subjectMemberId: null }] : [])],
+          },
+          orderBy: [{ subjectMemberId: { sort: "asc", nulls: "last" } }, { id: "asc" }],
         });
         if (original) {
-          await tx.prayerPersonalRequest.updateMany({
-            where: { id: original.id, suggestionKey: null }, data: { suggestionKey: key },
+          return tx.prayerPersonalRequest.update({
+            where: { id: original.id }, data: { suggestionKey: key, subjectMemberId: subjectMemberId || null },
           });
-          return original;
         }
         const linked = await tx.prayerFamilyRequest.findFirst({
           where: { ...family, ...legacy }, include, orderBy: { id: "asc" },
