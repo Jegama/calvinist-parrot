@@ -79,9 +79,10 @@ export async function PATCH(request: Request, context: RouteContext) {
         notes: notes !== undefined ? (notes ? notes.trim() : null) : previous.notes,
         linkedScripture: previous.linkedScripture,
         linkedJournalEntryId: previous.linkedJournalEntryId,
+        suggestionKey: previous.suggestionKey,
         dateAdded: previous.dateAdded,
         status: previous.status,
-        lastPrayedAt: previous.lastPrayedAt,
+        lastPrayedAt: lastPrayedAt === undefined ? previous.lastPrayedAt : lastPrayedAt ? new Date(lastPrayedAt) : null,
         answeredAt: previous.answeredAt,
       };
       const moved = destination
@@ -163,6 +164,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       prisma.prayerPersonalRequest.update({
         where: { id: requestId },
         data,
+        omit: { linkedJournalEntryId: true, suggestionKey: true },
       })
     );
   } else {
@@ -179,6 +181,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       prisma.prayerFamilyRequest.update({
         where: { id: requestId },
         data,
+        omit: { linkedJournalEntryId: true, suggestionKey: true },
       })
     );
   }

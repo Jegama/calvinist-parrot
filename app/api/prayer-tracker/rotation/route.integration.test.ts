@@ -6,6 +6,7 @@ import { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { GET } from "./route";
+import { GET as read, POST as start, PATCH as edit, DELETE as cancel } from "./session/route";
 import { POST } from "./confirm/route";
 import { PATCH as updateRequest } from "../requests/[requestId]/route";
 import { POST as observe } from "@/app/api/web/engagement/route";
@@ -26,9 +27,22 @@ const later = new Date("2020-02-01T00:00:00Z");
 const recent = new Date("2020-03-01T00:00:00Z");
 const rotationUrl = "http://localhost/api/prayer-tracker/rotation";
 let prisma: PrismaClient;
+let viewer = userId;
+
+function mutation(body: object) {
+  return new Request(rotationUrl, { method: "POST", body: JSON.stringify(body) });
+}
+async function key() {
+  const { rotation, version } = await (await read()).json();
+  return { spaceId, rotationId: rotation?.id, version };
+}
+async function begin() {
+  expect((await start(mutation(await key()))).status).toBe(200);
+  return key();
+}
 
 vi.mock("@/lib/auth", () => ({
-  requireAuthenticatedUser: async () => ({ userId, errorResponse: null }),
+  requireAuthenticatedUser: async () => ({ userId: viewer, errorResponse: null }),
 }));
 vi.mock("@/lib/prisma", () => ({
   get default() {
@@ -58,7 +72,7 @@ async function seedMembers(firstCapacity: number, secondCapacity: number) {
   await prisma.prayerMember.createMany({
     data: [
       { spaceId, id: member1, displayName: "Member 1", assignmentCapacity: firstCapacity, appwriteUserId: userId, joinedAt: early },
-      { spaceId, id: member2, displayName: "Member 2", assignmentCapacity: secondCapacity, joinedAt: early },
+      { spaceId, id: member2, displayName: "Member 2", appwriteUserId: member2, assignmentCapacity: secondCapacity, joinedAt: early },
     ],
   });
 }
@@ -85,6 +99,11 @@ describe.skipIf(!databaseUrl)("prayer rotation endpoints", () => {
   });
 
   afterEach(async () => {
+    viewer = userId;
+    const logs = await prisma.prayerLog.findMany({ where: { spaceId } });
+    await prisma.analyticsEngagementEvent.deleteMany({ where: { flowId: { in: logs.map(log => log.rotationId) } } });
+    await prisma.prayerRotation.deleteMany({ where: { spaceId } });
+    await prisma.prayerLog.deleteMany({ where: { spaceId } });
     await prisma.prayerFamily.deleteMany({ where: { spaceId } });
     await prisma.prayerMember.deleteMany({ where: { spaceId } });
   });
@@ -177,7 +196,7 @@ describe.skipIf(!databaseUrl)("prayer rotation endpoints", () => {
     const request = await prisma.prayerPersonalRequest.create({
       data: { spaceId, requestText: "Fixture", dateUpdated: early },
     });
-    const { flowId } = await generate();
+    const { rotationId: flowId } = await begin();
     // Capture the IDs allocated for fixture actions to isolate their receipts
     // from other test suites sharing this database.
     const ids = vi.spyOn(crypto, "randomUUID");
@@ -189,11 +208,8 @@ describe.skipIf(!databaseUrl)("prayer rotation endpoints", () => {
     const patch = (body: object) => updateRequest(new Request(rotationUrl, {
       method: "PATCH", body: JSON.stringify({ isHouseholdRequest: true, ...body }),
     }), { params: Promise.resolve({ requestId: request.id }) });
-    const confirm = (personalIds: string[]) => POST(new Request(rotationUrl, {
-      method: "POST", body: JSON.stringify({ personalIds, flowId }),
-    }));
     try {
-      expect((await generate()).flowId).toBe(flowId);
+      expect((await key()).rotationId).toBe(flowId);
       expect(await receipts()).toEqual([]);
       for (let replay = 0; replay < 2; replay++) {
         const shown = await observe(new Request("http://localhost/api/web/engagement", {
@@ -202,14 +218,15 @@ describe.skipIf(!databaseUrl)("prayer rotation endpoints", () => {
         }));
         expect(shown.status).toBe(204);
       }
-      expect((await confirm(["missing-request"])).status).toBe(404);
+      expect((await POST(mutation({ flowId }))).status).toBe(409);
       expect(await receipts()).toEqual(["rotation_shown"]);
 
       // An ordinary save with an active status never marks a request answered.
       expect((await patch({ status: "ACTIVE" })).status).toBe(200);
       expect(await receipts()).toEqual(["rotation_shown"]);
+      const current = await key();
       for (let replay = 0; replay < 2; replay++) {
-        expect((await confirm([request.id])).status).toBe(200);
+        expect((await POST(mutation(current))).status).toBe(200);
       }
       expect(await receipts()).toEqual(["rotation_confirmed", "rotation_shown"]);
       const simultaneous = await Promise.all([patch({ markAnswered: true }), patch({ markAnswered: true })]);
@@ -227,6 +244,47 @@ describe.skipIf(!databaseUrl)("prayer rotation endpoints", () => {
     }
   });
 
+  it("serializes simultaneous partners and returns the original receipt even during a later session", async () => {
+    await seedMembers(1, 1);
+    await seedFamilies({ id: a }, { id: b });
+    const initial = await key();
+    const starts = await Promise.all([start(mutation(initial)), start(mutation(initial))]);
+    expect(starts.map(r => r.status).sort()).toEqual([200, 409]);
+    const current = await key();
+    const first = POST(mutation(current));
+    viewer = member2;
+    const second = POST(mutation(current));
+    const responses = await Promise.all([first, second]);
+    expect(responses.map(r => r.status)).toEqual([200, 200]);
+    const [one, two] = await Promise.all(responses.map(r => r.json()));
+    expect(one.receipt).toMatchObject({ familyCount: 2, rotationId: current.rotationId });
+    expect(two.receipt).toEqual(one.receipt);
+    const later = await begin();
+    expect((await (await POST(mutation(current))).json()).receipt).toEqual(one.receipt);
+    expect(await key()).toEqual(later);
+    expect(await prisma.prayerLog.count({ where: { spaceId } })).toBe(1);
+    const members = await prisma.prayerMember.findMany({ where: { spaceId } });
+    expect(members.map(m => m.assignmentCount)).toEqual([1, 1]);
+  });
+
+  it("rejects stale and cross-household saves and never confirms a discarded session", async () => {
+    await seedMembers(1, 1);
+    await seedFamilies({ id: a });
+    const initial = await begin();
+    const change = { ...initial, kind: "family", familyId: a, memberId: member2 };
+    expect((await edit(mutation({ ...change, memberId: "outsider" }))).status).toBe(409);
+    expect((await edit(mutation({ ...change, spaceId: "other" }))).status).toBe(409);
+    viewer = member2;
+    expect((await edit(mutation(change))).status).toBe(200);
+    viewer = userId;
+    expect((await POST(mutation(initial))).status).toBe(409);
+    expect((await cancel(mutation(initial))).status).toBe(409);
+    const current = await key();
+    expect((await cancel(mutation(current))).status).toBe(200);
+    expect((await POST(mutation(current))).status).toBe(409);
+    expect(await prisma.prayerLog.count({ where: { spaceId } })).toBe(0);
+  });
+
   it("uses the confirmed override and leaves skipped families in place for the next rotation", async () => {
     await seedMembers(2, 2);
     await seedFamilies(
@@ -240,15 +298,11 @@ describe.skipIf(!databaseUrl)("prayer rotation endpoints", () => {
     expect(first.families.map(({ id }) => id)).toEqual([a, b, c, d]);
 
     const override = first.assignments[a] === member1 ? member2 : member1;
-    const confirmation = await POST(new Request(`${rotationUrl}/confirm`, {
-      method: "POST",
-      body: JSON.stringify({
-        familyAssignments: [
-          { familyId: a, prayedByMemberId: override },
-          { familyId: d, prayedByMemberId: first.assignments[d] },
-        ],
-      }),
-    }));
+    await begin();
+    for (const [familyId, memberId] of [[a, override], [b, "skip"], [c, "skip"]]) {
+      expect((await edit(mutation({ ...await key(), kind: "family", familyId, memberId }))).status).toBe(200);
+    }
+    const confirmation = await POST(mutation(await key()));
     expect(confirmation.status).toBe(200);
 
     const next = await generate();

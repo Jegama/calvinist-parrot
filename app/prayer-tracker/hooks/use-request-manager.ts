@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import * as api from "../api";
 import { dateInputToIso, isoToDateInput, resetPersonalForm, validatePersonalForm } from "../utils";
@@ -77,7 +77,9 @@ export function useRequestManager({ user, refreshLists, queryClient }: UseReques
     await refreshLists();
   }, [newRequest, refreshLists, user]);
 
+  const original = useRef<UnifiedRequest | null>(null);
   const openRequestSheet = useCallback((item: UnifiedRequest) => {
+    original.current = item;
     const linkedTo = item.familyId || "household";
     const lastPrayedDate = isoToDateInput(item.lastPrayedAt);
     setRequestSheet({
@@ -118,14 +120,19 @@ export function useRequestManager({ user, refreshLists, queryClient }: UseReques
 
     const isHouseholdRequest = (requestSheet.originalLinkedToFamily || requestSheet.linkedToFamily) === "household";
 
+    const before = original.current!;
+    const changes: Partial<UnifiedRequest> = {};
+    if (trimmed !== before.requestText) changes.requestText = trimmed;
+    if (requestSheet.notes !== (before.notes ?? "")) changes.notes = requestSheet.notes.trim() || null;
+    if (requestSheet.lastPrayedAt !== isoToDateInput(before.lastPrayedAt)) changes.lastPrayedAt = lastPrayedAtIso;
+    if (!Object.keys(changes).length && requestSheet.originalLinkedToFamily === requestSheet.linkedToFamily) {
+      return closeRequestSheet();
+    }
     const result = await api.updateUnifiedRequest(requestSheet.id, {
-      requestText: trimmed,
-      notes: requestSheet.notes.trim() || null,
-      lastPrayedAt: lastPrayedAtIso,
+      ...changes,
       isHouseholdRequest,
       linkedToFamily: requestSheet.linkedToFamily,
       originalLinkedToFamily: requestSheet.originalLinkedToFamily,
-      status: requestSheet.status,
     });
 
     if (!result.success) {

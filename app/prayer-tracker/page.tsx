@@ -27,49 +27,34 @@ function PrayerTrackerContent() {
   const { user, loading: authLoading } = useAuth();
   const queryClient = useQueryClient();
 
-  const { spaceName, members, families, requests, refreshAll, refreshLists, updateMembers, isCurrentUserSpaceLoaded } =
+  const { spaceName, members, families, requests, refreshAll, session, isCurrentUserSpaceLoaded } =
     usePrayerSpace({ user, authLoading });
+
+  const refreshLists = useCallback(async () => {
+    const refreshed = await refreshAll({ silent: true });
+    if (refreshed) void queryClient.invalidateQueries({ queryKey: ["prayer-tracker", "overview"] });
+    return refreshed;
+  }, [refreshAll, queryClient]);
 
   const familyManager = useFamilyManager({ user, families, refreshLists });
   const requestManager = useRequestManager({ user, refreshLists, queryClient });
   const rotationWorkflow = useRotationWorkflow({
-    user,
-    members,
-    onMembersUpdate: updateMembers,
-    refreshAll,
+    session, members, families, requests, refresh: refreshLists,
   });
 
   const [selectedFamilyId, setSelectedFamilyId] = useState<string | null>(null);
   const selectedFamily = families.find(family => family.id === selectedFamilyId) ?? null;
 
-  // Tab state synced with URL for browser history support. A short-lived
-  // local override makes clicks feel instant even if router.push is delayed
-  // by a Suspense boundary. We track the urlTab seen on the click so the
-  // override is automatically ignored once the URL moves to anything else
-  // (covers both our own push catching up and back/forward navigation),
-  // which lets us derive activeTab without an effect-driven reset.
   const router = useRouter();
   const searchParams = useSearchParams();
-  const urlTab = searchParams.get("tab") || "overview";
-  const [pendingTab, setPendingTab] = useState<{ value: string; from: string } | null>(null);
-  const activeTab = pendingTab && pendingTab.from === urlTab ? pendingTab.value : urlTab;
-
+  const activeTab = searchParams.get("tab") || "overview";
   const handleTabChange = useCallback((value: string) => {
-    setPendingTab({ value, from: urlTab });
     router.push(`/prayer-tracker?tab=${value}`, { scroll: false });
-  }, [router, urlTab]);
-
-  // Household changes can invalidate a prepared rotation. Renaming a member
-  // only changes the labels on the same assignments.
-  const cancelRotation = rotationWorkflow.handleCancelRotation;
-  const handleRemoteChange = useCallback(async (change: "household" | "names") => {
-    if (change === "household") cancelRotation();
-    return refreshAll({ silent: true });
-  }, [cancelRotation, refreshAll]);
+  }, [router]);
 
   useSpaceSync({
     enabled: Boolean(user) && isCurrentUserSpaceLoaded,
-    onRemoteChange: handleRemoteChange,
+    onRemoteChange: refreshLists,
   });
 
   const memberNames = useMemo(() => {
@@ -129,7 +114,7 @@ function PrayerTrackerContent() {
               <Users className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
               <h2 className="text-xl font-semibold mb-2">No Household Found</h2>
               <p className="text-muted-foreground mb-4">
-                Create a household from your profile page to begin tracking prayers together.
+                Create or join a household from your profile page to begin tracking prayers together.
               </p>
               <Button asChild>
                 <Link href="/profile">Go to Profile</Link>
@@ -154,30 +139,21 @@ function PrayerTrackerContent() {
               <Button asChild variant="outline" className="w-full sm:w-auto">
                 <Link href="/prayer-tracker/family-worship">Why Family Worship?</Link>
               </Button>
-              <Button
-                onClick={rotationWorkflow.computeRotation}
-                disabled={rotationWorkflow.isComputing}
-                className="w-full sm:w-auto"
-              >
-                {rotationWorkflow.isComputing ? "Preparing..." : "Prepare Tonight's Rotation"}
-              </Button>
             </div>
           </div>
         </header>
 
         <div className="space-y-6">
-          {rotationWorkflow.rotationError && (
-            <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              {rotationWorkflow.rotationError}
-            </div>
-          )}
-
           <RotationCard
+            key={session?.rotation?.id ?? "idle"}
+            session={session}
+            onStart={rotationWorkflow.computeRotation}
+            error={rotationWorkflow.error}
             rotation={rotationWorkflow.rotation}
             members={members}
             familyAssignments={rotationWorkflow.familyAssignments}
             personalSelections={rotationWorkflow.personalSelections}
-            isConfirming={rotationWorkflow.isConfirming}
+            isConfirming={rotationWorkflow.busy}
             hasSelections={rotationWorkflow.hasSelections}
             onFamilyAssignmentChange={rotationWorkflow.handleFamilyAssignmentChange}
             onPersonalSelectionChange={rotationWorkflow.handlePersonalSelectionChange}
@@ -191,27 +167,27 @@ function PrayerTrackerContent() {
                 value="overview" 
                 className="flex items-center gap-2 data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:shadow-none dark:data-[state=active]:bg-background dark:data-[state=active]:text-foreground"
               >
-                <LayoutDashboard className="h-4 w-4" />
-                <span className="hidden sm:inline">Overview</span>
+                <LayoutDashboard className="hidden h-4 w-4 sm:block" />
+                <span>Overview</span>
               </TabsTrigger>
               <TabsTrigger 
                 value="requests" 
                 className="flex items-center gap-2 data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:shadow-none dark:data-[state=active]:bg-background dark:data-[state=active]:text-foreground"
               >
-                <ListChecks className="h-4 w-4" />
-                <span className="hidden sm:inline">Requests</span>
+                <ListChecks className="hidden h-4 w-4 sm:block" />
+                <span>Requests</span>
               </TabsTrigger>
               <TabsTrigger 
                 value="families" 
                 className="flex items-center gap-2 data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:shadow-none dark:data-[state=active]:bg-background dark:data-[state=active]:text-foreground"
               >
-                <Users2 className="h-4 w-4" />
-                <span className="hidden sm:inline">Families</span>
+                <Users2 className="hidden h-4 w-4 sm:block" />
+                <span>Families</span>
               </TabsTrigger>
             </TabsList>
 
             <TabsContent value="overview" className="mt-6">
-              <OverviewSection />
+              <OverviewSection userId={user.$id} />
             </TabsContent>
 
             <TabsContent value="requests" className="mt-6">
@@ -250,6 +226,8 @@ function PrayerTrackerContent() {
         </div>
 
         <FamilySheet
+          name={families.find(f => f.id === familyManager.familySheet.id)?.familyName ?? ""}
+          requestCount={families.find(f => f.id === familyManager.familySheet.id)?._count?.requests ?? 0}
           isOpen={familyManager.isFamilySheetOpen}
           categories={familyManager.categories}
           sheetState={familyManager.familySheet}
@@ -262,10 +240,12 @@ function PrayerTrackerContent() {
           onSave={familyManager.saveFamilySheet}
           onArchive={familyManager.archiveFamily}
           onRestore={familyManager.restoreFamily}
-          onDelete={familyManager.deleteFamily}
+          version={session?.version}
+          onDelete={() => session && familyManager.deleteFamily(session.version)}
         />
 
         <RequestSheet
+          name={requests.find(r => r.id === requestManager.requestSheet.id)?.requestText ?? ""}
           isOpen={requestManager.isRequestSheetOpen}
           sheetState={requestManager.requestSheet}
           families={families}
@@ -287,13 +267,13 @@ function PrayerTrackerContent() {
           onSave={requestManager.saveRequestSheet}
           onMarkAnswered={() => {
             if (requestManager.requestSheet.id) {
-              const isHouseholdRequest = requestManager.requestSheet.linkedToFamily === "household";
+              const isHouseholdRequest = requestManager.requestSheet.originalLinkedToFamily === "household";
               requestManager.markRequestAnswered(requestManager.requestSheet.id, isHouseholdRequest);
             }
           }}
           onDelete={() => {
             if (requestManager.requestSheet.id) {
-              const isHouseholdRequest = requestManager.requestSheet.linkedToFamily === "household";
+              const isHouseholdRequest = requestManager.requestSheet.originalLinkedToFamily === "household";
               requestManager.deleteRequest(requestManager.requestSheet.id, isHouseholdRequest);
             }
           }}

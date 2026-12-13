@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { BibleVerse } from "@/components/BibleVerse";
-import { Rotation, Member } from "../types";
+import { ConfirmAction } from "./ConfirmAction";
+import { Rotation, Member, PrayerSession } from "../types";
 import { formatRelative, formatTimeSince } from "../utils";
 
 // Member color assignments for visual grouping
@@ -27,6 +28,9 @@ const getMemberColor = (memberId: string, members: Member[]): string => {
 
 type RotationCardProps = {
   rotation: Rotation | null;
+  session: PrayerSession | null;
+  error: string | null;
+  onStart: () => void;
   members: Member[];
   familyAssignments: Record<string, string>;
   personalSelections: Record<string, boolean>;
@@ -39,7 +43,7 @@ type RotationCardProps = {
 };
 
 export function RotationCard({
-  rotation,
+  rotation, session, onStart, error,
   members,
   familyAssignments,
   personalSelections,
@@ -65,47 +69,56 @@ export function RotationCard({
     return () => document.removeEventListener("visibilitychange", recordWhenVisible);
   }, [flowId]);
 
-  // Check if user has other household members (assuming current user is always 1)
-  const hasHouseholdMembers = members.length > 1;
+  const receipt = session?.receipt;
+  const name = (id?: string) => members.find(member => member.id === id)?.displayName ?? "a household member";
 
   return (
-    <Card>
+    <Card className="[overflow-wrap:anywhere]">
       <CardHeader className="space-y-2">
-        <CardTitle className="text-2xl font-serif">Tonight&apos;s Rotation</CardTitle>
-        {/* Hide description in active mode to save mobile space and reduce cognitive load */}
-        {!rotation && (
+        <CardTitle className="text-2xl font-serif">
+          {rotation ? "Shared prayer session" : "Pray together"}
+        </CardTitle>
+        {rotation ? (
+          <CardDescription role="status">
+            Started by {name(session?.rotation?.startedById)}{session?.rotation && (
+              <> on {new Date(session.rotation.createdAt).toLocaleDateString()}</>
+            )}. Changes appear for everyone in your household.
+            When you finish, one person can mark the session as prayed for everyone.
+          </CardDescription>
+        ) : receipt ? (
+          <div role="status" className="rounded-xl bg-primary/10 p-4 text-sm">
+            <p className="font-medium">Prayer recorded by {name(receipt.confirmedById)}</p>
+            <p>{new Date(receipt.confirmedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</p>
+            <p>{receipt.familyCount} {receipt.familyCount === 1 ? "family" : "families"} · {receipt.requestCount} {receipt.requestCount === 1 ? "request" : "requests"}</p>
+          </div>
+        ) : (
           <CardDescription>
-            We use this rotation to ensure every household is lifted before the Lord on a regular basis, keeping our prayers intentional (<BibleVerse reference="Deuteronomy 6:6-7" />; <BibleVerse reference="Psalm 78:4-7" />).
+            Prepare one rotation for your household. Everyone can open Prayer Tracker to follow along and change assignments.
           </CardDescription>
         )}
       </CardHeader>
       <CardContent className="space-y-6">
-        {/* Helper layout for empty state */}
-        {!rotation && (
-          <div className="space-y-3 rounded-2xl border border-primary/10 bg-muted/30 p-4">
-            <p className="text-sm text-muted-foreground">
-              Tap <strong>Prepare Tonight&apos;s Rotation</strong> above to bring forward families and requests for this evening.
-            </p>
-          </div>
-        )}
-
         {!rotation ? (
-          // Conditional instruction: only prompt to invite if they are alone
-          !hasHouseholdMembers && (
-            <p className="text-sm text-muted-foreground italic">
-              Tip: Family worship is sweeter together. Invite your spouse or household members from the Profile page to share the load.
+          <>
+            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+            <Button onClick={onStart} disabled={isConfirming || !session} className="w-full sm:w-auto">
+              {isConfirming ? "Preparing..." : receipt ? "Start another session" : "Prepare Tonight's Rotation"}
+            </Button>
+            <p className="text-sm text-muted-foreground">
+              {members.length < 2 && "Invite someone from your profile to pray together. "}
+              <BibleVerse reference="Deuteronomy 6:6-7" /> · <BibleVerse reference="Psalm 78:4-7" />
             </p>
-          )
+          </>
         ) : (
           <>
             <div className="space-y-4">
               {/* Simplified header for active state */}
               <div className="space-y-1">
                 <h3 className="text-lg font-serif font-medium text-foreground">Family Intercession</h3>
-                <p className="text-sm text-muted-foreground">Confirm the assignments below, then mark as prayed when you finish.</p>
+                <p className="text-sm text-muted-foreground">Choose who will pray for each family or skip it for tonight.</p>
               </div>
               {rotation.families.length === 0 ? (
-                <p className="text-sm text-muted-foreground">You don&apos;t have any family cards yet.</p>
+                <p className="text-sm text-muted-foreground">No active families in this session.</p>
               ) : (
                 <div className="space-y-3">
                   {rotation.families.map((family) => {
@@ -163,10 +176,11 @@ export function RotationCard({
                             )}
                           </div>
                           <Select
+                            disabled={isConfirming}
                             value={familyAssignments[family.id] ?? "skip"}
                             onValueChange={(value) => onFamilyAssignmentChange(family.id, value)}
                           >
-                            <SelectTrigger className="w-full md:w-[220px]">
+                            <SelectTrigger aria-label={`Who will pray for ${family.familyName}?`} className="w-full md:w-[220px]">
                               <SelectValue placeholder="Who is leading?" />
                             </SelectTrigger>
                             <SelectContent>
@@ -194,7 +208,7 @@ export function RotationCard({
                 <p className="text-sm text-muted-foreground">Uncheck any petitions you wish to postpone.</p>
               </div>
               {rotation.personal.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No active personal requests yet.</p>
+                <p className="text-sm text-muted-foreground">No active household requests in this session.</p>
               ) : (
                 <div className="space-y-3">
                   {rotation.personal.map((item) => (
@@ -203,6 +217,7 @@ export function RotationCard({
                       className="flex items-start gap-3 rounded-xl border border-border/60 bg-card px-4 py-3 shadow-xs transition-colors hover:border-primary/40"
                     >
                       <input
+                        disabled={isConfirming}
                         type="checkbox"
                         className="mt-1 h-4 w-4"
                         checked={personalSelections[item.id] ?? false}
@@ -221,10 +236,11 @@ export function RotationCard({
               )}
             </div>
 
+            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
             <div className="flex flex-col gap-2 border-t pt-4 md:flex-row md:items-center md:justify-end">
-              <Button variant="outline" onClick={onCancelRotation} disabled={isConfirming}>
-                Cancel
-              </Button>
+              <ConfirmAction label="Discard session" title="Discard this session for everyone?"
+                description="Your household will lose these assignments. No prayers will be recorded."
+                confirm="Discard session" disabled={isConfirming} onConfirm={onCancelRotation} />
               <Button onClick={() => onConfirmRotation(shown.current)} disabled={isConfirming || !hasSelections}>
                 {isConfirming ? "Saving..." : "Mark as Prayed"}
               </Button>

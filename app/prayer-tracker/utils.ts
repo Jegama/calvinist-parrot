@@ -133,7 +133,7 @@ export function dateInputToIso(dateValue: string): string | null {
   const trimmed = dateValue.trim();
   if (!trimmed) return null;
 
-  const parsed = new Date(trimmed);
+  const parsed = new Date(`${trimmed}T12:00:00`);
   if (Number.isNaN(parsed.getTime())) return null;
 
   return parsed.toISOString();
@@ -149,7 +149,7 @@ export function isoToDateInput(isoString?: string | null): string {
   const parsed = new Date(isoString);
   if (Number.isNaN(parsed.getTime())) return "";
 
-  return parsed.toISOString().slice(0, 10);
+  return new Date(parsed.getTime() - parsed.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 }
 
 /**

@@ -1,5 +1,6 @@
 "use client";
 
+import { ConfirmAction } from "./ConfirmAction";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -16,6 +17,7 @@ import { PersonalSheetState, Family } from "../types";
 import { RequestFamilyPicker } from "./RequestFamilyPicker";
 
 type RequestSheetProps = {
+  name: string;
   isOpen: boolean;
   sheetState: PersonalSheetState;
   families: Family[];
@@ -31,6 +33,7 @@ type RequestSheetProps = {
 };
 
 export function RequestSheet({
+  name,
   isOpen,
   sheetState,
   families,
@@ -48,20 +51,20 @@ export function RequestSheet({
   const isMarking = answeringRequestId === sheetState.id;
 
   return (
-    <Sheet open={isOpen} onOpenChange={onOpenChange} modal={false}>
-      <SheetContent className="sm:max-w-lg bg-card">
+    <Sheet open={isOpen} onOpenChange={onOpenChange}>
+      <SheetContent className="sm:max-w-lg bg-card overflow-y-auto">
         <SheetHeader>
           <SheetTitle>Edit request</SheetTitle>
           <SheetDescription>Update or celebrate answered prayer.</SheetDescription>
         </SheetHeader>
         <div className="mt-6 space-y-4">
           <Input
-            placeholder="Request"
+            aria-label="Request" placeholder="Request"
             value={sheetState.requestText}
             onChange={(event) => onUpdate({ requestText: event.target.value })}
           />
           <Textarea
-            placeholder="Notes"
+            aria-label="Notes" placeholder="Notes"
             value={sheetState.notes}
             onChange={(event) => onUpdate({ notes: event.target.value })}
           />
@@ -108,7 +111,7 @@ export function RequestSheet({
               </Button>
             )}
           </div>
-          {error && <p className="text-xs text-destructive">{error}</p>}
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         </div>
         <SheetFooter className="mt-6 gap-2">
           <div className="flex flex-1 flex-wrap gap-2">
@@ -117,9 +120,9 @@ export function RequestSheet({
                 {isMarking ? "Saving..." : "Mark Answered"}
               </Button>
             )}
-            <Button type="button" variant="destructive" onClick={onDelete} disabled={isLoading}>
-              Delete
-            </Button>
+            <ConfirmAction label="Delete" title="Delete this prayer request?"
+              description={`“${name}” will be permanently removed for everyone in your household. This cannot be undone.`}
+              confirm="Delete request" disabled={isLoading || !name} onConfirm={onDelete} />
           </div>
           <div className="flex gap-2">
             <SheetClose asChild>

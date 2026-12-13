@@ -26,6 +26,7 @@ export async function GET(request: Request, context: RouteContext) {
   if (!family) return NextResponse.json({ error: "Family not found" }, { status: 404 });
 
   const items = await prisma.prayerFamilyRequest.findMany({
+    omit: { linkedJournalEntryId: true, suggestionKey: true },
     where: { familyId, status: { not: "ARCHIVED" } },
     orderBy: [{ dateUpdated: "desc" }],
   });

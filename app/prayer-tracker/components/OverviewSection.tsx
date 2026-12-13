@@ -84,9 +84,9 @@ function formatTagLabel(tag: string): string {
   return parts.length > 1 ? parts[1] : tag;
 }
 
-export function OverviewSection() {
+export function OverviewSection({ userId }: { userId: string }) {
   const { data, isLoading, error } = useQuery({
-    queryKey: ["prayer-tracker", "overview"],
+    queryKey: ["prayer-tracker", "overview", userId],
     queryFn: fetchOverview,
     staleTime: 1000 * 60 * 5, // 5 minutes
   });
@@ -165,7 +165,7 @@ export function OverviewSection() {
                 <h3 className="text-sm font-medium text-foreground">Consider Praying For</h3>
               </div>
               <p className="text-xs text-muted-foreground">
-                Recurring patterns from your household&apos;s reflections over the past {householdPrayerFocus.periodDays} days
+                Recurring patterns from your personal journal and shared Heritage reflections over the past {householdPrayerFocus.periodDays} days
               </p>
             </div>
             <div className="flex flex-wrap gap-2 pt-1">

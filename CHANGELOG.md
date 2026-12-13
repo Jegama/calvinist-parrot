@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.3.0 — December 13, 2026
+
+- Pray together from separate devices with one shared set of assignments and a receipt. Recording the same session twice gives credit only once. [#178](https://github.com/Jegama/calvinist-parrot/pull/178)
+- Confirm permanent deletions, keep a partner’s changes when updating family cards, and preserve prayer dates when editing other details.
+- See what your household will receive before sharing a personal journal suggestion. Repeated taps and retries reuse the saved request.
+- Apply the Prisma migrations `20261213000000_shared_prayer_sessions` and `20261213001000_journal_prayer_suggestions` before deploying the app.
+
 ## 4.2.0 — December 11, 2026
 
 - Signed-in owners can share a read-only conversation for 30 days, replace its link, or revoke it. Recipients can continue a separate copy in their own account. Shared pages keep transcripts out of search results and link previews. [#167](https://github.com/Jegama/calvinist-parrot/pull/167)

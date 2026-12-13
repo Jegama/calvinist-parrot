@@ -17,7 +17,7 @@ it("observes a prepared rotation when the card becomes visible and confirms that
   const flowId = crypto.randomUUID();
   function render(rotation: Rotation | null) {
     return act(async () => root.render(
-      <RotationCard rotation={rotation} members={[]} personalSelections={{}} familyAssignments={{}}
+      <RotationCard session={null} error={null} onStart={vi.fn()} rotation={rotation} members={[]} personalSelections={{}} familyAssignments={{}}
         isConfirming={false} hasSelections={true} onFamilyAssignmentChange={vi.fn()}
         onPersonalSelectionChange={vi.fn()} onCancelRotation={vi.fn()} onConfirmRotation={onConfirmRotation} />
     ));

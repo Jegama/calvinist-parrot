@@ -24,6 +24,7 @@ export type Family = {
   lastPrayedBy?: { id: string; displayName: string } | null;
   createdAt?: string;
   archivedAt?: string | null;
+  _count?: { requests: number };
   requests?: FamilyRequest[]; // Family-specific prayer requests (from rotation API)
 };
 
@@ -59,6 +60,7 @@ export type FamilyRequest = {
 
 // Unified request type that can be either household or family-specific
 export type UnifiedRequest = {
+  suggestionKey?: string | null;
   id: string;
   requestText: string;
   notes?: string | null;
@@ -112,4 +114,25 @@ export type PersonalSheetState = {
   linkedToFamily: string; // "household" or a familyId
   originalLinkedToFamily?: string; // Track original value to detect changes
   lastPrayedAt: string;
+};
+
+// Persist choices only. The current household lists supply names, prayer text and status.
+export type PrayerPlan = {
+  families: { id: string; memberId: string; requestIds: string[] }[];
+  personal: { id: string; selected: boolean }[];
+};
+
+export type PrayerReceipt = {
+  rotationId: string;
+  confirmedAt: string;
+  confirmedById: string;
+  familyCount: number;
+  requestCount: number;
+};
+
+export type PrayerSession = {
+  spaceId: string;
+  version: string;
+  rotation: { id: string; startedById: string; createdAt: string; plan: PrayerPlan } | null;
+  receipt: PrayerReceipt | null;
 };

@@ -3,7 +3,9 @@
 // Phase 4: Now passes linkedJournalEntryId for cross-linking
 
 import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { suggestionKey } from "@/app/prayer-tracker/suggestion-key";
+import { fetchUnifiedRequests } from "@/app/prayer-tracker/api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -42,6 +44,16 @@ export function SuggestedRequestsPanel({ call2, hasHousehold, entryId }: Suggest
   const queryClient = useQueryClient();
   const [addedRequests, setAddedRequests] = useState<Set<string>>(new Set());
 
+  const existing = useQuery({
+    queryKey: ["prayer-requests", "suggestions", entryId],
+    enabled: hasHousehold && Boolean(call2.suggestedPrayerRequests?.length),
+    queryFn: async () => {
+      const result = await fetchUnifiedRequests();
+      if (!result.success) throw new Error(result.error);
+      return result.data.filter(item => item.linkedJournalEntryId === entryId);
+    },
+  });
+
   const addMutation = useMutation({
     mutationFn: (params: { title: string; notes: string; linkedScripture: string | null; key: string }) =>
       addPrayerRequest(params.title, params.notes, params.linkedScripture, entryId),
@@ -65,7 +77,7 @@ export function SuggestedRequestsPanel({ call2, hasHousehold, entryId }: Suggest
           Suggested Prayer Requests
         </CardTitle>
         <p className="text-sm text-muted-foreground">
-          Based on your reflection, consider adding these to your prayer list
+          Everyone in your household can read the title, notes and Scripture you add to Prayer Tracker. Your journal entry stays private.
         </p>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -87,15 +99,19 @@ export function SuggestedRequestsPanel({ call2, hasHousehold, entryId }: Suggest
             </div>
           </div>
         )}
+        {addMutation.isError && <p role="alert">Couldn’t confirm the addition. You can safely retry.</p>}
         {requests.map((req, i) => {
-          const key = `prayer-${i}`;
-          const isAdded = addedRequests.has(key);
+          const key = suggestionKey(entryId, req.title, req.notes, req.linkedScripture);
+          const isAdded = addedRequests.has(key) || existing.data?.some(item =>
+            item.suggestionKey === key || (!item.suggestionKey && item.requestText === req.title && (item.notes || "") === (req.notes || "") &&
+            (item.linkedScripture || "") === (req.linkedScripture || ""))
+          );
           const isAdding = addMutation.isPending && addMutation.variables?.key === key;
 
           return (
             <div
-              key={key}
-              className="flex items-start gap-3 p-3 rounded-lg bg-muted/30"
+              key={key + i}
+              className="flex flex-col sm:flex-row items-start gap-3 p-3 rounded-lg bg-muted/30"
             >
               <div className="flex-1">
                 <p className="text-sm font-medium">{req.title}</p>
@@ -110,7 +126,7 @@ export function SuggestedRequestsPanel({ call2, hasHousehold, entryId }: Suggest
                 <Button
                   variant={isAdded ? "ghost" : "outline"}
                   size="sm"
-                  disabled={isAdded || isAdding}
+                  disabled={isAdded || addMutation.isPending || existing.isLoading}
                   onClick={() => addMutation.mutate({
                     title: req.title,
                     notes: req.notes,
@@ -128,7 +144,7 @@ export function SuggestedRequestsPanel({ call2, hasHousehold, entryId }: Suggest
                 ) : (
                   <>
                     <Plus className="h-4 w-4 mr-1" />
-                    Add
+                    Add to household
                   </>
                 )}
                 </Button>

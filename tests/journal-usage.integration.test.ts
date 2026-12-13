@@ -182,11 +182,16 @@ describe.skipIf(!databaseUrl)("structured generation through the HTTP handlers a
       await db.prayerMember.update({ where: { id: member.id }, data: { appwriteUserId: userId } });
     }
 
-    await expect(saveSuggestedPrayer(entryId)).resolves.toMatchObject({ linkedJournalEntryId: entryId, linkedEntryType: "PERSONAL" });
+    const [first, retry] = await Promise.all([saveSuggestedPrayer(entryId), saveSuggestedPrayer(entryId)]);
+    expect(first).toMatchObject({ linkedJournalEntryId: entryId, linkedEntryType: "PERSONAL" });
+    expect(retry.id).toBe(first.id);
+    await db.prayerPersonalRequest.update({ where: { id: first.id }, data: { requestText: "Edited by my spouse" } });
+    expect((await saveSuggestedPrayer(entryId)).id).toBe(first.id);
+    expect(await db.prayerPersonalRequest.count({ where: { linkedJournalEntryId: entryId } })).toBe(1);
     expect(await engagement("personal_journal", entryId)).toEqual(["prayer_saved", "reflection_ready", "saved"]);
   });
 
-  it("omits links to another member's private entry and another household's Heritage entry", async () => {
+  it("rejects suggestions from another member's private entry and another household's Heritage entry", async () => {
     const otherSpace = await db.prayerFamilySpace.create({
       data: { spaceName: "Other household", shareCode: randomUUID(), createdByUserId: userId },
     });
@@ -198,8 +203,11 @@ describe.skipIf(!databaseUrl)("structured generation through the HTTP handlers a
       const heritage = await db.journalEntry.create({
         data: { authorProfileId: profileId, spaceId: otherSpace.id, entryType: "DISCIPLESHIP", entryText: text, tags: [] },
       });
-      for (const id of [privateEntry.id, heritage.id]) {
-        await expect(saveSuggestedPrayer(id)).resolves.toMatchObject({ linkedJournalEntryId: null, linkedEntryType: null });
+      for (const id of [privateEntry.id, heritage.id, randomUUID()]) {
+        const response = await addPrayer(new Request("http://localhost/api/prayer-tracker/requests", {
+          method: "POST", body: JSON.stringify({ requestText: "Private", linkedJournalEntryId: id }),
+        }));
+        expect(response.status).toBe(409);
       }
     } finally {
       await db.journalEntry.deleteMany({ where: { OR: [{ authorProfileId: otherAuthor.id }, { spaceId: otherSpace.id }] } });
