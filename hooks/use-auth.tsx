@@ -11,6 +11,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { chatLogoutKey, clearQuestionDrafts } from "@/lib/question-draft";
 import { useQueryClient } from "@tanstack/react-query";
 
 export type AppwriteUser = Models.User<Models.Preferences>;
@@ -103,6 +104,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    // sessionStorage is tab-local. Notify other open tabs without broadcasting
+    // any draft content, and avoid restoring a signed-out page from bfcache.
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== chatLogoutKey) return;
+      clearQuestionDrafts();
+      window.location.reload();
+    };
+    let lastLogout: string | null = null;
+    try { lastLogout = window.localStorage.getItem(chatLogoutKey); } catch { /* Storage may be disabled. */ }
+    const onShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      try {
+        if (lastLogout !== window.localStorage.getItem(chatLogoutKey)) {
+          clearQuestionDrafts();
+          window.location.reload();
+        }
+      } catch { /* Storage may be disabled. */ }
+    };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("pageshow", onShow);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("pageshow", onShow);
+    };
+  }, []);
+
   const logout = useCallback(async () => {
     try {
       const response = await fetch("/api/auth/logout", {
@@ -112,6 +140,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!response.ok) {
         throw new Error("Failed to log out.");
       }
+      clearQuestionDrafts();
+      try { window.localStorage.setItem(chatLogoutKey, crypto.randomUUID()); } catch { /* Storage may be disabled. */ }
     } catch (error) {
       console.warn("Failed to delete session", error);
     } finally {

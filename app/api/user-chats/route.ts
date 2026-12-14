@@ -2,6 +2,7 @@
 
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
+import { chatDraftHeaders } from '@/lib/chat-draft-headers';
 import { getChatActorId, resolveChatActor } from '@/lib/guest';
 import { z } from 'zod';
 import { browserGuestCannotAccess, browserGuestChatFilter, mcpReadOnlyMessage } from '@/lib/mcp/ownership';
@@ -24,7 +25,7 @@ export async function GET(request: Request) {
 
   // console.log(chats);
 
-  return NextResponse.json({ chats });
+  return NextResponse.json({ chats }, { headers: chatDraftHeaders(actor) });
 }
 
 export async function PATCH(request: Request) {

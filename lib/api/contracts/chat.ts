@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { QUESTION_MAX_LENGTH } from "@/lib/chat-text";
 
 import {
   denominationSchema,
@@ -12,7 +13,7 @@ const questionSchema = z
   .string()
   .trim()
   .min(1)
-  .max(20_000)
+  .max(QUESTION_MAX_LENGTH)
   .describe("The initial question or message from the user.");
 
 const answerSchema = z

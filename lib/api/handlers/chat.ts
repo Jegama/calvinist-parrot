@@ -6,6 +6,7 @@ import type { Prisma } from "@prisma/client";
 import { after, NextResponse } from "next/server";
 import { z } from "zod";
 
+import { chatDraftHeaders } from "@/lib/chat-draft-headers";
 import { sendError, sendProgress } from "@/lib/progressUtils";
 import prisma from "@/lib/prisma";
 import {
@@ -1342,7 +1343,7 @@ export async function executeGetChat(
     );
   }
 
-  const response = NextResponse.json(parsedResponse.data);
+  const response = NextResponse.json(parsedResponse.data, options.website ? { headers: chatDraftHeaders(actor) } : undefined);
   if (options.website) response.headers.set("X-Parrot-Chat-Origin", chat.startedViaMcp ? "mcp" : "other");
   if (options.website && messages.some(row => row.sender === "parrot" && row.requestId)) {
     const operation = await pendingVisibleReply(chatId, prisma).catch(() => undefined);

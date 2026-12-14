@@ -19,6 +19,10 @@ type ChatComposerProps = {
   onChange: (value: string) => void;
   onSubmit: () => void;
   onStop?: () => void;
+  onCheck?: () => void;
+  retrySend?: boolean;
+  tooLong?: boolean;
+  earlierQuestion?: string;
   isStreaming?: boolean;
   isSubmitting?: boolean;
   isLoading?: boolean;
@@ -37,6 +41,10 @@ export function ChatComposer({
   onChange,
   onSubmit,
   onStop,
+  onCheck,
+  retrySend,
+  tooLong,
+  earlierQuestion,
   isStreaming = false,
   isSubmitting = false,
   isLoading = false,
@@ -61,7 +69,7 @@ export function ChatComposer({
   });
 
   const submit = () => {
-    if (isLoading || isStreaming || isSubmitting || isComposingRef.current || !value.trim()) {
+    if (tooLong || onCheck || isLoading || isStreaming || isSubmitting || isComposingRef.current || !value.trim()) {
       return;
     }
     onSubmit();
@@ -110,7 +118,7 @@ export function ChatComposer({
           placeholder={isLoading ? "Loading conversation…" : placeholder}
           aria-describedby={disclaimerId}
           dir="auto"
-          disabled={isLoading || isSubmitting || isStreaming}
+          disabled={isLoading || isStreaming}
           className={cn(
             "resize-none border-input bg-input-bg text-base/relaxed shadow-none md:text-sm/5",
             layout === "inline" ? "flex-1" : "w-full shrink-0",
@@ -132,6 +140,8 @@ export function ChatComposer({
             <Square className="h-4 w-4 fill-current" aria-hidden="true" />
             Stop
           </Button>
+        ) : onCheck ? (
+          <Button type="button" className="min-h-11" onClick={onCheck}>Check again</Button>
         ) : (
           <Button
             type="submit"
@@ -139,7 +149,7 @@ export function ChatComposer({
               "min-h-11 min-w-20 shrink-0 whitespace-normal",
               layout === "stacked" && "w-full",
             )}
-            disabled={isLoading || isSubmitting || !value.trim()}
+            disabled={tooLong || isLoading || isSubmitting || !value.trim()}
           >
             {isSubmitting ? (
               <Loader2
@@ -149,7 +159,7 @@ export function ChatComposer({
             ) : (
               <Send className="h-4 w-4" aria-hidden="true" />
             )}
-            {submitLabel}
+            {retrySend ? "Send again" : submitLabel}
           </Button>
         )}
       </form>
@@ -162,7 +172,7 @@ export function ChatComposer({
         aria-live={error ? "assertive" : "polite"}
         tabIndex={progress || error ? 0 : undefined}
       >
-        {isLoading ? "Loading conversation…" : error ? (
+        {isLoading && !error ? "Loading conversation…" : error ? (
           <p className="text-destructive">{error}</p>
         ) : progress ? (
           <div className="flex items-start gap-2">
@@ -174,6 +184,23 @@ export function ChatComposer({
           </div>
         ) : null}
       </div>
+      {earlierQuestion && (
+        <details>
+          <summary className="min-h-11 cursor-pointer py-2 text-sm">Your earlier question wasn’t sent. View or copy it</summary>
+          <Textarea
+            aria-label="Earlier unsent question"
+            readOnly
+            value={earlierQuestion}
+            onFocus={event => event.currentTarget.select()}
+            className="max-h-28"
+          />
+        </details>
+      )}
+      {retrySend && (
+        <Button type="button" variant="outline" className="mt-2 min-h-11" onClick={() => textareaRef.current?.focus()}>
+          Edit question
+        </Button>
+      )}
       <p
         id={disclaimerId}
         className={cn(

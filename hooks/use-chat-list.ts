@@ -11,32 +11,45 @@ export type ChatSummary = {
   startedViaMcp?: boolean;
 };
 
-async function loadChats(): Promise<ChatSummary[]> {
+type ChatList = { chats: ChatSummary[]; guestScope: string | null };
+
+async function loadChats(): Promise<ChatList> {
   const response = await fetch("/api/user-chats");
   if (!response.ok) {
     throw new Error("Failed to load chats");
   }
   const json = (await response.json()) as { chats?: ChatSummary[] };
-  return Array.isArray(json.chats) ? json.chats : [];
+  return {
+    chats: Array.isArray(json.chats) ? json.chats : [],
+    guestScope: response.headers.get("x-parrot-guest-scope"),
+  };
 }
 
-export function useChatList(actorKey: string) {
+export function useChatList(userId?: string, authLoading = false) {
+  const actorKey = userId ? `account:${userId}` : "guest";
   const queryClient = useQueryClient();
   const queryKey = useMemo(() => ["chat-list", actorKey], [actorKey]);
 
   const query = useQuery({
     queryKey,
-    enabled: true,
+    enabled: !authLoading,
     queryFn: () => loadChats(),
-    staleTime: 1000 * 60 * 10,
+    staleTime: userId ? 1000 * 60 * 10 : 0,
   });
+
+  const updateChats = useCallback((update: (chats: ChatSummary[]) => ChatSummary[]) => {
+    queryClient.setQueryData<ChatList>(queryKey, (current) => ({
+      guestScope: current?.guestScope ?? null,
+      chats: update(current?.chats ?? []),
+    }));
+  }, [queryClient, queryKey]);
 
   const upsertChat = useCallback(
     (
       chat: Omit<ChatSummary, "modifiedAt"> &
         Partial<Pick<ChatSummary, "modifiedAt">>,
     ) => {
-      queryClient.setQueryData<ChatSummary[]>(queryKey, (current = []) => {
+      updateChats((current) => {
         const existingIndex = current.findIndex((item) => item.id === chat.id);
         if (existingIndex !== -1) {
           const next = current.slice();
@@ -56,16 +69,16 @@ export function useChatList(actorKey: string) {
         ];
       });
     },
-    [queryClient, queryKey],
+    [updateChats],
   );
 
   const removeChat = useCallback(
     (chatId: string) => {
-      queryClient.setQueryData<ChatSummary[]>(queryKey, (current = []) =>
+      updateChats((current) =>
         current.filter((chat) => chat.id !== chatId),
       );
     },
-    [queryClient, queryKey],
+    [updateChats],
   );
 
   const invalidate = useCallback(() => {
@@ -73,6 +86,7 @@ export function useChatList(actorKey: string) {
   }, [queryClient, queryKey]);
 
   const createMutation = useMutation({
+    networkMode: "always",
     mutationFn: async (
       variables: CreateChatRequest,
     ) => {
@@ -80,6 +94,7 @@ export function useChatList(actorKey: string) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(variables),
+        signal: AbortSignal.timeout(30_000),
       });
       if (!response.ok) {
         throw new Error("Failed to create chat session");
@@ -110,8 +125,8 @@ export function useChatList(actorKey: string) {
     },
     onMutate: async ({ chatId, conversationName }) => {
       await queryClient.cancelQueries({ queryKey });
-      const previous = queryClient.getQueryData<ChatSummary[]>(queryKey);
-      queryClient.setQueryData<ChatSummary[]>(queryKey, (current = []) =>
+      const previous = queryClient.getQueryData<ChatList>(queryKey);
+      updateChats((current) =>
         current.map((chat) =>
           chat.id === chatId
             ? { ...chat, conversationName, modifiedAt: new Date().toISOString() }
@@ -137,8 +152,8 @@ export function useChatList(actorKey: string) {
     },
     onMutate: async (chatId) => {
       await queryClient.cancelQueries({ queryKey });
-      const previous = queryClient.getQueryData<ChatSummary[]>(queryKey);
-      queryClient.setQueryData<ChatSummary[]>(queryKey, (current = []) =>
+      const previous = queryClient.getQueryData<ChatList>(queryKey);
+      updateChats((current) =>
         current.filter((chat) => chat.id !== chatId),
       );
       return { previous };
@@ -150,7 +165,8 @@ export function useChatList(actorKey: string) {
   });
 
   return {
-    chats: query.data ?? [],
+    chats: query.data?.chats ?? [],
+    guestScope: query.data?.guestScope,
     isLoading: query.isPending,
     isError: query.isError,
     error: query.error,

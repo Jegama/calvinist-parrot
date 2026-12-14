@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 
@@ -13,44 +13,92 @@ import { ChatShortcuts } from "@/components/chat/chat-shortcuts";
 import { SuggestedQuestions } from "@/components/chat/suggested-questions";
 import { useAuth } from "@/hooks/use-auth";
 import { useChatList } from "@/hooks/use-chat-list";
+import { useQuestionDraft } from "@/hooks/use-question-draft";
+import { getChatResponseSchema } from "@/lib/api/contracts/chat";
+import { questionDraftKey, savedQuestion, type QuestionAttempt } from "@/lib/question-draft";
 
 export default function MainChatPage() {
-  const [initialQuestion, setInitialQuestion] = useState("");
-  const [errorMessage, setErrorMessage] = useState("");
+  const { user, loading } = useAuth();
+  return <NewChat key={user ? `user:${user.$id}` : "guest"} userId={user?.$id} loading={loading} />;
+}
+
+function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
   const router = useRouter();
-  const { user } = useAuth();
   const {
-    chats,
-    createChat,
-    upsertChat,
-    renameChat,
-    deleteChat,
-  } = useChatList(user?.$id ?? "guest");
+    chats, guestScope, isLoading, refetch, createChat, upsertChat, renameChat, deleteChat,
+  } = useChatList(userId, loading);
+
+  const key = loading ? null : questionDraftKey(userId, guestScope);
+  const { restore, begin, settle, status, setStatus, composer, attempt } = useQuestionDraft();
+  const active = useRef<AbortController | null>(null);
+
+  const open = useCallback((pending: QuestionAttempt, messageId: string) => {
+    settle(pending, "saved");
+    upsertChat({ id: pending.clientId, conversationName: "New Conversation" });
+    router.push(`/${pending.clientId}?autoSendMessageId=${encodeURIComponent(messageId)}`);
+  }, [router, settle, upsertChat]);
+
+  const check = useCallback(async (pending: QuestionAttempt) => {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setStatus("checking");
+    try {
+      const response = await fetch(`/api/web/chats/${pending.clientId}`, {
+        cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+      });
+      if (controller.signal.aborted) return;
+      if (response.status === 404) {
+        settle(pending, "missing");
+        return;
+      }
+      if (response.ok) {
+        const data = getChatResponseSchema.parse(await response.json());
+        if (controller.signal.aborted) return;
+        const message = savedQuestion(data.messages, pending);
+        if (message && data.chat.id === pending.clientId) {
+          open(pending, message.id);
+          return;
+        }
+      }
+      settle(pending, "unknown");
+    } catch {
+      if (!controller.signal.aborted) settle(pending, "unknown");
+    } finally {
+      if (active.current === controller) active.current = null;
+    }
+  }, [open, setStatus, settle]);
+
+  useEffect(() => {
+    const pending = restore(key);
+    if (pending) void check(pending);
+    return () => {
+      active.current?.abort();
+      active.current = null;
+    };
+  }, [check, key, restore]);
 
   const handleStartNewChat = () => {
-    const question = initialQuestion.trim();
-    if (!question || createChat.isPending) return;
-
-    const clientChatId = crypto.randomUUID();
-    const requestId = crypto.randomUUID();
-    setErrorMessage("");
-
+    if (!key || active.current || createChat.isPending) return;
+    const pending = begin();
+    if (!pending) return;
+    const controller = new AbortController();
+    active.current = controller;
+    const recheck = () => {
+      if (controller.signal.aborted) return;
+      active.current = null;
+      void check(pending);
+    };
     createChat.mutate(
-      { initialQuestion: question, clientChatId, requestId },
+      { initialQuestion: pending.text.trim(), clientChatId: pending.clientId, requestId: pending.requestId },
       {
-        onSuccess: ({ chatId, messageId }) => {
-          upsertChat({
-            id: chatId,
-            conversationName: "New Conversation",
-          });
-          router.push(`/${chatId}?autoSendMessageId=${encodeURIComponent(messageId)}`);
+        onSuccess: ({ chatId, messageId, requestId }) => {
+          if (controller.signal.aborted) return;
+          if (chatId !== pending.clientId || requestId !== pending.requestId) return recheck();
+          active.current = null;
+          open(pending, messageId);
         },
-        onError: (error) => {
-          console.error("Error starting new chat:", error);
-          setErrorMessage(
-            "We could not start the conversation. Please try again.",
-          );
-        },
+        onError: recheck,
       },
     );
   };
@@ -87,22 +135,25 @@ export default function MainChatPage() {
           </header>
 
           <ChatComposer
-            value={initialQuestion}
-            onChange={setInitialQuestion}
+            {...composer}
+            isLoading={!key}
+            onCheck={!key && !loading && !isLoading ? () => void refetch()
+              : status === "unknown" && attempt ? () => void check(attempt) : undefined}
             onSubmit={handleStartNewChat}
-            isSubmitting={createChat.isPending}
             placeholder="Enter your question here..."
             submitLabel="Start Chat"
             layout="stacked"
             size="hero"
             disclaimer={LANDING_CHAT_DISCLAIMER}
             autoFocus
-            error={errorMessage}
+            error={!key && !loading && !isLoading ? "We couldn’t verify your guest session." : composer.error}
           />
 
-          <div className="mt-5">
-            <SuggestedQuestions onSelect={setInitialQuestion} />
-          </div>
+          {key && (
+            <div className="mt-5">
+              <SuggestedQuestions onSelect={composer.onChange} />
+            </div>
+          )}
           <div className="mt-auto pt-6 lg:hidden landscape:hidden">
             <ChatShortcuts />
           </div>

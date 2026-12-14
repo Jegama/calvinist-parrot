@@ -68,7 +68,7 @@ describe("chat interaction rendering", () => {
         return new Response(new ReadableStream<Uint8Array>({ start(controller) {
           stream = controller;
           options?.signal?.addEventListener("abort", () => controller.error(new DOMException("Aborted", "AbortError")), { once: true });
-        } }));
+        } }), { headers: { "Content-Type": "application/x-ndjson" } });
       }
       return Response.json(transcript());
     });
