@@ -56,3 +56,12 @@ export function savedQuestion(messages: ChatMessageRecord[], attempt: QuestionAt
   return messages.find(row => row.sender === "user" &&
     row.requestId === attempt.requestId && row.content === attempt.text.trim());
 }
+
+// A second tab may have continued this chat while the first was offline.
+// The model receives the entire history, so never trigger a reply out of order.
+export function canAutoSend(messages: ChatMessageRecord[], user: ChatMessageRecord) {
+  return Boolean(user.requestId) &&
+    messages.findLast(row => row.sender === "user")?.id === user.id &&
+    !messages.some(row => row.requestId === user.requestId &&
+      ["parrot", "system_error", "system_stopped"].includes(row.sender));
+}

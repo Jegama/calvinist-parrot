@@ -15,7 +15,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { useChatList } from "@/hooks/use-chat-list";
 import { useQuestionDraft } from "@/hooks/use-question-draft";
 import { getChatResponseSchema } from "@/lib/api/contracts/chat";
-import { questionDraftKey, savedQuestion, type QuestionAttempt } from "@/lib/question-draft";
+import { canAutoSend, questionDraftKey, savedQuestion, type QuestionAttempt } from "@/lib/question-draft";
 
 export default function MainChatPage() {
   const { user, loading } = useAuth();
@@ -32,10 +32,11 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
   const { restore, begin, settle, status, setStatus, composer, attempt } = useQuestionDraft();
   const active = useRef<AbortController | null>(null);
 
-  const open = useCallback((pending: QuestionAttempt, messageId: string) => {
+  const open = useCallback((pending: QuestionAttempt, messageId?: string, conversationName = "New Conversation") => {
     settle(pending, "saved");
-    upsertChat({ id: pending.clientId, conversationName: "New Conversation" });
-    router.push(`/${pending.clientId}?autoSendMessageId=${encodeURIComponent(messageId)}`);
+    upsertChat({ id: pending.clientId, conversationName });
+    const query = messageId ? `?autoSendMessageId=${encodeURIComponent(messageId)}` : "";
+    router.push(`/${pending.clientId}${query}`);
   }, [router, settle, upsertChat]);
 
   const check = useCallback(async (pending: QuestionAttempt) => {
@@ -57,7 +58,7 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
         if (controller.signal.aborted) return;
         const message = savedQuestion(data.messages, pending);
         if (message && data.chat.id === pending.clientId) {
-          open(pending, message.id);
+          open(pending, canAutoSend(data.messages, message) ? message.id : undefined, data.chat.conversationName);
           return;
         }
       }

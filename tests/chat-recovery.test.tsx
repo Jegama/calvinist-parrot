@@ -8,14 +8,15 @@ import Home from "@/app/page";
 import ChatPage from "@/app/[chatId]/page";
 import { HeaderConfigProvider } from "@/components/providers/header-config-provider";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
+import { chatLogoutKey } from "@/lib/question-draft";
 import type { ChatMessageRecord } from "@/lib/chat-turns";
 import type { CreateChatRequest, SendChatMessageRequest } from "@/lib/api/contracts/chat";
 
-const { router, params } = vi.hoisted(() => ({
-  router: { push: vi.fn(), replace: vi.fn() }, params: { chatId: "first-chat" },
+const { router, params, search } = vi.hoisted(() => ({
+  search: new URLSearchParams(), router: { push: vi.fn(), replace: vi.fn() }, params: { chatId: "first-chat" },
 }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => router, useParams: () => params, useSearchParams: () => new URLSearchParams(),
+  useRouter: () => router, useParams: () => params, useSearchParams: () => search,
 }));
 vi.mock("@/components/chat/chat-shell", () => ({ ChatShell: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock("@/components/chat/denomination-context-menu", () => ({ DenominationContextMenu: () => null }));
@@ -75,6 +76,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   params.chatId = "first-chat";
+  search.delete("autoSendMessageId");
   guest = "guest-one";
   user = null;
   offline = false;
@@ -265,6 +267,48 @@ it("uses the same creation ID across a reload and recovers a lost creation respo
   expect(editor().value).toBe("");
 });
 
+it("skips a stale auto-send when a newer question followed a lost creation response", async () => {
+  await visit("home");
+  await write("First question");
+  let created = "";
+  create = body => {
+    created = body.clientChatId!;
+    rows.push({ id: "first", sender: "user", content: body.initialQuestion, requestId: body.requestId });
+    offline = true;
+    throw new TypeError("Dropped acknowledgement");
+  };
+  await submitTwice();
+  expect(button("Check again")).toBeDefined();
+  rows.push({ id: "second", sender: "user", content: "Later question", requestId: "second" });
+  offline = false;
+  await visit("home");
+  expect(router.push).toHaveBeenCalledExactlyOnceWith(`/${created}`);
+  expect(editor().value).toBe("");
+
+  // A URL generated before the follow-up must be safe to revisit too.
+  params.chatId = created;
+  search.set("autoSendMessageId", "first");
+  await visit();
+  expect(router.replace).toHaveBeenCalledWith(`/${created}`);
+  expect(transport.mock.calls.some(([url]) => String(url).endsWith("/messages"))).toBe(false);
+});
+
+it("clears drafts on return after missing another tab’s logout without clearing subsequent edits", async () => {
+  user = "account-one";
+  let marker = "previous-logout";
+  vi.stubGlobal("localStorage", { getItem: () => marker });
+  await visit();
+  await write("Old session");
+  await act(async () => root.render(null));
+  marker = "later-logout";
+  await visit();
+  expect(editor().value).toBe("");
+  expect(window.sessionStorage.getItem(chatLogoutKey)).toBe(marker);
+  await write("New session");
+  await visit();
+  expect(editor().value).toBe("New session");
+});
+
 it("keeps new, existing, guest and account drafts separate and clears only chat drafts on logout", async () => {
   await visit("home");
   await write("Private guest");
@@ -289,6 +333,21 @@ it("keeps new, existing, guest and account drafts separate and clears only chat 
   window.sessionStorage.setItem("unrelated", "keep");
   await act(async () => button("Sign out")!.click());
   expect(Object.keys(window.sessionStorage)).toEqual(["unrelated"]);
+});
+
+it.each([true, false])("checks a lost logout response before clearing tab drafts (still signed in: %s)", async signedIn => {
+  user = "account-one";
+  const broadcast = vi.fn();
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: broadcast });
+  await visit();
+  await write("Private draft");
+  transport.mockRejectedValueOnce(new TypeError("Dropped logout response"));
+  if (!signedIn) user = null;
+  await act(async () => button("Sign out")!.click());
+  expect(transport).toHaveBeenLastCalledWith("/api/auth/me", expect.objectContaining({ cache: "no-store" }));
+  if (signedIn) expect(broadcast).not.toHaveBeenCalled();
+  else expect(broadcast).toHaveBeenCalledWith(chatLogoutKey, expect.any(String));
+  expect(Object.keys(window.sessionStorage)).toHaveLength(signedIn ? 1 : 0);
 });
 
 it("keeps typing and sending usable when session storage is unavailable", async () => {

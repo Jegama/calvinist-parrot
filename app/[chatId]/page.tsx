@@ -23,7 +23,7 @@ import { useHeaderConfig } from "@/components/providers/header-config-provider";
 import { useAuth } from "@/hooks/use-auth";
 import { useChatList } from "@/hooks/use-chat-list";
 import { useQuestionDraft } from "@/hooks/use-question-draft";
-import { questionDraftKey, savedQuestion } from "@/lib/question-draft";
+import { canAutoSend, questionDraftKey, savedQuestion } from "@/lib/question-draft";
 import {
   groupChatMessagesIntoTurns,
   type ChatMessageRecord,
@@ -538,18 +538,13 @@ function ChatPageContent() {
     );
     if (!userMessage) return;
 
-    const alreadyFinished = messages.some(
-      (message) =>
-        message.requestId === userMessage.requestId &&
-        ["parrot", "system_error", "system_stopped"].includes(message.sender),
-    );
     autoSentMessageIdRef.current = autoSendMessageId;
     router.replace(`/${params.chatId}`);
-    if (!alreadyFinished) {
+    if (userMessage.requestId && canAutoSend(messages, userMessage)) {
       void handleSendMessage({
         message: userMessage.content,
         messageId: userMessage.id,
-        requestId: userMessage.requestId ?? crypto.randomUUID(),
+        requestId: userMessage.requestId,
         isAutoTrigger: true,
       });
     }

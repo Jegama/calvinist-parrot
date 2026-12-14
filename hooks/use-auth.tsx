@@ -45,6 +45,12 @@ export type AuthResponse = {
   error?: string;
 };
 
+async function readSession(signal?: AbortSignal): Promise<AuthResponse> {
+  const response = await fetch("/api/auth/me", { method: "GET", cache: "no-store", signal });
+  if (!response.ok) throw new Error("Failed to load auth state.");
+  return response.json();
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [identity, setIdentity] = useState<SessionIdentity>({ user: null, profile: null, verificationEmailSent: false });
   const [loading, setLoading] = useState(true);
@@ -83,16 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const revision = ++authRevision.current;
     setLoading(true);
     try {
-      const response = await fetch("/api/auth/me", {
-        method: "GET",
-        cache: "no-store",
-      });
-
-      if (!response.ok) {
-        throw new Error("Failed to load auth state.");
-      }
-
-      const payload = (await response.json()) as AuthResponse;
+      const payload = await readSession();
       if (revision !== authRevision.current) return;
       setUser(payload.authenticated ? payload.user ?? null : null, payload.profile, payload.verificationEmailSent);
     } catch {
@@ -113,7 +110,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       window.location.reload();
     };
     let lastLogout: string | null = null;
-    try { lastLogout = window.localStorage.getItem(chatLogoutKey); } catch { /* Storage may be disabled. */ }
+    try {
+      lastLogout = window.localStorage.getItem(chatLogoutKey);
+      // A tab on another site missed the storage event. Check its own marker
+      // before the initial session lookup can enable draft restoration.
+      if (lastLogout && window.sessionStorage.getItem(chatLogoutKey) !== lastLogout) {
+        clearQuestionDrafts();
+        window.sessionStorage.setItem(chatLogoutKey, lastLogout);
+      }
+    } catch { /* Storage may be disabled. */ }
     const onShow = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
       try {
@@ -132,22 +137,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
+    let signedOut = false;
     try {
-      const response = await fetch("/api/auth/logout", {
-        method: "POST",
-      });
-
-      if (!response.ok) {
-        throw new Error("Failed to log out.");
-      }
+      const response = await fetch("/api/auth/logout", { method: "POST" });
+      if (!response.ok) throw new Error("Failed to log out.");
+      signedOut = true;
+    } catch {
+      // The session may have been revoked even if its response was lost.
+      // Preserve drafts unless the server confirms the sign-out.
+      const session = await readSession(AbortSignal.timeout(10_000)).catch(() => null);
+      signedOut = session?.authenticated === false;
+    }
+    if (signedOut) {
       clearQuestionDrafts();
       try { window.localStorage.setItem(chatLogoutKey, crypto.randomUUID()); } catch { /* Storage may be disabled. */ }
-    } catch (error) {
-      console.warn("Failed to delete session", error);
-    } finally {
-      queryClient.clear();
-      window.location.href = "/";
     }
+    queryClient.clear();
+    window.location.href = "/";
   }, [queryClient]);
 
   const value = useMemo(
