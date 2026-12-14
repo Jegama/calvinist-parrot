@@ -20,11 +20,20 @@ vi.mock("next/navigation", () => ({
   useRouter: () => router, useParams: () => params, useSearchParams: () => search,
 }));
 vi.mock("@/components/chat/chat-shell", () => ({
-  ChatShell: ({ children, chats }: { children: ReactNode; chats: { conversationName: string }[] }) =>
-    <main><nav>{chats.map(chat => chat.conversationName).join(" ")}</nav>{children}</main>,
+  ChatShell: ({ children, chats, onDelete }: {
+    children: ReactNode; chats: { conversationName: string }[]; onDelete: (id: string) => Promise<void>;
+  }) =>
+    <main>
+      <nav>{chats.map(chat => chat.conversationName).join(" ")}</nav>
+      <button onClick={() => void onDelete("private").catch(() => {})}>Delete test chat</button>
+      {children}
+    </main>,
 }));
 vi.mock("@/components/chat/denomination-context-menu", () => ({ DenominationContextMenu: () => null }));
-vi.mock("@/components/chat/edit-message-dialog", () => ({ EditMessageDialog: () => null }));
+vi.mock("@/components/chat/edit-message-dialog", () => ({
+  EditMessageDialog: ({ onConfirm }: { onConfirm: (message: { id: string }, text: string) => Promise<void> }) =>
+    <button onClick={() => void onConfirm({ id: "first" }, "Edited")}>Branch test chat</button>,
+}));
 vi.mock("@/components/chat/message-actions", () => ({ MessageActions: () => null }));
 vi.mock("@/components/MarkdownWithBibleVerses", () => ({ MarkdownWithBibleVerses: ({ content }: { content: string }) => <p>{content}</p> }));
 
@@ -60,6 +69,9 @@ async function recheckSession() {
     expect(editor().disabled).toBe(false);
   });
 }
+const transition = (type: "pagehide" | "pageshow") => act(async () => {
+  window.dispatchEvent(Object.assign(new Event(type), { persisted: true }));
+});
 function Logout() {
   const { logout } = useAuth();
   return <button onClick={() => void logout()}>Sign out</button>;
@@ -415,6 +427,141 @@ it("keeps previous guest titles hidden when a transcript succeeds before the lis
   await submitTwice();
   expect(sidebar()).toBe("");
   expect(editor().value).toBe("A follow-up");
+});
+
+it.each(["home", "conversation"] as const)("masks a cached %s until its owner is reverified and retains live edits", async page => {
+  rows.push({ id: "private", sender: "user", content: "Private transcript", requestId: "question" });
+  history = () => Response.json({
+    chats: [{ id: params.chatId, conversationName: "Private title", modifiedAt: timestamp }],
+  }, { headers: { "x-parrot-guest-scope": guest } });
+  await visit(page);
+  expect(container.textContent).toContain("Private title");
+  vi.spyOn(Object.getPrototypeOf(window.sessionStorage), "setItem").mockImplementation(() => { throw new Error("quota"); });
+  await write(longQuestion);
+  const expectHidden = () => {
+    expect(container.textContent).not.toContain("Private");
+    expect(container.querySelector("textarea")?.value || "").toBe("");
+  };
+  await transition("pagehide");
+  expectHidden();
+  const session = Promise.withResolvers<Response>();
+  transport.mockImplementationOnce(() => session.promise);
+  await transition("pageshow");
+  expect(transport).toHaveBeenLastCalledWith("/api/auth/me", expect.anything());
+  expectHidden();
+  const lookup = Promise.withResolvers<void>();
+  const request = transport.getMockImplementation()!;
+  const endpoint = page === "home" ? "/api/user-chats" : `/api/web/chats/${params.chatId}`;
+  transport.mockImplementation(async (url, options) => {
+    if (url === endpoint) await lookup.promise;
+    return request(url, options);
+  });
+  await act(async () => { session.resolve(Response.json({ authenticated: false })); });
+  expect(container.querySelector("textarea")?.value || "").toBe("");
+  expect(container.textContent).not.toContain("Private transcript");
+  await act(async () => {
+    lookup.resolve();
+    await new Promise(resolve => setTimeout(resolve, 5));
+  });
+  expect(editor().value).toBe(longQuestion);
+  expect(container.textContent).toContain("Keep this tab open");
+
+  await transition("pagehide");
+  guest = "guest-two";
+  history = () => Response.json({ chats: [] }, { headers: { "x-parrot-guest-scope": guest } });
+  if (page === "conversation") {
+    user = "account-two";
+    transport.mockImplementation(async (url, options) =>
+      url === endpoint ? new Response(null, { status: 403 }) : request(url, options));
+  }
+  await transition("pageshow");
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  expectHidden();
+  if (page === "conversation") expect(container.textContent).toContain("do not have access");
+  else expect(editor().disabled).toBe(false);
+});
+
+it.each(["home", "conversation"] as const)("preserves unsaved %s account edits through a failed auth check on Back", async page => {
+  user = "account";
+  await visit(page);
+  await write("Last saved draft");
+  vi.spyOn(Object.getPrototypeOf(window.sessionStorage), "setItem").mockImplementation(() => { throw new Error("quota"); });
+  await write(longQuestion);
+  await transition("pagehide");
+  transport.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await transition("pageshow");
+  expect(container.querySelector("textarea")).toBeNull();
+  expect(container.textContent).toContain("couldn’t verify");
+  await recheckSession();
+  expect(editor().value).toBe(longQuestion);
+});
+
+it.each(["Newer document edit", ""])("respects a newer same-tab draft on Back (%s)", async latest => {
+  await visit();
+  await write("Pending question");
+  await submitTwice();
+  const [key] = Object.keys(window.sessionStorage);
+  const { attempt } = JSON.parse(window.sessionStorage.getItem(key)!);
+  await transition("pagehide");
+  if (latest) window.sessionStorage.setItem(key, JSON.stringify({ text: latest }));
+  else window.sessionStorage.removeItem(key);
+  rows.push({ id: "saved", sender: "user", content: attempt.text, requestId: attempt.requestId });
+  await transition("pageshow");
+  expect(editor().value).toBe(latest);
+  expect(window.sessionStorage.getItem(key)).toBe(latest ? JSON.stringify({ text: latest }) : null);
+});
+
+it("returns to normal session lookup when leaving a masked chat without retrying", async () => {
+  user = "account";
+  await visit("home");
+  await transition("pagehide");
+  transport.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await transition("pageshow");
+  expect(button("Check again")).toBeDefined();
+  transport.mockClear();
+  await act(async () => { root.render(null); });
+  expect(transport).toHaveBeenCalledExactlyOnceWith("/api/auth/me", expect.anything());
+});
+
+it("does not reopen a late conversation branch from the previous owner on Back", async () => {
+  await visit();
+  const branch = Promise.withResolvers<Response>();
+  transport.mockImplementationOnce(() => branch.promise);
+  await act(async () => { button("Branch test chat")!.click(); });
+  await transition("pagehide");
+  guest = "guest-two";
+  await transition("pageshow");
+  await act(async () => {
+    branch.resolve(Response.json({ chatId: "old-chat", title: "Old branch", editedMessageId: "edited" }));
+    await new Promise(resolve => setTimeout(resolve, 5));
+  });
+  expect(router.push).not.toHaveBeenCalled();
+  expect(container.textContent).not.toContain("Old branch");
+});
+
+it("ignores an old guest's late optimistic rollback after returning under a new cookie", async () => {
+  const client = newClient();
+  history = () => Response.json({
+    chats: [{ id: "private", conversationName: "Previous title", modifiedAt: timestamp }],
+  }, { headers: { "x-parrot-guest-scope": guest } });
+  await visit("home", client);
+  const deletion = Promise.withResolvers<Response>();
+  transport.mockImplementationOnce(() => deletion.promise);
+  await act(async () => { button("Delete test chat")!.click(); });
+  await transition("pagehide");
+  guest = "guest-two";
+  history = () => Response.json({ chats: [] }, { headers: { "x-parrot-guest-scope": guest } });
+  await transition("pageshow");
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  await write("Second guest draft");
+  const writes: string[] = [];
+  const unsubscribe = client.getQueryCache().subscribe(event => {
+    if (event.type === "updated") writes.push(JSON.stringify(event.query.state.data));
+  });
+  await act(async () => { deletion.resolve(new Response(null, { status: 403 })); });
+  unsubscribe();
+  expect(writes.join(" ")).not.toContain("Previous title");
+  expect(editor().value).toBe("Second guest draft");
 });
 
 it("keeps a pending creation and later edits through a same-guest refetch", async () => {

@@ -13,6 +13,7 @@ import { ArrowDown } from "lucide-react";
 
 import { ChatComposer } from "@/components/chat/chat-composer";
 import { ChatShell } from "@/components/chat/chat-shell";
+import { ChatSessionCheck } from "@/components/chat/chat-session-check";
 import { ChatTurn } from "@/components/chat/chat-turn";
 import { DenominationContextMenu } from "@/components/chat/denomination-context-menu";
 import { EditMessageDialog } from "@/components/chat/edit-message-dialog";
@@ -86,23 +87,26 @@ function ChatPageContent() {
   const params = useParams() as { chatId: string };
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { user, loading: authLoading } = useAuth();
+  const { user, loading } = useAuth();
   const { setConfig: setHeaderConfig } = useHeaderConfig();
   const {
     chats,
+    suspended,
+    retrySession,
     invalidate: invalidateChatList,
     upsertChat,
     removeChat,
     renameChat,
     deleteChat,
-  } = useChatList(user?.$id, authLoading);
-  const { restore, settle, begin, composer, setStatus, status, attempt: pending } = useQuestionDraft();
+  } = useChatList(user?.$id, loading);
+  const authLoading = loading || suspended;
+  const { restore, settle, begin, composer, setStatus, status, attempt: pending } = useQuestionDraft(suspended);
 
   const [chat, setChat] = useState<Chat | null>(null);
   const readOnly = chat?.id === params.chatId
     ? chat.startedViaMcp
     : chats.find(summary => summary.id === params.chatId)?.startedViaMcp;
-  const canWrite = chat?.id === params.chatId && !chat.startedViaMcp;
+  const canWrite = !authLoading && chat?.id === params.chatId && !chat.startedViaMcp;
   const [replyTarget, setReplyTarget] = useState<{ messageId: string; operation: string } | null>(null);
   const pendingVisibility = useRef<{ chatId: string; operation: string } | null>(null);
 
@@ -139,6 +143,7 @@ function ChatPageContent() {
   const activeRequestRef = useRef<ActiveReply | null>(null);
   const stopControllerRef = useRef<AbortController | null>(null);
   const fetchControllerRef = useRef<AbortController | null>(null);
+  const branchController = useRef<AbortController | null>(null);
   const fetchRetryTimeoutRef = useRef<number | null>(null);
   const isFetchingRef = useRef(false);
   const nearBottomRef = useRef(true);
@@ -238,6 +243,7 @@ function ChatPageContent() {
     }
     isFetchingRef.current = false;
     setChat(null);
+    setEditingMessage(null);
     setReplyTarget(null);
     pendingVisibility.current = null;
     setMessages([]);
@@ -255,6 +261,8 @@ function ChatPageContent() {
     if (!authLoading) void fetchChat();
 
     return () => {
+      branchController.current?.abort();
+      branchController.current = null;
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
       activeRequestRef.current = null;
@@ -288,7 +296,7 @@ function ChatPageContent() {
       container.removeEventListener("scroll", updateScrollState);
       setHeaderConfig({ scrollContainer: null });
     };
-  }, [setHeaderConfig]);
+  }, [setHeaderConfig, suspended]);
 
   useEffect(() => {
     const container = messagesContainerRef.current;
@@ -602,8 +610,11 @@ function ChatPageContent() {
     message: ChatMessageRecord,
     editedText: string,
   ) => {
+    const controller = new AbortController();
+    branchController.current = controller;
     const response = await fetch("/api/parrot-chat/branch", {
       method: "POST",
+      signal: controller.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         requestId: crypto.randomUUID(),
@@ -624,6 +635,7 @@ function ChatPageContent() {
       title: string;
       editedMessageId: string;
     };
+    if (controller.signal.aborted) return;
     upsertChat({ id: data.chatId, conversationName: data.title });
     router.push(
       `/${data.chatId}?autoSendMessageId=${encodeURIComponent(data.editedMessageId)}`,
@@ -675,6 +687,7 @@ function ChatPageContent() {
   const currentDenomination =
     chat?.effectiveDenomination || chat?.denomination || "reformed-baptist";
 
+  if (suspended) return <ChatSessionCheck retry={retrySession} />;
   return (
     <>
       <ChatShell
@@ -793,15 +806,15 @@ function ChatPageContent() {
                 </div>
               ) : (
                 <ChatComposer
-                  {...composer}
-                  onCheck={status === "unknown" ? checkSend : undefined}
+                  {...(canWrite ? composer : { value: "", onChange: () => {} })}
+                  onCheck={canWrite && status === "unknown" ? checkSend : undefined}
                   onSubmit={() => void handleSendMessage()}
                   onStop={isStreaming || remoteReply ? () => void stopActiveResponse() : undefined}
                   isSubmitting={composer.isSubmitting || startingReply || Boolean(remoteReply)}
                   isLoading={isLoading || !canWrite}
                   isStreaming={isStreaming}
                   progress={remoteReply ? { title: "Parrot is still replying.", content: "Checking for the saved answer…" } : progress}
-                  error={composer.error || (refreshError ? "We couldn’t refresh this conversation." : "")}
+                  error={canWrite ? composer.error || (refreshError ? "We couldn’t refresh this conversation." : "") : ""}
                 />
               )}
             </div>

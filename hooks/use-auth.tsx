@@ -28,7 +28,7 @@ type SessionIdentity = {
 type AuthContextValue = SessionIdentity & {
   displayName: string;
   loading: boolean;
-  refresh: () => Promise<void>;
+  refresh: (options?: { requireConfirmation?: boolean }) => Promise<boolean>;
   setUser: (nextUser: AppwriteUser | null, profile?: ProfileSnapshot | null, verificationEmailSent?: boolean) => void;
   updateProfile: (userId: string, profile: ProfileSnapshot) => void;
   updateCredentials: (userId: string, update: AccountUpdate) => void;
@@ -85,15 +85,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       : current);
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (options?: { requireConfirmation?: boolean }) => {
     const revision = ++authRevision.current;
     setLoading(true);
     try {
-      const payload = await readSession();
-      if (revision !== authRevision.current) return;
+      const payload = await readSession(options?.requireConfirmation ? AbortSignal.timeout(15_000) : undefined);
+      if (revision !== authRevision.current) return false;
+      if (options?.requireConfirmation &&
+        payload.authenticated !== false && !(payload.authenticated === true && payload.user?.$id)) return false;
       setUser(payload.authenticated ? payload.user ?? null : null, payload.profile, payload.verificationEmailSent);
+      return true;
     } catch {
-      if (revision === authRevision.current) setUser(null);
+      // An interrupted lookup on Back is not a sign-out. Leave the chat
+      // masked and mounted until its owner can be checked again.
+      if (revision === authRevision.current && !options?.requireConfirmation) setUser(null);
+      return false;
     }
   }, [setUser]);
 

@@ -10,6 +10,7 @@ import {
   LANDING_CHAT_DISCLAIMER,
 } from "@/components/chat/chat-composer";
 import { ChatShell } from "@/components/chat/chat-shell";
+import { ChatSessionCheck } from "@/components/chat/chat-session-check";
 import { ChatShortcuts } from "@/components/chat/chat-shortcuts";
 import { SuggestedQuestions } from "@/components/chat/suggested-questions";
 import { useAuth } from "@/hooks/use-auth";
@@ -29,11 +30,11 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
   const queryClient = useQueryClient();
   const [sessionChanged, setSessionChanged] = useState(false);
   const {
-    chats, guestScope, isLoading, createChat, upsertChat, renameChat, deleteChat,
+    chats, guestScope, isLoading, suspended, retrySession, createChat, upsertChat, renameChat, deleteChat,
   } = useChatList(userId, loading || sessionChanged);
 
-  const key = loading || sessionChanged ? null : questionDraftKey(userId, guestScope);
-  const { restore, begin, settle, status, setStatus, composer, attempt } = useQuestionDraft();
+  const key = loading || sessionChanged || suspended ? null : questionDraftKey(userId, guestScope);
+  const { restore, begin, settle, status, setStatus, composer, attempt } = useQuestionDraft(suspended);
   const [restoredKey, setRestoredKey] = useState<string | null>(null);
   const ready = key !== null && key === restoredKey;
   const unavailable = !key && !loading && !isLoading;
@@ -84,6 +85,12 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
   }, []);
 
   useEffect(() => {
+    if (suspended) {
+      active.current?.abort();
+      active.current = null;
+      setRestoredKey(null);
+      return;
+    }
     // Hide the form during a background check without discarding in-memory
     // edits or cancelling a pending creation unless the verified owner changed.
     if (!key || key === restoredKey) return;
@@ -92,7 +99,7 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
     const pending = restore(key);
     setRestoredKey(key);
     if (pending) void check(pending);
-  }, [check, key, restore, restoredKey]);
+  }, [check, key, restore, restoredKey, suspended]);
 
   const checkSession = async () => {
     await refresh();
@@ -134,6 +141,7 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
     );
   };
 
+  if (suspended) return <ChatSessionCheck retry={retrySession} />;
   return (
     <ChatShell
       chats={loading || sessionChanged ? [] : chats}

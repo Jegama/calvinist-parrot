@@ -34,12 +34,14 @@ export function questionDraftKey(userId?: string, guestScope?: string | null, ch
   return prefix + JSON.stringify([...actor, chatId ?? null]);
 }
 
-export function readQuestionDraft(key: string): QuestionDraft {
+export function readQuestionDraft(key: string): QuestionDraft | undefined {
   try {
     const value = window.sessionStorage.getItem(key);
-    if (value) return questionDraft.parse(JSON.parse(value));
-  } catch { /* Storage may be disabled or corrupt. */ }
-  return { text: "" };
+    return value === null ? { text: "" } : questionDraft.parse(JSON.parse(value));
+  } catch {
+    // Distinguish a failed read from a draft cleared in a newer document.
+    return undefined;
+  }
 }
 
 export function writeQuestionDraft(key: string | null, draft: QuestionDraft) {

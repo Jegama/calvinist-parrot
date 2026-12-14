@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { QUESTION_MAX_LENGTH } from "@/lib/chat-text";
 
 import {
@@ -14,12 +14,18 @@ type Status = "idle" | "sending" | "checking" | "unknown" | "missing";
 
 // The page is keyed by actor and conversation. Restore only after the server
 // establishes which guest (and, for a follow-up, which transcript) we own.
-export function useQuestionDraft() {
+export function useQuestionDraft(suspended: boolean) {
   const key = useRef<string | null>(null);
   const [draft, setDraft] = useState<QuestionDraft>({ text: "" });
   const current = useRef(draft);
   const [status, setStatus] = useState<Status>("idle");
   const [storageFailed, setStorageFailed] = useState(false);
+  const reread = useRef(false);
+  useEffect(() => {
+    // A newer document in this tab may have edited or cleared the draft.
+    // Prefer our live copy when the most recent edit could not be stored.
+    if (suspended) reread.current = !storageFailed;
+  }, [storageFailed, suspended]);
 
   const save = useCallback((next: QuestionDraft) => {
     current.current = next;
@@ -28,9 +34,12 @@ export function useQuestionDraft() {
   }, []);
 
   const restore = useCallback((scope: string | null) => {
-    if (scope !== key.current) {
+    if (scope !== key.current || reread.current) {
+      reread.current = false;
+      const stored = scope ? readQuestionDraft(scope) : undefined;
+      if (!stored && scope === key.current) return current.current.attempt;
       key.current = scope;
-      current.current = scope ? readQuestionDraft(scope) : { text: "" };
+      current.current = stored ?? { text: "" };
       setDraft(current.current);
       setStorageFailed(false);
       setStatus("idle");
