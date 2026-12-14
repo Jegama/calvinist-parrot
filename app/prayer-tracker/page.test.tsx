@@ -10,23 +10,36 @@ vi.mock("@/hooks/use-auth", () => {
   return { useAuth: () => session };
 });
 vi.mock("next/navigation", () => ({ useRouter: () => ({}), useSearchParams: () => new URLSearchParams() }));
+vi.mock("@/lib/analytics/engagement-client", () => ({ trackEngagement: vi.fn(async () => {}) }));
 vi.mock("@/components/BibleVerse", () => ({ BibleVerse: () => null }));
 
-it("keeps an edited rotation open on a rename and invalidates it after a household change", async () => {
+it("syncs a shared session, keeps edits on rename and shows a partner’s receipt", async () => {
   let unavailable: string | null = "/api/prayer-tracker/spaces";
   let name = "Helene";
   let version = "first";
   const family = { id: "family", familyName: "Jones", children: [], lastPrayedBy: { id: "partner", displayName: name } };
-  const fetchFixture = vi.fn(async (path: string) => {
+  let active = false;
+  let selected = true;
+  const fetchFixture = vi.fn(async (path: string, init?: RequestInit) => {
     if (unavailable === path) return new Response(null, { status: 503 });
     const members = [{ id: "partner", displayName: name, role: "OWNER" }];
     switch (path) {
       case "/api/prayer-tracker/sync": return Response.json({ spaceId: "space", version, nameVersion: name });
-      case "/api/prayer-tracker/spaces": return Response.json({ space: { spaceName: "Household", members } });
-      case "/api/prayer-tracker/rotation": return Response.json({
-        members, families: [family], personal: [{ id: "request", requestText: "Pray for us" }], assignments: { family: "partner" },
-      });
-      case "/api/prayer-tracker/requests": return Response.json([]);
+      case "/api/prayer-tracker/spaces": return Response.json({ space: { id: "space", spaceName: "Household", members } });
+      case "/api/prayer-tracker/rotation/session": {
+        if (init?.method === "POST") active = true;
+        if (init?.method === "PATCH") selected = JSON.parse(String(init.body)).selected;
+        return Response.json({
+          version, spaceId: "space",
+          rotation: active ? { id: "session", startedById: "partner", createdAt: "2026-01-01T09:00:00Z", plan: {
+            families: [{ id: "family", memberId: "partner", requestIds: [] }], personal: [{ id: "request", selected }],
+          } } : null,
+          receipt: version === "confirmed" ? {
+            confirmedAt: "2026-01-01T10:00:00Z", confirmedById: "partner", familyCount: 1, requestCount: 0,
+          } : null,
+        });
+      }
+      case "/api/prayer-tracker/requests": return Response.json([{ id: "request", requestText: "Pray", status: "ACTIVE" }]);
       case "/api/prayer-tracker/families": return Response.json([family]);
       case "/api/prayer-tracker/overview": return Response.json({ hasHousehold: true, stats: null });
       default: throw new Error(`Unexpected request: ${path}`);
@@ -69,12 +82,32 @@ it("keeps an edited rotation open on a rename and invalidates it after a househo
     expect(selection()?.checked).toBe(false);
     expect(container.textContent).toContain("by Hélène");
     expect(container.querySelector('[role="combobox"]')?.textContent).toContain("Hélène");
-    expect(fetchFixture.mock.calls.filter(([path]) => path === "/api/prayer-tracker/rotation")).toHaveLength(1);
-
-    version = "new prayer";
+    const discard = [...container.querySelectorAll("button")].find(button => button.textContent === "Discard session");
+    await act(async () => discard!.click());
+    expect(document.querySelector('[role="dialog"]')).toBeTruthy();
+    selected = true;
+    version = "partner edit";
     await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(selection()?.checked).toBe(true);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(fetchFixture.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+
+    const profile = ["profile-overview", "viewer"];
+    client.setQueryData(profile, { profile: { answeredPersonalCount: 1 } });
+    active = false;
+    version = "confirmed";
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(client.getQueryState(profile)?.isInvalidated).toBe(true);
     expect(selection()).toBeNull();
+    expect(container.textContent).toContain("Prayer recorded by Hélène");
     expect(container.textContent).not.toContain("Family Intercession");
+
+    const restart = [...container.querySelectorAll("button")].find(button => button.textContent === "Start another session");
+    await act(async () => restart!.click());
+    expect(container.textContent).toContain("Family Intercession");
+    expect(container.textContent).toContain("Previous session");
+    expect(container.textContent).toContain("Prayer recorded by Hélène");
+    expect(container.textContent).toContain("1 family · 0 requests");
   } finally {
     await act(async () => root.unmount());
     container.remove();

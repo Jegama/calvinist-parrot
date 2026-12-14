@@ -16,6 +16,7 @@ export async function GET(request: Request) {
   const families = await prisma.prayerFamily.findMany({
     where: { spaceId: membership.spaceId },
     include: {
+      _count: { select: { requests: true } },
       lastPrayedBy: {
         select: { id: true, displayName: true },
       },

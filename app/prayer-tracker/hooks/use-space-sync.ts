@@ -12,7 +12,7 @@ type SyncResponse = {
   nameVersion: string | null;
 };
 
-const DEFAULT_INTERVAL_MS = 20_000;
+const DEFAULT_INTERVAL_MS = 5_000;
 
 export function useSpaceSync({
   enabled,

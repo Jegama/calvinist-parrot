@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api";
-import type { AppwriteUser, Family, Member, UnifiedRequest } from "../types";
+import type { AppwriteUser, Family, Member, PrayerSession, UnifiedRequest } from "../types";
 
 export type UsePrayerSpaceOptions = {
   user: AppwriteUser | null;
@@ -18,6 +18,8 @@ export function usePrayerSpace({ user, authLoading }: UsePrayerSpaceOptions) {
   const [members, setMembers] = useState<Member[]>([]);
   const [families, setFamilies] = useState<Family[]>([]);
   const [requests, setRequests] = useState<UnifiedRequest[]>([]);
+  const [session, setSession] = useState<PrayerSession | null>(null);
+  const generation = useRef(0);
   const initializedForUser = useRef<string | null>(null);
 
   const markSpaceLoading = useCallback((userId: string) => {
@@ -28,46 +30,39 @@ export function usePrayerSpace({ user, authLoading }: UsePrayerSpaceOptions) {
     setSpaceLoadState({ userId, ready: true });
   }, []);
 
-  const loadSpace = useCallback(async () => {
-    const userId = initializedForUser.current;
-    const result = await api.fetchSpace();
-
-    if (!result.success || initializedForUser.current !== userId) return false;
-    setSpaceName(result.data?.spaceName ?? null);
-    setMembers(result.data?.members ?? []);
-    return true;
-  }, []);
-
-  const refreshLists = useCallback(async () => {
-    const userId = initializedForUser.current;
-    const [familiesResult, requestsResult] = await Promise.all([
-      api.fetchFamilies(),
-      api.fetchUnifiedRequests(),
-    ]);
-
-    if (initializedForUser.current !== userId) return false;
-    if (familiesResult.success) {
-      setFamilies(familiesResult.data);
-    }
-
-    if (requestsResult.success) {
-      setRequests(requestsResult.data);
-    }
-    return familiesResult.success && requestsResult.success;
-  }, []);
-
   const refreshAll = useCallback(
     async (options?: { silent?: boolean }) => {
-      const silent = options?.silent ?? false;
-      if (!silent) markSpaceLoading(user?.$id ?? "");
+      if (!user || user.$id !== initializedForUser.current) return false;
+      const current = ++generation.current;
+      if (!options?.silent) markSpaceLoading(user.$id);
       try {
-        const [spaceLoaded, listsLoaded] = await Promise.all([loadSpace(), refreshLists()]);
-        return spaceLoaded && listsLoaded;
+        // Read the session version first. An update during the list reads will
+        // invalidate this version, so an unseen change cannot be confirmed.
+        const shared = await api.fetchSession();
+        const [space, cards, prayers] = await Promise.all([
+          api.fetchSpace(), api.fetchFamilies(), api.fetchUnifiedRequests(),
+        ]);
+        if (current !== generation.current || user.$id !== initializedForUser.current || !space.success) return false;
+        if (!space.data) {
+          setSpaceName(null);
+          setMembers([]);
+          setFamilies([]);
+          setRequests([]);
+          setSession(null);
+          return true;
+        }
+        if (!shared.success || shared.data?.spaceId !== space.data.id || !cards.success || !prayers.success) return false;
+        setSpaceName(space.data.spaceName);
+        setMembers(space.data.members);
+        setFamilies(cards.data);
+        setRequests(prayers.data);
+        setSession(shared.data);
+        return true;
       } finally {
-        if (!silent && user && initializedForUser.current === user.$id) markSpaceReady(user.$id);
+        if (initializedForUser.current === user.$id && !options?.silent) markSpaceReady(user.$id);
       }
     },
-    [loadSpace, markSpaceLoading, markSpaceReady, refreshLists, user]
+    [markSpaceLoading, markSpaceReady, user]
   );
 
   useEffect(() => {
@@ -77,6 +72,7 @@ export function usePrayerSpace({ user, authLoading }: UsePrayerSpaceOptions) {
     if (initializedForUser.current === userId) return;
     initializedForUser.current = userId;
     setSpaceName(undefined);
+    setSession(null);
     setMembers([]);
     setFamilies([]);
     setRequests([]);
@@ -99,18 +95,13 @@ export function usePrayerSpace({ user, authLoading }: UsePrayerSpaceOptions) {
     return Boolean(spaceLoadState.ready && spaceLoadState.userId === user.$id);
   }, [spaceLoadState.ready, spaceLoadState.userId, user]);
 
-  const updateMembers = useCallback((nextMembers: Member[]) => {
-    setMembers(nextMembers);
-  }, []);
-
   return {
     spaceName,
     members,
     families,
     requests,
     refreshAll,
-    refreshLists,
-    updateMembers,
+    session,
     isCurrentUserSpaceLoaded,
   };
 }

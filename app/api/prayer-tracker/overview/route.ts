@@ -86,6 +86,8 @@ export async function GET() {
     householdFromJournalCount,
     householdFromKidsCount,
     lastPrayedRequest,
+    lastFamily,
+    lastFamilyRequest,
     // Journal stats
     totalJournalEntries,
     journalEntriesThisMonth,
@@ -140,6 +142,16 @@ export async function GET() {
     // Last prayed request
     prisma.prayerPersonalRequest.findFirst({
       where: { spaceId, lastPrayedAt: { not: null } },
+      orderBy: { lastPrayedAt: "desc" },
+      select: { lastPrayedAt: true },
+    }),
+    prisma.prayerFamily.findFirst({
+      where: { spaceId, lastPrayedAt: { not: null } },
+      orderBy: { lastPrayedAt: "desc" },
+      select: { lastPrayedAt: true },
+    }),
+    prisma.prayerFamilyRequest.findFirst({
+      where: { family: { spaceId }, lastPrayedAt: { not: null } },
       orderBy: { lastPrayedAt: "desc" },
       select: { lastPrayedAt: true },
     }),
@@ -243,7 +255,7 @@ export async function GET() {
     .slice(0, 5)
     .map(([tag, count]) => ({ tag, count }));
 
-  // Calculate household-wide recurring themes (last 90 days, all members, both PERSONAL and DISCIPLESHIP)
+  // Shared Heritage themes and the viewer’s own reflections only.
   // Uses LLM-identified recurring themes from dashboardSignals.recurringTheme
   const ninetyDaysAgo = new Date();
   ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
@@ -253,6 +265,7 @@ export async function GET() {
       entry: {
         spaceId,
         entryDate: { gte: ninetyDaysAgo },
+        OR: [{ entryType: "DISCIPLESHIP" }, { authorProfileId: profile.id }],
       },
     },
     select: { call2: true },
@@ -288,7 +301,8 @@ export async function GET() {
       totalAnswered: householdAnsweredCount + familyAnsweredCount,
       householdActive: householdActiveCount,
       familyActive: familyActiveCount,
-      lastPrayedAt: lastPrayedRequest?.lastPrayedAt?.toISOString() || null,
+      lastPrayedAt: [lastPrayedRequest, lastFamily, lastFamilyRequest]
+        .map(item => item?.lastPrayedAt?.toISOString()).filter(Boolean).sort().at(-1) ?? null,
       fromJournalCount: householdFromJournalCount,
       fromKidsCount: householdFromKidsCount,
     },

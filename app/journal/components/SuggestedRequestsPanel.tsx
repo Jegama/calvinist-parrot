@@ -2,8 +2,9 @@
 // Displays suggested prayer requests from Call 2 with "Add" buttons
 // Phase 4: Now passes linkedJournalEntryId for cross-linking
 
-import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { suggestionKey } from "@/app/prayer-tracker/suggestion-key";
+import { fetchUnifiedRequests } from "@/app/prayer-tracker/api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -40,14 +41,31 @@ async function addPrayerRequest(
 
 export function SuggestedRequestsPanel({ call2, hasHousehold, entryId }: SuggestedRequestsPanelProps) {
   const queryClient = useQueryClient();
-  const [addedRequests, setAddedRequests] = useState<Set<string>>(new Set());
+  const queryKey = ["prayer-requests", "suggestions", entryId] as const;
+
+  const existing = useQuery({
+    queryKey,
+    enabled: hasHousehold && Boolean(call2.suggestedPrayerRequests?.length),
+    // The tracker or a partner can delete a request while this journal is open.
+    staleTime: 0,
+    refetchInterval: 15_000,
+    queryFn: async () => {
+      const result = await fetchUnifiedRequests();
+      if (!result.success) throw new Error(result.error);
+      return result.data
+        .filter(item => item.linkedJournalEntryId === entryId)
+        .map(item => item.suggestionKey ?? suggestionKey(entryId, item.requestText, item.notes, item.linkedScripture, item.subjectMemberId));
+    },
+  });
 
   const addMutation = useMutation({
     mutationFn: (params: { title: string; notes: string; linkedScripture: string | null; key: string }) =>
       addPrayerRequest(params.title, params.notes, params.linkedScripture, entryId),
     onSuccess: (_, variables) => {
-      setAddedRequests(prev => new Set(prev).add(variables.key));
-      queryClient.invalidateQueries({ queryKey: ["prayer-requests"] });
+      // A failed refresh should not erase the successful save. A later
+      // successful read replaces this cache, including a partner's deletions.
+      queryClient.setQueryData<string[]>(queryKey, (keys = []) => [...keys, variables.key]);
+      return queryClient.invalidateQueries({ queryKey });
     },
   });
 
@@ -65,7 +83,7 @@ export function SuggestedRequestsPanel({ call2, hasHousehold, entryId }: Suggest
           Suggested Prayer Requests
         </CardTitle>
         <p className="text-sm text-muted-foreground">
-          Based on your reflection, consider adding these to your prayer list
+          Everyone in your household can read the title, notes and Scripture you add to Prayer Tracker. Your journal entry stays private.
         </p>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -87,15 +105,16 @@ export function SuggestedRequestsPanel({ call2, hasHousehold, entryId }: Suggest
             </div>
           </div>
         )}
+        {addMutation.isError && <p role="alert">Couldn’t confirm the addition. You can safely retry.</p>}
         {requests.map((req, i) => {
-          const key = `prayer-${i}`;
-          const isAdded = addedRequests.has(key);
+          const key = suggestionKey(entryId, req.title, req.notes, req.linkedScripture);
+          const isAdded = existing.data?.includes(key);
           const isAdding = addMutation.isPending && addMutation.variables?.key === key;
 
           return (
             <div
-              key={key}
-              className="flex items-start gap-3 p-3 rounded-lg bg-muted/30"
+              key={key + i}
+              className="flex flex-col sm:flex-row items-start gap-3 p-3 rounded-lg bg-muted/30"
             >
               <div className="flex-1">
                 <p className="text-sm font-medium">{req.title}</p>
@@ -110,7 +129,7 @@ export function SuggestedRequestsPanel({ call2, hasHousehold, entryId }: Suggest
                 <Button
                   variant={isAdded ? "ghost" : "outline"}
                   size="sm"
-                  disabled={isAdded || isAdding}
+                  disabled={isAdded || addMutation.isPending || existing.isLoading}
                   onClick={() => addMutation.mutate({
                     title: req.title,
                     notes: req.notes,
@@ -128,7 +147,7 @@ export function SuggestedRequestsPanel({ call2, hasHousehold, entryId }: Suggest
                 ) : (
                   <>
                     <Plus className="h-4 w-4 mr-1" />
-                    Add
+                    Add to household
                   </>
                 )}
                 </Button>

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import * as api from "../api";
 import { ARCHIVED_CATEGORY } from "../constants";
 import {
@@ -45,6 +45,7 @@ export function useFamilyManager({ user, families, refreshLists }: UseFamilyMana
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
   const [familySearch, setFamilySearch] = useState("");
 
+  const original = useRef<Family | null>(null);
   const [isFamilySheetOpen, setIsFamilySheetOpen] = useState(false);
   const [familySheet, setFamilySheet] = useState<FamilySheetState>(EMPTY_FAMILY_SHEET);
   const [familySheetLoading, setFamilySheetLoading] = useState(false);
@@ -117,6 +118,7 @@ export function useFamilyManager({ user, families, refreshLists }: UseFamilyMana
   }, [newFamily, refreshLists, user]);
 
   const openFamilySheet = useCallback((family: Family) => {
+    original.current = family;
     const category = family.categoryTag ?? "none";
     const lastPrayedDate = isoToDateInput(family.lastPrayedAt);
     setFamilySheet({
@@ -157,13 +159,18 @@ export function useFamilyManager({ user, families, refreshLists }: UseFamilyMana
     setFamilySheetLoading(true);
     setFamilySheetError(null);
 
-    const result = await api.updateFamily(familySheet.id, {
-      familyName: trimmedName,
-      parents: familySheet.parents.trim(),
-      children: normalizeChildren(familySheet.children),
-      categoryTag: resolvedCategory || null,
-      lastPrayedAt: lastPrayedAtIso,
-    });
+    // Compare against the snapshot from when the sheet opened, even after a
+    // background sync. Only the fields we edit need a precondition.
+    const before = original.current!;
+    const changes: Parameters<typeof api.updateFamily>[1] = {};
+    if (trimmedName !== before.familyName) changes.familyName = trimmedName;
+    if (familySheet.parents.trim() !== before.parents) changes.parents = familySheet.parents.trim();
+    if (familySheet.children !== before.children.join(", ")) changes.children = normalizeChildren(familySheet.children);
+    if ((resolvedCategory || null) !== before.categoryTag) changes.categoryTag = resolvedCategory || null;
+    if (familySheet.lastPrayedAt !== isoToDateInput(before.lastPrayedAt)) changes.lastPrayedAt = lastPrayedAtIso;
+    if (!Object.keys(changes).length) return closeFamilySheet();
+    const expected = Object.fromEntries(Object.keys(changes).map(field => [field, before[field as keyof Family]]));
+    const result = await api.updateFamily(familySheet.id, { ...changes, expected });
 
     if (!result.success) {
       setFamilySheetError(result.error);
@@ -182,6 +189,7 @@ export function useFamilyManager({ user, families, refreshLists }: UseFamilyMana
     setFamilySheetError(null);
 
     const result = await api.updateFamily(familySheet.id, {
+      expected: { archivedAt: original.current?.archivedAt, categoryTag: original.current?.categoryTag },
       archive: true,
       categoryTag: ARCHIVED_CATEGORY,
     });
@@ -203,6 +211,7 @@ export function useFamilyManager({ user, families, refreshLists }: UseFamilyMana
     setFamilySheetError(null);
 
     const result = await api.updateFamily(familySheet.id, {
+      expected: { archivedAt: original.current?.archivedAt, categoryTag: original.current?.categoryTag },
       unarchive: true,
       categoryTag: null,
     });
@@ -218,12 +227,12 @@ export function useFamilyManager({ user, families, refreshLists }: UseFamilyMana
     setFamilySheetLoading(false);
   }, [closeFamilySheet, familySheet.id, refreshLists, user]);
 
-  const deleteFamily = useCallback(async () => {
+  const deleteFamily = useCallback(async (version: string) => {
     if (!user || !familySheet.id) return;
     setFamilySheetLoading(true);
     setFamilySheetError(null);
 
-    const result = await api.deleteFamily(familySheet.id);
+    const result = await api.deleteFamily(familySheet.id, version);
 
     if (!result.success) {
       setFamilySheetError(result.error);

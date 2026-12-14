@@ -1,5 +1,4 @@
-import { useCallback, useState } from "react";
-import type { QueryClient } from "@tanstack/react-query";
+import { useCallback, useRef, useState } from "react";
 import * as api from "../api";
 import { dateInputToIso, isoToDateInput, resetPersonalForm, validatePersonalForm } from "../utils";
 import type { AppwriteUser, NewPersonalFormState, PersonalSheetState, UnifiedRequest } from "../types";
@@ -16,10 +15,9 @@ const EMPTY_REQUEST_SHEET: PersonalSheetState = {
 type UseRequestManagerOptions = {
   user: AppwriteUser | null;
   refreshLists: () => Promise<boolean>;
-  queryClient: QueryClient;
 };
 
-export function useRequestManager({ user, refreshLists, queryClient }: UseRequestManagerOptions) {
+export function useRequestManager({ user, refreshLists }: UseRequestManagerOptions) {
   const [newRequest, setNewRequest] = useState<NewPersonalFormState>({
     text: "",
     notes: "",
@@ -77,7 +75,9 @@ export function useRequestManager({ user, refreshLists, queryClient }: UseReques
     await refreshLists();
   }, [newRequest, refreshLists, user]);
 
+  const original = useRef<UnifiedRequest | null>(null);
   const openRequestSheet = useCallback((item: UnifiedRequest) => {
+    original.current = item;
     const linkedTo = item.familyId || "household";
     const lastPrayedDate = isoToDateInput(item.lastPrayedAt);
     setRequestSheet({
@@ -118,14 +118,19 @@ export function useRequestManager({ user, refreshLists, queryClient }: UseReques
 
     const isHouseholdRequest = (requestSheet.originalLinkedToFamily || requestSheet.linkedToFamily) === "household";
 
+    const before = original.current!;
+    const changes: Partial<UnifiedRequest> = {};
+    if (trimmed !== before.requestText) changes.requestText = trimmed;
+    if (requestSheet.notes !== (before.notes ?? "")) changes.notes = requestSheet.notes.trim() || null;
+    if (requestSheet.lastPrayedAt !== isoToDateInput(before.lastPrayedAt)) changes.lastPrayedAt = lastPrayedAtIso;
+    if (!Object.keys(changes).length && requestSheet.originalLinkedToFamily === requestSheet.linkedToFamily) {
+      return closeRequestSheet();
+    }
     const result = await api.updateUnifiedRequest(requestSheet.id, {
-      requestText: trimmed,
-      notes: requestSheet.notes.trim() || null,
-      lastPrayedAt: lastPrayedAtIso,
+      ...changes,
       isHouseholdRequest,
       linkedToFamily: requestSheet.linkedToFamily,
       originalLinkedToFamily: requestSheet.originalLinkedToFamily,
-      status: requestSheet.status,
     });
 
     if (!result.success) {
@@ -216,27 +221,8 @@ export function useRequestManager({ user, refreshLists, queryClient }: UseReques
 
       await refreshLists();
       setAnsweringRequestId(null);
-
-      queryClient.setQueryData(["profile-overview", user.$id], (oldData: unknown) => {
-        if (!oldData || typeof oldData !== "object" || !("profile" in oldData)) return oldData;
-        const data = oldData as { profile?: { answeredPersonalCount?: number; answeredFamilyCount?: number } };
-        if (!data.profile) return oldData;
-        const profile = data.profile;
-        return {
-          ...data,
-          profile: {
-            ...profile,
-            answeredPersonalCount: isHouseholdRequest
-              ? (profile.answeredPersonalCount || 0) + 1
-              : profile.answeredPersonalCount,
-            answeredFamilyCount: !isHouseholdRequest
-              ? (profile.answeredFamilyCount || 0) + 1
-              : profile.answeredFamilyCount,
-          },
-        };
-      });
     },
-    [queryClient, refreshLists, requestSheet.id, user]
+    [refreshLists, requestSheet.id, user]
   );
 
   return {

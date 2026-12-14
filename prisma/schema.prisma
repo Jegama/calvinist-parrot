@@ -82,12 +82,37 @@ model prayerFamilySpace {
   archivedAt       DateTime?
   createdAt        DateTime                @default(now())
   updatedAt        DateTime                @updatedAt
+  rotation         prayerRotation?
+  prayerLogs       prayerLog[]
   families         prayerFamily[]
   journal          prayerJournalEntry[]
   journalEntries   journalEntry[]          // Journal v1 entries
   members          prayerMember[]
   personalRequests prayerPersonalRequest[]
   profiles         userProfile[]           @relation("DefaultSpaceProfiles")
+}
+
+// One household plan at a time. The plan contains IDs and choices, never prayer text.
+model prayerRotation {
+  spaceId     String            @id
+  id          String            @unique @default(uuid())
+  startedById String
+  plan        Json
+  createdAt   DateTime          @default(now())
+  space       prayerFamilySpace @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+}
+
+// Keep the receipt after the active plan is gone so a retry can return its original result.
+model prayerLog {
+  rotationId    String            @id
+  spaceId       String
+  confirmedById String
+  confirmedAt   DateTime          @default(now())
+  familyCount   Int
+  requestCount  Int
+  space         prayerFamilySpace @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+
+  @@index([spaceId, confirmedAt])
 }
 
 model prayerMember {
@@ -142,6 +167,7 @@ model prayerFamilyRequest {
   notes                String?
   linkedScripture      String?
   linkedJournalEntryId String?       // Phase 4: Links to journalEntry.id
+  suggestionKey        String?       // Original journal suggestion, preserved across edits and moves
   dateAdded            DateTime      @default(now())
   dateUpdated          DateTime      @updatedAt
   lastPrayedAt         DateTime?
@@ -164,6 +190,7 @@ model prayerPersonalRequest {
   linkedScripture      String?
   requesterMemberId    String?
   linkedJournalEntryId String?           // Phase 4: Links to journalEntry.id
+  suggestionKey        String?       // Original journal suggestion, preserved across edits and moves
   subjectMemberId      String?           // Phase 4: Child member for kids-related requests
   dateAdded            DateTime          @default(now())
   dateUpdated          DateTime          @updatedAt

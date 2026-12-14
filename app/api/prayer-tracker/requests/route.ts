@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { suggestionKey } from "@/app/prayer-tracker/suggestion-key";
 import { recordJournalFollowOn } from "@/lib/analytics/engagement-journal";
 import { bumpSpaceVersion } from "@/lib/householdService";
 import prisma from "@/lib/prisma";
@@ -88,6 +89,7 @@ export async function GET() {
         familyId: null,
         familyName: null,
         // Phase 4: Cross-linking (privacy-aware)
+        suggestionKey: showLink ? req.suggestionKey : null,
         linkedJournalEntryId: showLink ? req.linkedJournalEntryId : null,
         linkedEntryType: showLink && req.linkedEntry ? req.linkedEntry.entryType : null,
         subjectMemberId: req.subjectMemberId,
@@ -108,6 +110,7 @@ export async function GET() {
         familyId: req.familyId,
         familyName: req.family.familyName,
         // Phase 4: Cross-linking (privacy-aware)
+        suggestionKey: showLink ? req.suggestionKey : null,
         linkedJournalEntryId: showLink ? req.linkedJournalEntryId : null,
         linkedEntryType: showLink && req.linkedEntry ? req.linkedEntry.entryType : null,
       };
@@ -125,7 +128,7 @@ export async function GET() {
 async function findLinkableJournalEntry(id: string, userId: string, spaceId: string) {
   const entry = await prisma.journalEntry.findUnique({
     where: { id },
-    select: { id: true, entryType: true, spaceId: true, authorProfileId: true },
+    select: { id: true, entryType: true, spaceId: true, authorProfileId: true, subjectMemberId: true },
   });
   if (!entry) return null;
   if (entry.entryType === "DISCIPLESHIP") return entry.spaceId === spaceId ? entry : null;
@@ -190,13 +193,68 @@ export async function POST(request: Request) {
     ? await findLinkableJournalEntry(linkedJournalEntryId, authenticatedUserId, membership.spaceId)
     : null;
 
+  const unavailable = () => NextResponse.json({
+    error: "This journal entry is no longer available. Reopen your journal to check the source.",
+  }, { status: 409 });
+  if (linkedJournalEntryId && !linkedEntry) return unavailable();
+
   // Route to appropriate table based on linkedToFamily
   if (linkedToFamily === "household" || !linkedToFamily) {
     // Create household request
     const created = await prisma.$transaction(async (tx) => {
+      const key = linkedEntry ? suggestionKey(linkedEntry.id, requestText, notes, linkedScripture, subjectMemberId) : null;
+      if (linkedEntry && key) {
+        // Moves and entry deletion take this lock first, so retries see either
+        // the original request or its new location, never a gap between them.
+        const locked = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id FROM "journalEntry" WHERE id = ${linkedEntry.id} FOR UPDATE
+        `;
+        if (!locked.length) return null;
+        const feature = linkedEntry.entryType === "PERSONAL" ? "personal_journal" : "heritage_journal";
+        await recordJournalFollowOn(tx, feature, "prayer_saved", linkedEntry.id);
+
+        // A moved request keeps its identity. Check both destinations before
+        // adopting any older copy whose text happens to match.
+        const source = { linkedJournalEntryId: linkedEntry.id };
+        const household = { ...source, spaceId: membership.spaceId };
+        const family = { ...source, family: { spaceId: membership.spaceId } };
+        const include = { family: { select: { familyName: true } } } as const;
+        const existing = await tx.prayerPersonalRequest.findFirst({ where: { ...household, suggestionKey: key } });
+        if (existing) return existing;
+        const moved = await tx.prayerFamilyRequest.findFirst({ where: { ...family, suggestionKey: key }, include });
+        if (moved) return { ...moved, subjectMemberId: null };
+
+        const legacy = { suggestionKey: null, requestText, notes: notes || null, linkedScripture: linkedScripture || null };
+        // Older moves back from a family lost the child ID. Restore it only
+        // when the validated Heritage entry identifies the same child.
+        const restoreSubject = subjectMemberId && linkedEntry.entryType === "DISCIPLESHIP" &&
+          linkedEntry.subjectMemberId === subjectMemberId;
+        const original = await tx.prayerPersonalRequest.findFirst({
+          where: {
+            ...household, ...legacy,
+            OR: [{ subjectMemberId: subjectMemberId || null }, ...(restoreSubject ? [{ subjectMemberId: null }] : [])],
+          },
+          orderBy: [{ subjectMemberId: { sort: "asc", nulls: "last" } }, { id: "asc" }],
+        });
+        if (original) {
+          return tx.prayerPersonalRequest.update({
+            where: { id: original.id }, data: { suggestionKey: key, subjectMemberId: subjectMemberId || null },
+          });
+        }
+        const linked = await tx.prayerFamilyRequest.findFirst({
+          where: { ...family, ...legacy }, include, orderBy: { id: "asc" },
+        });
+        if (linked) {
+          await tx.prayerFamilyRequest.updateMany({
+            where: { id: linked.id, suggestionKey: null }, data: { suggestionKey: key },
+          });
+          return { ...linked, subjectMemberId: null };
+        }
+      }
       const saved = await tx.prayerPersonalRequest.create({
         data: {
           spaceId: membership.spaceId,
+          suggestionKey: key,
           requestText,
           notes: notes || null,
           linkedScripture: linkedScripture || null,
@@ -205,14 +263,10 @@ export async function POST(request: Request) {
           subjectMemberId: subjectMemberId || null,
         },
       });
-      // Both journal suggestion panels save household requests with a validated source entry.
-      if (linkedEntry) {
-        const feature = linkedEntry.entryType === "PERSONAL" ? "personal_journal" : "heritage_journal";
-        await recordJournalFollowOn(tx, feature, "prayer_saved", linkedEntry.id);
-      }
       await bumpSpaceVersion(tx, membership.spaceId);
       return saved;
     });
+    if (!created) return unavailable();
 
     return NextResponse.json({
       id: created.id,
@@ -223,8 +277,8 @@ export async function POST(request: Request) {
       dateAdded: created.dateAdded.toISOString(),
       status: created.status,
       answeredAt: created.answeredAt?.toISOString() || null,
-      familyId: null,
-      familyName: null,
+      familyId: "familyId" in created ? created.familyId : null,
+      familyName: "family" in created ? created.family.familyName : null,
       linkedJournalEntryId: created.linkedJournalEntryId,
       linkedEntryType: linkedEntry?.entryType ?? null,
       subjectMemberId: created.subjectMemberId,

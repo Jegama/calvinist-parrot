@@ -6,6 +6,7 @@ import { Client } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DELETE as deletePersonalEntry } from "@/app/api/journal/entries/[id]/route";
 import { DELETE as deleteHeritageEntry } from "@/app/api/kids-discipleship/logs/[id]/route";
+import { POST as replaySuggestion } from "@/app/api/prayer-tracker/requests/route";
 import { PATCH as updateRequest } from "@/app/api/prayer-tracker/requests/[requestId]/route";
 import { DELETE as deleteHousehold } from "@/app/api/prayer-tracker/spaces/delete-household/route";
 
@@ -157,6 +158,44 @@ describe.skipIf(!databaseUrl)("prayer sync after a journal source is deleted", (
     } finally {
       await deleter.end();
     }
+  });
+
+  it.each(["household", "family"])("serializes the first %s edit with a legacy journal replay", async origin => {
+    const source = await db.journalEntry.create({ data: { authorProfileId: profileId, entryText: "Source" } });
+    const suggestion = { requestText: "Original", linkedJournalEntryId: source.id };
+    const household = origin === "household";
+    const prayer = household
+      ? await db.prayerPersonalRequest.create({ data: { ...suggestion, spaceId: sourceSpace } })
+      : await db.prayerFamilyRequest.create({
+          data: { requestText: suggestion.requestText, linkedEntry: { connect: { id: source.id } },
+            family: { create: { spaceId: sourceSpace, familyName: "Family", parents: "" } } },
+        });
+    const replay = new Client({ connectionString: databaseUrl });
+    await replay.connect();
+    let edit: Promise<Response> | undefined;
+    try {
+      await replay.query("BEGIN");
+      // The replay has the entry lock and has missed the saved key. The original
+      // text must still be discoverable when it falls back to matching content.
+      await replay.query('SELECT id FROM "journalEntry" WHERE id = $1 FOR UPDATE', [source.id]);
+      edit = updateRequest(new Request("http://localhost", {
+        method: "PATCH", body: JSON.stringify({ isHouseholdRequest: household, requestText: "Edited" }),
+      }), { params: Promise.resolve({ requestId: prayer.id }) });
+      await waitForBlockedWriter(replay);
+      const table = household ? '"prayerPersonalRequest"' : '"prayerFamilyRequest"';
+      const original = await replay.query(
+        `SELECT id FROM ${table} WHERE id = $1 AND "requestText" = $2 AND "suggestionKey" IS NULL FOR UPDATE NOWAIT`,
+        [prayer.id, suggestion.requestText],
+      );
+      expect(original.rowCount).toBe(1);
+      await replay.query("COMMIT");
+    } finally {
+      await replay.end();
+      await edit;
+    }
+    expect((await edit).status).toBe(200);
+    const result = await replaySuggestion(new Request("http://localhost", { method: "POST", body: JSON.stringify(suggestion) }));
+    expect(await result.json()).toMatchObject({ id: prayer.id, requestText: "Edited" });
   });
 
   it.each(["household", "family"])("commits a %s request move during journal source deletion", async origin => {

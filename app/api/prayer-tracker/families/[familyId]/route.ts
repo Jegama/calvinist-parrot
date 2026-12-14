@@ -1,3 +1,5 @@
+import { Prisma } from "@prisma/client";
+import { z } from "zod";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { ARCHIVED_CATEGORY } from "@/app/prayer-tracker/constants";
@@ -14,6 +16,7 @@ export async function PATCH(request: Request, context: RouteContext) {
     children?: string[];
     categoryTag?: string | null;
     lastPrayedAt?: string | null;
+    expected?: unknown;
     archive?: boolean;
     unarchive?: boolean;
   };
@@ -58,48 +61,66 @@ export async function PATCH(request: Request, context: RouteContext) {
     return NextResponse.json({ error: "No updates provided" }, { status: 400 });
   }
 
-  const [updated] = await prisma.$transaction([
-    prisma.prayerFamily.update({
-      where: { id: familyId },
-      data,
-      include: {
-        lastPrayedBy: { select: { id: true, displayName: true } },
-      },
-    }),
-    bumpSpaceVersion(prisma, membership.spaceId),
-  ]);
-
-  return NextResponse.json(withPrayerAttribution(updated, await getHouseholdFirstNames(membership.spaceId)));
+  const expected = z.object({
+    familyName: z.string().optional(), parents: z.string().optional(), children: z.array(z.string()).optional(),
+    archivedAt: z.string().datetime().nullish(), categoryTag: z.string().nullish(), lastPrayedAt: z.string().datetime().nullish(),
+  }).strict().safeParse(body.expected ?? {});
+  if (!expected.success || Object.keys(data).some(field => !(field in expected.data))) {
+    return NextResponse.json({ error: "Reopen the family card before saving your changes." }, { status: 409 });
+  }
+  const { children: previousChildren, ...previous } = expected.data;
+  try {
+    const [updated] = await prisma.$transaction([
+      prisma.prayerFamily.update({
+        where: {
+          id: familyId, spaceId: membership.spaceId, ...previous,
+          children: previousChildren ? { equals: previousChildren } : undefined,
+        },
+        data,
+        include: { lastPrayedBy: { select: { id: true, displayName: true } } },
+      }),
+      bumpSpaceVersion(prisma, membership.spaceId),
+    ]);
+    return NextResponse.json(withPrayerAttribution(updated, await getHouseholdFirstNames(membership.spaceId)));
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+      return NextResponse.json({
+        error: "Someone else changed the same field. Your draft is still here. Copy your edits and reopen the card to see their changes.",
+      }, { status: 409 });
+    }
+    throw error;
+  }
 }
 
 export async function DELETE(request: Request, context: RouteContext) {
   const { familyId } = await context.params;
-  let userId: string | undefined;
-  try {
-    await request.json();
-    const { userId: authenticatedUserId, errorResponse } = await requireAuthenticatedUser();
-    if (errorResponse || !authenticatedUserId)
-      return errorResponse ?? NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    userId = authenticatedUserId;
-  } catch {
-    const { userId: authenticatedUserId, errorResponse } = await requireAuthenticatedUser();
-    if (errorResponse || !authenticatedUserId)
-      return errorResponse ?? NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    userId = authenticatedUserId;
-  }
+  const { userId, errorResponse } = await requireAuthenticatedUser();
+  if (errorResponse || !userId) return errorResponse ?? NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const membership = await prisma.prayerMember.findFirst({ where: { appwriteUserId: userId } });
   if (!membership) return NextResponse.json({ error: "No family space found" }, { status: 404 });
 
-  const family = await prisma.prayerFamily.findFirst({
-    where: { id: familyId, spaceId: membership.spaceId },
-  });
-  if (!family) return NextResponse.json({ error: "Family not found" }, { status: 404 });
-
-  await prisma.$transaction([
-    prisma.prayerFamilyRequest.deleteMany({ where: { familyId } }),
-    prisma.prayerFamily.delete({ where: { id: familyId } }),
-    bumpSpaceVersion(prisma, membership.spaceId),
-  ]);
-
-  return NextResponse.json({ ok: true });
+  // Require the version shown by the confirmation dialog. If a partner added
+  // a request in the meantime, roll back both the card and request deletes.
+  const reviewed = z.object({ version: z.string().regex(/^\d{1,19}$/) }).safeParse(await request.json().catch(() => null));
+  const conflict = () => NextResponse.json({
+    error: "Your household changed. Nothing was deleted. Review the family and its requests again.",
+  }, { status: 409 });
+  if (!reviewed.success || BigInt(reviewed.data.version) > BigInt("9223372036854775807")) return conflict();
+  try {
+    await prisma.$transaction([
+      prisma.prayerFamilyRequest.deleteMany({ where: { familyId, family: { spaceId: membership.spaceId } } }),
+      prisma.prayerFamily.delete({ where: { id: familyId, spaceId: membership.spaceId } }),
+      prisma.prayerFamilySpace.update({
+        where: { id: membership.spaceId, version: BigInt(reviewed.data.version) },
+        data: { version: { increment: 1 } },
+        select: { id: true },
+      }),
+    ]);
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2025", "P2003", "P2034"].includes(error.code)) {
+      return conflict();
+    }
+    throw error;
+  }
 }

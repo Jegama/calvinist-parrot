@@ -1,5 +1,5 @@
 import { handleApiError } from "./utils";
-import type { Family, Member, PersonalRequest, UnifiedRequest } from "./types";
+import type { Family, Member, PrayerSession, UnifiedRequest } from "./types";
 
 /**
  * Result type for API operations - either success with data or failure with error message
@@ -10,28 +10,9 @@ export type Result<T, E = string> = { success: true; data: T } | { success: fals
  * Space data returned from the API
  */
 export type SpaceData = {
+  id: string;
   spaceName: string;
   members: Member[];
-};
-
-/**
- * Rotation data returned from the API
- */
-export type RotationData = {
-  flowId?: string;
-  families: Family[];
-  personal: PersonalRequest[];
-  members?: Member[];
-  assignments?: Record<string, string>;
-};
-
-/**
- * Payload for confirming rotation
- */
-export type ConfirmRotationPayload = {
-  flowId?: string;
-  familyAssignments: Array<{ familyId: string; prayedByMemberId: string }>;
-  personalIds: string[];
 };
 
 // ============================================================================
@@ -53,6 +34,7 @@ export async function fetchSpace(): Promise<Result<SpaceData | null>> {
     const data = await res.json();
     if (data.space === null) return { success: true, data: null };
     const space: SpaceData = {
+      id: data.space.id,
       spaceName: data?.space?.spaceName ?? null,
       members: Array.isArray(data?.space?.members) ? data.space.members : [],
     };
@@ -131,6 +113,7 @@ export async function updateFamily(
     children?: string[];
     categoryTag?: string | null;
     lastPrayedAt?: string | null;
+    expected?: Partial<Pick<Family, "familyName" | "parents" | "children" | "categoryTag" | "archivedAt" | "lastPrayedAt">>;
     archive?: boolean;
     unarchive?: boolean;
   }
@@ -158,12 +141,12 @@ export async function updateFamily(
 /**
  * Deletes a family
  */
-export async function deleteFamily(familyId: string): Promise<Result<void>> {
+export async function deleteFamily(familyId: string, version: string): Promise<Result<void>> {
   try {
     const response = await fetch(`/api/prayer-tracker/families/${familyId}`, {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ version }),
     });
 
     if (!response.ok) {
@@ -323,53 +306,34 @@ export async function fetchFamilyRequests(familyId: string): Promise<Result<Unif
 // ROTATION API
 // ============================================================================
 
-/**
- * Computes tonight's rotation
- */
-export async function computeRotation(): Promise<Result<RotationData>> {
+export async function fetchSession(): Promise<Result<PrayerSession | null>> {
   try {
-    const res = await fetch(`/api/prayer-tracker/rotation`);
-
-    if (!res.ok) {
-      const message = await handleApiError(res, "Unable to compute rotation right now.");
-      return { success: false, error: message };
-    }
-
-    const data = await res.json();
-    const rotation: RotationData = {
-      flowId: typeof data?.flowId === "string" ? data.flowId : undefined,
-      families: Array.isArray(data?.families) ? data.families : [],
-      personal: Array.isArray(data?.personal) ? data.personal : [],
-      members: Array.isArray(data?.members) ? data.members : undefined,
-      assignments: data?.assignments && typeof data.assignments === "object" ? data.assignments : undefined,
-    };
-
-    return { success: true, data: rotation };
-  } catch (error) {
-    console.error("Failed to compute rotation", error);
-    return { success: false, error: "Unable to compute tonight's rotation right now." };
+    const response = await fetch("/api/prayer-tracker/rotation/session", { cache: "no-store" });
+    if (response.ok) return { success: true, data: await response.json() };
+  } catch {
+    // The household sync will retry.
   }
+  return { success: false, error: "Unable to load the shared prayer session." };
 }
 
-/**
- * Confirms the rotation and marks items as prayed
- */
-export async function confirmRotation(payload: ConfirmRotationPayload): Promise<Result<void>> {
+export type SessionAction =
+  | { kind: "start" | "confirm" | "cancel" }
+  | { kind: "family"; familyId: string; memberId: string }
+  | { kind: "personal"; requestId: string; selected: boolean };
+
+export async function updateSession(session: PrayerSession, action: SessionAction): Promise<Result<void>> {
+  const { spaceId, version, rotation } = session;
+  const path = action.kind === "confirm" ? "confirm" : "session";
+  const method = action.kind === "cancel" ? "DELETE" : action.kind === "family" || action.kind === "personal" ? "PATCH" : "POST";
   try {
-    const res = await fetch(`/api/prayer-tracker/rotation/confirm`, {
-      method: "POST",
+    const response = await fetch(`/api/prayer-tracker/rotation/${path}`, {
+      method,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ spaceId, version, rotationId: rotation?.id, ...action }),
     });
-
-    if (!res.ok) {
-      const message = await handleApiError(res, "Unable to save updates right now.");
-      return { success: false, error: message };
-    }
-
+    if (!response.ok) return { success: false, error: await handleApiError(response, "Unable to save this change.") };
     return { success: true, data: undefined };
-  } catch (error) {
-    console.error("Failed to confirm rotation", error);
-    return { success: false, error: "Unable to save updates right now. Please try again." };
+  } catch {
+    return { success: false, error: "Connection interrupted. Check the shared session and retry if needed." };
   }
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
+import { ConfirmAction } from "./ConfirmAction";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -18,6 +19,9 @@ import { FamilySheetState } from "../types";
 import { formatRelative, isFamilyArchived } from "../utils";
 
 type FamilySheetProps = {
+  version?: string;
+  name: string;
+  requestCount: number;
   isOpen: boolean;
   categories: string[];
   sheetState: FamilySheetState;
@@ -32,6 +36,8 @@ type FamilySheetProps = {
 };
 
 export function FamilySheet({
+  version, name,
+  requestCount,
   isOpen,
   categories,
   sheetState,
@@ -59,8 +65,8 @@ export function FamilySheet({
   const showRestore = isFamilyArchived({ archivedAt: sheetState.archivedAt, categoryTag: sheetState.categorySelect });
 
   return (
-    <Sheet open={isOpen} onOpenChange={onOpenChange} modal={false}>
-      <SheetContent className="sm:max-w-lg bg-card">
+    <Sheet open={isOpen} onOpenChange={onOpenChange}>
+      <SheetContent className="sm:max-w-lg bg-card overflow-y-auto">
         <SheetHeader>
           <SheetTitle>Edit family</SheetTitle>
           <SheetDescription>
@@ -71,23 +77,23 @@ export function FamilySheet({
         </SheetHeader>
         <div className="mt-6 space-y-4">
           <Input
-            placeholder="Family name"
+            aria-label="Family name" placeholder="Family name"
             value={sheetState.familyName}
             onChange={(event) => onUpdate({ familyName: event.target.value })}
           />
           <Input
-            placeholder="Parents"
+            aria-label="Parents" placeholder="Parents"
             value={sheetState.parents}
             onChange={(event) => onUpdate({ parents: event.target.value })}
           />
           <Input
-            placeholder="Children (comma-separated)"
+            aria-label="Children (comma-separated)" placeholder="Children (comma-separated)"
             value={sheetState.children}
             onChange={(event) => onUpdate({ children: event.target.value })}
           />
           <div className="space-y-2">
             <Select value={sheetState.categorySelect} onValueChange={handleCategoryChange}>
-              <SelectTrigger>
+              <SelectTrigger aria-label="Family category">
                 <SelectValue placeholder="Select category" />
               </SelectTrigger>
               <SelectContent>
@@ -102,7 +108,7 @@ export function FamilySheet({
             </Select>
             {sheetState.categorySelect === "__custom" && (
               <Input
-                placeholder="New category name"
+                aria-label="New category name" placeholder="New category name"
                 value={sheetState.customCategory}
                 onChange={(event) => onUpdate({ customCategory: event.target.value })}
               />
@@ -135,7 +141,7 @@ export function FamilySheet({
           {sheetState.archivedAt && (
             <p className="text-xs text-muted-foreground">Archived on {formatRelative(sheetState.archivedAt)}</p>
           )}
-          {error && <p className="text-xs text-destructive">{error}</p>}
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         </div>
         <SheetFooter className="mt-6 gap-2">
           <div className="flex flex-1 flex-wrap gap-2">
@@ -147,9 +153,9 @@ export function FamilySheet({
                 Restore
               </Button>
             )}
-            <Button type="button" variant="destructive" onClick={onDelete} disabled={isLoading}>
-              Delete
-            </Button>
+            <ConfirmAction key={version} label="Delete" title={`Delete ${name} permanently?`}
+              description={`This removes the family and ${requestCount} linked prayer ${requestCount === 1 ? "request" : "requests"} for everyone in your household. This cannot be undone. ${showRestore ? "Keep it archived to preserve its history." : "Choose Archive instead to keep its history."}`}
+              confirm="Delete family" disabled={isLoading || !name || !version} onConfirm={onDelete} />
           </div>
           <div className="flex gap-2">
             <SheetClose asChild>
