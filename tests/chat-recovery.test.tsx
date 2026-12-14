@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { webcrypto } from "node:crypto";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -18,7 +19,10 @@ const { router, params, search } = vi.hoisted(() => ({
 vi.mock("next/navigation", () => ({
   useRouter: () => router, useParams: () => params, useSearchParams: () => search,
 }));
-vi.mock("@/components/chat/chat-shell", () => ({ ChatShell: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
+vi.mock("@/components/chat/chat-shell", () => ({
+  ChatShell: ({ children, chats }: { children: ReactNode; chats: { conversationName: string }[] }) =>
+    <main><nav>{chats.map(chat => chat.conversationName).join(" ")}</nav>{children}</main>,
+}));
 vi.mock("@/components/chat/denomination-context-menu", () => ({ DenominationContextMenu: () => null }));
 vi.mock("@/components/chat/edit-message-dialog", () => ({ EditMessageDialog: () => null }));
 vi.mock("@/components/chat/message-actions", () => ({ MessageActions: () => null }));
@@ -31,6 +35,7 @@ let root: Root;
 let container: HTMLDivElement;
 let user: string | null;
 let guest: string;
+let history: () => Response | Promise<Response>;
 let rows: ChatMessageRecord[];
 let create: (body: CreateChatRequest) => Response | Promise<Response>;
 let send: (body: SendChatMessageRequest) => Response | Promise<Response>;
@@ -47,6 +52,14 @@ const submitTwice = () => act(async () => {
   container.querySelector("form")!.requestSubmit();
   container.querySelector("form")!.requestSubmit();
 });
+async function recheckSession() {
+  await act(async () => { button("Check again")!.click(); });
+  // Flush auth, then the query scheduled when that session becomes active.
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(editor().disabled).toBe(false);
+  });
+}
 function Logout() {
   const { logout } = useAuth();
   return <button onClick={() => void logout()}>Sign out</button>;
@@ -81,6 +94,7 @@ beforeEach(() => {
   params.chatId = "first-chat";
   search.delete("autoSendMessageId");
   guest = "guest-one";
+  history = () => Response.json({ chats: [] }, { headers: user ? {} : { "x-parrot-guest-scope": guest } });
   user = null;
   offline = false;
   generation = null;
@@ -90,7 +104,7 @@ beforeEach(() => {
     const headers: HeadersInit = user ? {} : { "x-parrot-guest-scope": guest };
     if (url === "/api/auth/me") return Response.json({ authenticated: Boolean(user), user: user && { $id: user } });
     if (url === "/api/auth/logout") return Response.json({ success: true });
-    if (url === "/api/user-chats") return Response.json({ chats: [] }, { headers });
+    if (url === "/api/user-chats") return history();
     if (url === "/api/web/chats") return create(JSON.parse(String(options?.body)));
     if (String(url).endsWith("/messages")) return send(JSON.parse(String(options?.body)));
     if (String(url).endsWith("/stop")) {
@@ -355,9 +369,122 @@ it("keeps a cached guest draft hidden until this mount verifies the guest scope"
   await act(async () => { fail(); await new Promise(resolve => setTimeout(resolve, 5)); });
   expect(editor().value).toBe("");
   expect(editor().disabled).toBe(true);
-  await act(async () => { button("Check again")!.click(); await new Promise(resolve => setTimeout(resolve, 5)); });
+  await recheckSession();
+  expect(editor().value).toBe("");
+});
+
+it("blocks submission during an automatic retry of a guest refetch", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 250 } } });
+  await visit("home", client);
+  await write(longQuestion);
+  guest = "guest-two";
+  transport.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  let refreshing!: Promise<void>;
+  await act(async () => {
+    refreshing = client.invalidateQueries({ queryKey: ["chat-list"] });
+    await new Promise(resolve => setTimeout(resolve, 5));
+  });
+  expect(editor().value).toBe("");
+  expect(editor().disabled).toBe(true);
+  await submitTwice();
+  expect(transport.mock.calls.some(([url]) => url === "/api/web/chats")).toBe(false);
+  await act(async () => { await refreshing; await new Promise(resolve => setTimeout(resolve, 5)); });
   expect(editor().value).toBe("");
   expect(editor().disabled).toBe(false);
+});
+
+it("keeps previous guest titles hidden when a transcript succeeds before the list fails", async () => {
+  const client = newClient();
+  history = () => Response.json({
+    chats: [{ id: "private", conversationName: "Previous guest title", modifiedAt: timestamp }],
+  }, { headers: { "x-parrot-guest-scope": guest } });
+  await visit("home", client);
+  const sidebar = () => container.querySelector("nav")!.textContent;
+  expect(sidebar()).toBe("Previous guest title");
+  guest = "guest-two";
+  let fail!: () => void;
+  history = () => new Promise(resolve => { fail = () => resolve(new Response(null, { status: 503 })); });
+  rows.push({ id: "new", sender: "user", content: "New guest transcript", requestId: "request" });
+  await visit("conversation", client);
+  expect(container.textContent).toContain("New guest transcript");
+  expect(sidebar()).toBe("");
+  await act(async () => { fail(); await new Promise(resolve => setTimeout(resolve, 5)); });
+  expect(sidebar()).toBe("");
+  // A subsequent transcript refresh must not mark the failed list as verified.
+  await write("A follow-up");
+  await submitTwice();
+  expect(sidebar()).toBe("");
+  expect(editor().value).toBe("A follow-up");
+});
+
+it("keeps a pending creation and later edits through a same-guest refetch", async () => {
+  const client = newClient();
+  let finish!: () => void;
+  create = body => new Promise(resolve => {
+    finish = () => resolve(Response.json({
+      chatId: body.clientChatId, requestId: body.requestId, messageId: "initial",
+    }));
+  });
+  await visit("home", client);
+  await write("First question");
+  await submitTwice();
+  await write("Next draft");
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ["chat-list"] });
+    await new Promise(resolve => setTimeout(resolve, 5));
+  });
+  await act(async () => { finish(); });
+  expect(router.push).toHaveBeenCalledOnce();
+  expect(editor().value).toBe("Next draft");
+});
+
+it.each([true, false])("rechecks a changed session before allowing a fresh creation (initial account %s)", async signedIn => {
+  vi.stubGlobal("crypto", webcrypto);
+  user = signedIn ? "account-one" : null;
+  history = () => Response.json({
+    chats: [{ id: "old", conversationName: "Old title", modifiedAt: timestamp }],
+  }, { headers: user ? {} : { "x-parrot-guest-scope": guest } });
+  await visit("home");
+  expect(container.textContent).toContain("Old title");
+  await write("Private question");
+  user = signedIn ? null : "account-two";
+  let verify!: () => void;
+  create = () => {
+    transport.mockImplementationOnce(() => new Promise(resolve => {
+      verify = () => resolve(Response.json({ authenticated: Boolean(user), user: user && { $id: user } }));
+    }));
+    return new Response(null, { status: 412 });
+  };
+  await submitTwice();
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(verify).toBeDefined();
+  });
+  const posts = transport.mock.calls.filter(([url]) => url === "/api/web/chats");
+  expect(posts).toHaveLength(1);
+  const scope = new Headers(posts[0][1]?.headers).get("x-parrot-draft-scope");
+  if (signedIn) expect(scope).toMatch(/^[a-f0-9]{64}$/);
+  else expect(scope).toBe("guest-one");
+  expect(container.textContent).not.toContain("Old title");
+  expect(editor().value).toBe("");
+  expect(editor().disabled).toBe(true);
+  history = () => Response.json({ chats: [] }, { headers: user ? {} : { "x-parrot-guest-scope": guest } });
+  await act(async () => { verify(); });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  expect(editor().value).toBe("");
+  expect(editor().disabled).toBe(false);
+});
+
+it.each([true, false])("binds a 412 recovery to the verified guest (same guest %s)", async same => {
+  await visit("home");
+  await write(longQuestion);
+  if (!same) guest = "guest-two";
+  create = () => new Response(null, { status: 412 });
+  await submitTwice();
+  expect(editor().value).toBe("");
+  expect(editor().disabled).toBe(true);
+  await recheckSession();
+  expect(editor().value).toBe(same ? longQuestion : "");
 });
 
 it.each([true, false])("recovers a live draft after guest verification fails only for the same guest (%s)", async sameGuest => {
@@ -376,9 +503,8 @@ it.each([true, false])("recovers a live draft after guest verification fails onl
   expect(editor().disabled).toBe(true);
   expect(container.textContent).not.toContain("Keep this tab open");
   if (!sameGuest) guest = "guest-two";
-  await act(async () => { button("Check again")!.click(); await new Promise(resolve => setTimeout(resolve, 5)); });
+  await recheckSession();
   expect(editor().value).toBe(sameGuest ? longQuestion : "");
-  expect(editor().disabled).toBe(false);
   expect(container.textContent?.includes("Keep this tab open")).toBe(sameGuest);
 });
 

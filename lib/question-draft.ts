@@ -19,6 +19,15 @@ const questionDraft = z.object({
 export type QuestionDraft = z.infer<typeof questionDraft>;
 export type QuestionAttempt = NonNullable<QuestionDraft["attempt"]>;
 
+// A stale tab must not create a chat in another session. This precondition
+// is independent of the history lookup, so account users can still start
+// chats if the sidebar fails. Only the server's cookies establish ownership.
+export async function accountDraftScope(account: string) {
+  const input = new TextEncoder().encode("account-draft:" + account);
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", input));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export function questionDraftKey(userId?: string, guestScope?: string | null, chatId?: string) {
   if (!userId && !guestScope) return null;
   const actor = userId ? ["user", userId] : ["guest", guestScope];

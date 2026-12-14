@@ -1,8 +1,11 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CreateChatRequest } from "@/lib/api/contracts/chat";
+import { accountDraftScope } from "@/lib/question-draft";
+
+export class ChatSessionChanged extends Error {}
 
 export type ChatSummary = {
   id: string;
@@ -26,7 +29,10 @@ async function loadChats(): Promise<ChatList> {
 }
 
 export function useChatList(userId?: string, authLoading = false) {
-  const actorKey = userId ? `account:${userId}` : "guest";
+  // A new mount cannot know whether the opaque guest cookie has changed.
+  // Never seed its sidebar from another mount's anonymous cache.
+  const [guestKey] = useState(() => `guest:${crypto.randomUUID()}`);
+  const actorKey = userId ? `account:${userId}` : guestKey;
   const queryClient = useQueryClient();
   const queryKey = useMemo(() => ["chat-list", actorKey], [actorKey]);
 
@@ -35,14 +41,21 @@ export function useChatList(userId?: string, authLoading = false) {
     enabled: !authLoading,
     queryFn: () => loadChats(),
     staleTime: userId ? 1000 * 60 * 10 : 0,
+    ...(!userId && { gcTime: 0 }),
   });
 
   const updateChats = useCallback((update: (chats: ChatSummary[]) => ChatSummary[]) => {
+    // A transcript upsert is not proof of sidebar ownership. A manual
+    // setQueryData would also turn a failed refetch back into a success.
+    if (!userId) {
+      const state = queryClient.getQueryState<ChatList>(queryKey);
+      if (state?.status !== "success" || state.fetchStatus !== "idle" || !state.data?.guestScope) return;
+    }
     queryClient.setQueryData<ChatList>(queryKey, (current) => ({
       guestScope: current?.guestScope ?? null,
       chats: update(current?.chats ?? []),
     }));
-  }, [queryClient, queryKey]);
+  }, [queryClient, queryKey, userId]);
 
   const upsertChat = useCallback(
     (
@@ -88,14 +101,17 @@ export function useChatList(userId?: string, authLoading = false) {
   const createMutation = useMutation({
     networkMode: "always",
     mutationFn: async (
-      variables: CreateChatRequest,
+      { guestScope, ...variables }: CreateChatRequest & { guestScope?: string | null },
     ) => {
+      const scope = userId ? await accountDraftScope(userId) : guestScope;
+      if (!scope) throw new ChatSessionChanged();
       const response = await fetch("/api/web/chats", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-parrot-draft-scope": scope },
         body: JSON.stringify(variables),
         signal: AbortSignal.timeout(30_000),
       });
+      if (response.status === 412) throw new ChatSessionChanged();
       if (!response.ok) {
         throw new Error("Failed to create chat session");
       }
@@ -164,9 +180,8 @@ export function useChatList(userId?: string, authLoading = false) {
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   });
 
-  // A cached guest list can belong to a previous HttpOnly cookie. Stale
-  // data remains in React Query even if the background refetch fails.
-  const verified = Boolean(userId) || (query.isFetchedAfterMount && query.isSuccess);
+  // Stale data stays "successful" through background attempts, pauses and retries.
+  const verified = Boolean(userId) || (query.data?.guestScope && query.isSuccess && query.fetchStatus === "idle");
   return {
     chats: verified ? query.data?.chats ?? [] : [],
     guestScope: verified ? query.data?.guestScope : null,

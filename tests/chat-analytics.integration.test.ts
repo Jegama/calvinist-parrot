@@ -8,6 +8,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { POST as legacyChat } from "@/app/api/parrot-chat/route";
 import { POST as createPublicChat } from "@/app/api/v1/chats/route";
+import { POST as createWebChat } from "@/app/api/web/chats/route";
+import { chatDraftHeaders } from "@/lib/chat-draft-headers";
+import { accountDraftScope } from "@/lib/question-draft";
 import { POST as branch } from "@/app/api/parrot-chat/branch/route";
 import { POST as handoff } from "@/app/api/journal/entries/[id]/continue-chat/route";
 import { GET as webTranscript } from "@/app/api/web/chats/[chatId]/route";
@@ -144,6 +147,31 @@ describe.skipIf(!databaseUrl)("chat analytics through server entry points and Po
     await db.userProfile.deleteMany({ where: { appwriteUserId: accountId } });
     await db.$disconnect();
     await pool.end();
+  });
+
+  it("prevents a stale website draft from creating a guest or account chat under another actor", async () => {
+    signedInId = null;
+    const guestId = randomUUID();
+    const guestScope = chatDraftHeaders({ kind: "guest", guestId }).get("x-parrot-guest-scope")!;
+    const accountScope = await accountDraftScope(accountId);
+    const chatId = newChatId();
+    const submit = (scope: string) => {
+      const request = post("/api/web/chats", {
+        initialQuestion: fixtureQuestion, clientChatId: chatId, requestId: randomUUID(),
+      });
+      request.headers.set("x-parrot-draft-scope", scope);
+      return createWebChat(request);
+    };
+    guestCookies.set("guestId", randomUUID());
+    expect((await submit(guestScope)).status).toBe(412);
+    expect((await submit(accountScope)).status).toBe(412);
+    signedInId = randomUUID();
+    expect((await submit(guestScope)).status).toBe(412);
+    expect((await submit(accountScope)).status).toBe(412);
+    expect(await db.chatHistory.findUnique({ where: { id: chatId } })).toBeNull();
+    signedInId = accountId;
+    expect((await submit(accountScope)).status).toBe(201);
+    expect(await db.chatHistory.findUnique({ where: { id: chatId } })).toMatchObject({ userId: accountId });
   });
 
   it("records one genuine turn per channel and three combined when the same question is replayed", { timeout: 30_000 }, async () => {

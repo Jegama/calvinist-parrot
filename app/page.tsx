@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 
@@ -12,7 +13,7 @@ import { ChatShell } from "@/components/chat/chat-shell";
 import { ChatShortcuts } from "@/components/chat/chat-shortcuts";
 import { SuggestedQuestions } from "@/components/chat/suggested-questions";
 import { useAuth } from "@/hooks/use-auth";
-import { useChatList } from "@/hooks/use-chat-list";
+import { ChatSessionChanged, useChatList } from "@/hooks/use-chat-list";
 import { useQuestionDraft } from "@/hooks/use-question-draft";
 import { getChatResponseSchema } from "@/lib/api/contracts/chat";
 import { canAutoSend, questionDraftKey, savedQuestion, type QuestionAttempt } from "@/lib/question-draft";
@@ -24,11 +25,14 @@ export default function MainChatPage() {
 
 function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
   const router = useRouter();
+  const { refresh } = useAuth();
+  const queryClient = useQueryClient();
+  const [sessionChanged, setSessionChanged] = useState(false);
   const {
-    chats, guestScope, isLoading, refetch, createChat, upsertChat, renameChat, deleteChat,
-  } = useChatList(userId, loading);
+    chats, guestScope, isLoading, createChat, upsertChat, renameChat, deleteChat,
+  } = useChatList(userId, loading || sessionChanged);
 
-  const key = loading ? null : questionDraftKey(userId, guestScope);
+  const key = loading || sessionChanged ? null : questionDraftKey(userId, guestScope);
   const { restore, begin, settle, status, setStatus, composer, attempt } = useQuestionDraft();
   const [restoredKey, setRestoredKey] = useState<string | null>(null);
   const ready = key !== null && key === restoredKey;
@@ -74,18 +78,26 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
     }
   }, [open, setStatus, settle]);
 
+  useEffect(() => () => {
+    active.current?.abort();
+    active.current = null;
+  }, []);
+
   useEffect(() => {
-    // Keep a live draft in memory through a failed guest refetch. Only show
-    // it after the same guest is verified, even if session storage is full.
-    if (!key) return;
+    // Hide the form during a background check without discarding in-memory
+    // edits or cancelling a pending creation unless the verified owner changed.
+    if (!key || key === restoredKey) return;
+    active.current?.abort();
+    active.current = null;
     const pending = restore(key);
     setRestoredKey(key);
     if (pending) void check(pending);
-    return () => {
-      active.current?.abort();
-      active.current = null;
-    };
-  }, [check, key, restore]);
+  }, [check, key, restore, restoredKey]);
+
+  const checkSession = async () => {
+    await refresh();
+    setSessionChanged(false);
+  };
 
   const handleStartNewChat = () => {
     if (!ready || active.current || createChat.isPending) return;
@@ -99,7 +111,7 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
       void check(pending);
     };
     createChat.mutate(
-      { initialQuestion: pending.text.trim(), clientChatId: pending.clientId, requestId: pending.requestId },
+      { initialQuestion: pending.text.trim(), clientChatId: pending.clientId, requestId: pending.requestId, guestScope },
       {
         onSuccess: ({ chatId, messageId, requestId }) => {
           if (controller.signal.aborted) return;
@@ -107,14 +119,24 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
           active.current = null;
           open(pending, messageId);
         },
-        onError: recheck,
+        onError: error => {
+          if (controller.signal.aborted) return;
+          if (!(error instanceof ChatSessionChanged)) return recheck();
+          active.current = null;
+          settle(pending, "missing");
+          setSessionChanged(true);
+          // Reverify immediately so client navigation cannot reopen the
+          // previous account's history or draft before the user checks again.
+          queryClient.removeQueries({ queryKey: ["chat-list"] });
+          void refresh();
+        },
       },
     );
   };
 
   return (
     <ChatShell
-      chats={chats}
+      chats={loading || sessionChanged ? [] : chats}
       title="New chat"
       onDelete={(chatId) =>
         deleteChat.mutateAsync(chatId).then(() => undefined)
@@ -146,10 +168,11 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
           <ChatComposer
             {...(ready ? composer : {
               value: "", onChange: () => {},
-              error: unavailable ? "We couldn’t verify your guest session." : undefined,
+              error: sessionChanged ? "Your session changed. Check it before starting a chat."
+                : unavailable ? "We couldn’t verify your guest session." : undefined,
             })}
             isLoading={!ready}
-            onCheck={unavailable ? () => void refetch()
+            onCheck={unavailable || (sessionChanged && !loading) ? checkSession
               : ready && status === "unknown" && attempt ? () => void check(attempt) : undefined}
             onSubmit={handleStartNewChat}
             placeholder="Enter your question here..."
