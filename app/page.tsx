@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 
@@ -30,6 +30,9 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
 
   const key = loading ? null : questionDraftKey(userId, guestScope);
   const { restore, begin, settle, status, setStatus, composer, attempt } = useQuestionDraft();
+  const [restoredKey, setRestoredKey] = useState<string | null>(null);
+  const ready = key !== null && key === restoredKey;
+  const unavailable = !key && !loading && !isLoading;
   const active = useRef<AbortController | null>(null);
 
   const open = useCallback((pending: QuestionAttempt, messageId?: string, conversationName = "New Conversation") => {
@@ -72,7 +75,11 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
   }, [open, setStatus, settle]);
 
   useEffect(() => {
+    // Keep a live draft in memory through a failed guest refetch. Only show
+    // it after the same guest is verified, even if session storage is full.
+    if (!key) return;
     const pending = restore(key);
+    setRestoredKey(key);
     if (pending) void check(pending);
     return () => {
       active.current?.abort();
@@ -81,7 +88,7 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
   }, [check, key, restore]);
 
   const handleStartNewChat = () => {
-    if (!key || active.current || createChat.isPending) return;
+    if (!ready || active.current || createChat.isPending) return;
     const pending = begin();
     if (!pending) return;
     const controller = new AbortController();
@@ -137,10 +144,13 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
           </header>
 
           <ChatComposer
-            {...composer}
-            isLoading={!key}
-            onCheck={!key && !loading && !isLoading ? () => void refetch()
-              : status === "unknown" && attempt ? () => void check(attempt) : undefined}
+            {...(ready ? composer : {
+              value: "", onChange: () => {},
+              error: unavailable ? "We couldn’t verify your guest session." : undefined,
+            })}
+            isLoading={!ready}
+            onCheck={unavailable ? () => void refetch()
+              : ready && status === "unknown" && attempt ? () => void check(attempt) : undefined}
             onSubmit={handleStartNewChat}
             placeholder="Enter your question here..."
             submitLabel="Start Chat"
@@ -148,10 +158,9 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
             size="hero"
             disclaimer={LANDING_CHAT_DISCLAIMER}
             autoFocus
-            error={!key && !loading && !isLoading ? "We couldn’t verify your guest session." : composer.error}
           />
 
-          {key && (
+          {ready && (
             <div className="mt-5">
               <SuggestedQuestions onSelect={composer.onChange} />
             </div>

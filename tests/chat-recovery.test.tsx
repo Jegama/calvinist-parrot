@@ -360,6 +360,28 @@ it("keeps a cached guest draft hidden until this mount verifies the guest scope"
   expect(editor().disabled).toBe(false);
 });
 
+it.each([true, false])("recovers a live draft after guest verification fails only for the same guest (%s)", async sameGuest => {
+  const client = newClient();
+  await visit("home", client);
+  await write("Older saved draft");
+  vi.spyOn(Object.getPrototypeOf(window.sessionStorage), "setItem").mockImplementation(() => { throw new Error("quota"); });
+  await write(longQuestion);
+  expect(container.textContent).toContain("Keep this tab open");
+  transport.mockRejectedValueOnce(new TypeError("Offline"));
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ["chat-list"] });
+    await new Promise(resolve => setTimeout(resolve, 5));
+  });
+  expect(editor().value).toBe("");
+  expect(editor().disabled).toBe(true);
+  expect(container.textContent).not.toContain("Keep this tab open");
+  if (!sameGuest) guest = "guest-two";
+  await act(async () => { button("Check again")!.click(); await new Promise(resolve => setTimeout(resolve, 5)); });
+  expect(editor().value).toBe(sameGuest ? longQuestion : "");
+  expect(editor().disabled).toBe(false);
+  expect(container.textContent?.includes("Keep this tab open")).toBe(sameGuest);
+});
+
 it("keeps new, existing, guest and account drafts separate and clears only chat drafts on logout", async () => {
   await visit("home");
   await write("Private guest");
