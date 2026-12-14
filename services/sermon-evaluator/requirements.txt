@@ -26,7 +26,7 @@ cryptography==50.0.2
     # via google-auth
 distro==1.9.0
     # via google-genai
-google-auth==2.56.2
+google-auth==2.63.5
     # via google-genai
 google-genai==3.9.0
     # via calvinist-parrot-sermon-evaluator (pyproject.toml)
