@@ -164,10 +164,13 @@ export function useChatList(userId?: string, authLoading = false) {
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   });
 
+  // A cached guest list can belong to a previous HttpOnly cookie. Stale
+  // data remains in React Query even if the background refetch fails.
+  const verified = Boolean(userId) || (query.isFetchedAfterMount && query.isSuccess);
   return {
-    chats: query.data?.chats ?? [],
-    guestScope: query.data?.guestScope,
-    isLoading: query.isPending,
+    chats: verified ? query.data?.chats ?? [] : [],
+    guestScope: verified ? query.data?.guestScope : null,
+    isLoading: query.isPending || (!verified && query.isFetching),
     isError: query.isError,
     error: query.error,
     refetch: query.refetch,

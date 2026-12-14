@@ -58,7 +58,8 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
         if (controller.signal.aborted) return;
         const message = savedQuestion(data.messages, pending);
         if (message && data.chat.id === pending.clientId) {
-          open(pending, canAutoSend(data.messages, message) ? message.id : undefined, data.chat.conversationName);
+          const autoSend = !response.headers.has("x-parrot-active-request") && canAutoSend(data.messages, message);
+          open(pending, autoSend ? message.id : undefined, data.chat.conversationName);
           return;
         }
       }

@@ -35,6 +35,7 @@ let rows: ChatMessageRecord[];
 let create: (body: CreateChatRequest) => Response | Promise<Response>;
 let send: (body: SendChatMessageRequest) => Response | Promise<Response>;
 let offline: boolean;
+let generation: string | null;
 
 const editor = () => container.querySelector("textarea")!;
 const button = (label: string) => Array.from(container.querySelectorAll("button")).find(node => node.textContent === label);
@@ -50,11 +51,13 @@ function Logout() {
   const { logout } = useAuth();
   return <button onClick={() => void logout()}>Sign out</button>;
 }
-async function visit(page: "home" | "conversation" = "conversation") {
+const newClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+async function visit(page: "home" | "conversation" = "conversation", client = newClient()) {
   await act(async () => { root.render(null); });
   await act(async () => {
     root.render(
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <QueryClientProvider client={client}>
         <AuthProvider>
           <Logout />
           <HeaderConfigProvider>{page === "home" ? <Home /> : <ChatPage />}</HeaderConfigProvider>
@@ -80,6 +83,7 @@ beforeEach(() => {
   guest = "guest-one";
   user = null;
   offline = false;
+  generation = null;
   rows = [];
   create = send = () => { throw new TypeError("Offline"); };
   transport.mockImplementation(async (url, options) => {
@@ -89,6 +93,14 @@ beforeEach(() => {
     if (url === "/api/user-chats") return Response.json({ chats: [] }, { headers });
     if (url === "/api/web/chats") return create(JSON.parse(String(options?.body)));
     if (String(url).endsWith("/messages")) return send(JSON.parse(String(options?.body)));
+    if (String(url).endsWith("/stop")) {
+      generation = null;
+      return Response.json({ stopped: true, completed: false });
+    }
+    if (generation) {
+      headers["x-parrot-active-request"] = "running";
+      headers["x-parrot-generation"] = generation;
+    }
     if (offline) throw new TypeError("Offline");
     const id = String(url).split("/").at(-1);
     if (id !== params.chatId && !rows.length) return new Response(null, { status: 404 });
@@ -267,6 +279,24 @@ it("uses the same creation ID across a reload and recovers a lost creation respo
   expect(editor().value).toBe("");
 });
 
+it("blocks a duplicate reply after reload, then stops only the active generation and retains typed text", async () => {
+  rows.push({ id: "initial", sender: "user", content: "Initial question", requestId: "running" });
+  generation = "worker-one";
+  search.set("autoSendMessageId", "initial");
+  await visit();
+  expect(button("Retry reply")).toBeUndefined();
+  expect(container.textContent).toContain("Parrot is still replying");
+  await write("A pending follow-up");
+  await submitTwice();
+  expect(transport.mock.calls.some(([url]) => String(url).endsWith("/messages"))).toBe(false);
+  await act(async () => { button("Stop")!.click(); button("Stop")!.click(); });
+  const stops = transport.mock.calls.filter(([url]) => String(url).endsWith("/stop"));
+  expect(stops).toHaveLength(1);
+  expect(new Headers(stops[0][1]?.headers).get("x-parrot-generation")).toBe("worker-one");
+  expect(button("Retry reply")).toBeDefined();
+  expect(editor().value).toBe("A pending follow-up");
+});
+
 it("skips a stale auto-send when a newer question followed a lost creation response", async () => {
   await visit("home");
   await write("First question");
@@ -307,6 +337,27 @@ it("clears drafts on return after missing another tab’s logout without clearin
   await write("New session");
   await visit();
   expect(editor().value).toBe("New session");
+});
+
+it("keeps a cached guest draft hidden until this mount verifies the guest scope", async () => {
+  const client = newClient();
+  await visit("home", client);
+  await write("First guest’s question");
+  guest = "guest-two";
+  let fail!: () => void;
+  transport.mockResolvedValueOnce(Response.json({ authenticated: false }))
+    .mockImplementationOnce(() => new Promise((_, reject) => {
+      fail = () => reject(new TypeError("Offline"));
+    }));
+  await visit("home", client);
+  expect(editor().value).toBe("");
+  expect(editor().disabled).toBe(true);
+  await act(async () => { fail(); await new Promise(resolve => setTimeout(resolve, 5)); });
+  expect(editor().value).toBe("");
+  expect(editor().disabled).toBe(true);
+  await act(async () => { button("Check again")!.click(); await new Promise(resolve => setTimeout(resolve, 5)); });
+  expect(editor().value).toBe("");
+  expect(editor().disabled).toBe(false);
 });
 
 it("keeps new, existing, guest and account drafts separate and clears only chat drafts on logout", async () => {

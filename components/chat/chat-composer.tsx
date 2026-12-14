@@ -127,7 +127,7 @@ export function ChatComposer({
               : "min-h-12 max-h-[200px] sm:min-h-[72px] sm:text-sm/5 [@media(max-height:500px)]:min-h-12",
           )}
         />
-        {isStreaming ? (
+        {onStop ? (
           <Button
             type="button"
             variant="outline"

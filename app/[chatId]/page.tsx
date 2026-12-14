@@ -72,6 +72,8 @@ const TOOL_PROGRESS_TITLES: Record<string, string> = {
 
 type Chat = GetChatResponse["chat"] & { startedViaMcp: boolean };
 
+type ActiveReply = { requestId: string; generation: string | null };
+
 type SendOptions = {
   message?: string;
   requestId?: string;
@@ -121,6 +123,9 @@ function ChatPageContent() {
   const [refreshError, setRefreshError] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [startingReply, setStartingReply] = useState(false);
+  const [remoteReply, setRemoteReply] = useState<ActiveReply | null>(null);
+  const busy = isStreaming || startingReply || Boolean(remoteReply);
   const [progress, setProgress] = useState<{
     title: string;
     content: string;
@@ -131,7 +136,8 @@ function ChatPageContent() {
 
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
-  const activeRequestRef = useRef<{ requestId: string } | null>(null);
+  const activeRequestRef = useRef<ActiveReply | null>(null);
+  const stopControllerRef = useRef<AbortController | null>(null);
   const fetchControllerRef = useRef<AbortController | null>(null);
   const fetchRetryTimeoutRef = useRef<number | null>(null);
   const isFetchingRef = useRef(false);
@@ -182,6 +188,11 @@ function ChatPageContent() {
             settle(submission, savedQuestion(data.messages, submission) ? "saved" : "missing");
           }
         }
+        const activeId = response.headers.get("x-parrot-active-request");
+        const generation = response.headers.get("x-parrot-generation");
+        const active = activeId && data.messages.find(row =>
+          row.sender === "user" && row.requestId && encodeURIComponent(row.requestId) === activeId);
+        setRemoteReply(active && active.requestId && generation ? { requestId: active.requestId, generation } : null);
         const messageId = response.headers.get("x-parrot-reply-target");
         const operation = response.headers.get("x-parrot-reply-operation");
         setReplyTarget(messageId && operation ? { messageId, operation } : null);
@@ -234,6 +245,8 @@ function ChatPageContent() {
     setRefreshError(false);
     setIsLoading(true);
     setIsStreaming(false);
+    setStartingReply(false);
+    setRemoteReply(null);
     setProgress(null);
     setShowJumpToLatest(false);
     nearBottomRef.current = true;
@@ -245,6 +258,8 @@ function ChatPageContent() {
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
       activeRequestRef.current = null;
+      stopControllerRef.current?.abort();
+      stopControllerRef.current = null;
       fetchControllerRef.current?.abort();
       fetchControllerRef.current = null;
       isFetchingRef.current = false;
@@ -295,6 +310,14 @@ function ChatPageContent() {
     return () => window.cancelAnimationFrame(frame);
   }, [messages]);
 
+  // After a reload, another worker may still be finishing this reply.
+  // Poll only while the server reports a live generation.
+  useEffect(() => {
+    if (!remoteReply) return;
+    const timer = window.setInterval(() => { void fetchChat(0, true); }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [fetchChat, remoteReply]);
+
   const checkSend = useCallback(async () => {
     if (!pending || isFetchingRef.current) return;
     setStatus("checking");
@@ -303,7 +326,7 @@ function ChatPageContent() {
 
   const handleSendMessage = useCallback(
     async (options: SendOptions = {}) => {
-      if (!canWrite || activeRequestRef.current || isFetchingRef.current) return;
+      if (!canWrite || busy || abortControllerRef.current || isFetchingRef.current) return;
       const submission = options.isAutoTrigger ? undefined : begin();
       const outgoingMessage = (submission?.text ?? options.message ?? "").trim();
       if (!outgoingMessage) return;
@@ -312,9 +335,8 @@ function ChatPageContent() {
       const messageId = submission?.clientId ?? options.messageId ?? crypto.randomUUID();
       const controller = new AbortController();
       abortControllerRef.current = controller;
-      activeRequestRef.current = { requestId };
       setRefreshError(false);
-      if (!submission) setIsStreaming(true);
+      if (!submission) setStartingReply(true);
       setProgress({
         title: options.retry ? "Retrying your answer" : "Preparing your answer",
         content: "Thinking through your question to give a clear reply.",
@@ -369,12 +391,14 @@ function ChatPageContent() {
           return; // Even a 500 can follow a committed question. Reconcile below.
         }
 
+        activeRequestRef.current = { requestId, generation: response.headers.get("x-parrot-generation") };
+        setStartingReply(false);
+        setIsStreaming(true);
         if (submission) {
           // The website endpoint starts the NDJSON response only after the
           // transaction has persisted the question for this requestId.
           acknowledged = true;
           settle(submission, "saved");
-          setIsStreaming(true);
           setMessages(current => [...current, {
             id: messageId, sender: "user", content: outgoingMessage,
             requestId, timestamp: new Date().toISOString(),
@@ -513,12 +537,13 @@ function ChatPageContent() {
             abortControllerRef.current = null;
             activeRequestRef.current = null;
             setProgress(null);
+            setStartingReply(false);
             setIsStreaming(false);
           }
         }
       }
     },
-    [begin, canWrite, fetchChat, invalidateChatList, params.chatId, setStatus, settle, upsertChat],
+    [begin, busy, canWrite, fetchChat, invalidateChatList, params.chatId, setStatus, settle, upsertChat],
   );
 
   useEffect(() => {
@@ -527,6 +552,7 @@ function ChatPageContent() {
       !canWrite ||
       isLoading ||
       isStreaming ||
+      startingReply ||
       autoSentMessageIdRef.current === autoSendMessageId
     ) {
       return;
@@ -540,7 +566,7 @@ function ChatPageContent() {
 
     autoSentMessageIdRef.current = autoSendMessageId;
     router.replace(`/${params.chatId}`);
-    if (userMessage.requestId && canAutoSend(messages, userMessage)) {
+    if (!remoteReply && userMessage.requestId && canAutoSend(messages, userMessage)) {
       void handleSendMessage({
         message: userMessage.content,
         messageId: userMessage.id,
@@ -556,7 +582,9 @@ function ChatPageContent() {
     isStreaming,
     messages,
     params.chatId,
+    remoteReply,
     router,
+    startingReply,
   ]);
 
   const handleRetry = useCallback((turn: ChatTurnType) => {
@@ -611,18 +639,22 @@ function ChatPageContent() {
   };
 
   const stopActiveResponse = async () => {
-    const activeRequest = activeRequestRef.current;
+    const activeRequest = activeRequestRef.current ?? remoteReply;
     const controller = abortControllerRef.current;
-    if (!activeRequest || !controller) return;
-
+    if (!activeRequest || stopControllerRef.current) return;
+    const stopController = new AbortController();
+    stopControllerRef.current = stopController;
     try {
       const response = await fetch(
         `/api/web/chats/${encodeURIComponent(params.chatId)}/requests/${encodeURIComponent(activeRequest.requestId)}/stop`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(activeRequest.generation && { "x-parrot-generation": activeRequest.generation }),
+          },
           body: JSON.stringify({}),
-          signal: AbortSignal.timeout(10_000),
+          signal: AbortSignal.any([stopController.signal, AbortSignal.timeout(10_000)]),
         },
       );
       if (!response.ok) {
@@ -632,7 +664,11 @@ function ChatPageContent() {
     } catch (error) {
       console.error("Unable to persist stopped response state:", error);
     } finally {
-      controller.abort();
+      if (stopControllerRef.current === stopController) {
+        stopControllerRef.current = null;
+        if (controller) controller.abort();
+        else void fetchChat(0, true);
+      }
     }
   };
 
@@ -694,7 +730,7 @@ function ChatPageContent() {
           <div
             ref={messagesContainerRef}
             className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-5 scroll-smooth sm:px-6 sm:py-7"
-            aria-busy={isStreaming}
+            aria-busy={busy}
           >
             <div className="mx-auto w-full max-w-4xl space-y-8 pb-5">
               {isLoading ? (
@@ -725,7 +761,7 @@ function ChatPageContent() {
                     visibilityOperation={turn.assistant && replyTarget?.messageId === encodeURIComponent(turn.assistant.id) ? replyTarget.operation : undefined}
                     onReplyVisible={onReplyVisible}
                     onEdit={canWrite ? setEditingMessage : undefined}
-                    onRetry={canWrite && !isStreaming && status === "idle" &&
+                    onRetry={canWrite && !busy && status === "idle" &&
                       turn === turns.at(-1) && turn.user && turn.requestId && !turn.assistant
                       ? handleRetry : undefined}
                   />
@@ -760,10 +796,11 @@ function ChatPageContent() {
                   {...composer}
                   onCheck={status === "unknown" ? checkSend : undefined}
                   onSubmit={() => void handleSendMessage()}
-                  onStop={() => void stopActiveResponse()}
+                  onStop={isStreaming || remoteReply ? () => void stopActiveResponse() : undefined}
+                  isSubmitting={composer.isSubmitting || startingReply || Boolean(remoteReply)}
                   isLoading={isLoading || !canWrite}
                   isStreaming={isStreaming}
-                  progress={progress}
+                  progress={remoteReply ? { title: "Parrot is still replying.", content: "Checking for the saved answer…" } : progress}
                   error={composer.error || (refreshError ? "We couldn’t refresh this conversation." : "")}
                 />
               )}
@@ -781,7 +818,7 @@ function ChatPageContent() {
         onConfirm={handleCreateBranch}
       />
       <p className="sr-only" aria-live="polite">
-        {isStreaming ? "Parrot is responding." : ""}
+        {busy ? "Parrot is responding." : ""}
       </p>
     </>
   );
