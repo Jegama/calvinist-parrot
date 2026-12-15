@@ -1,0 +1,291 @@
+// @vitest-environment jsdom
+
+import { act } from "react";
+import { webcrypto } from "node:crypto";
+import { createRoot, type Root } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AuthProvider } from "@/hooks/use-auth";
+import { chatLogoutCookie, questionDraftKey } from "@/lib/question-draft";
+import ProfilePage from "./page";
+
+const router = vi.hoisted(() => ({ replace: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => router }));
+vi.mock("@/components/MarkdownWithBibleVerses", () => ({ MarkdownWithBibleVerses: () => null }));
+
+const session = {
+  authenticated: true,
+  user: { $id: "reader", name: "Fictional reader", email: "reader@example.test", labels: [] },
+};
+const overview = { profile: { displayName: session.user.name, denomination: "reformed-baptist" }, questions: [] };
+const profileKey = ["profile-overview", session.user.$id];
+const draftKey = questionDraftKey(session.user.$id)!;
+const transport = vi.fn<typeof fetch>();
+let host: HTMLDivElement;
+let root: Root;
+let client: QueryClient;
+
+const button = (text: string) => Array.from(host.querySelectorAll("button")).find(item => item.textContent === text)!;
+const click = (text: string) => act(async () => button(text).click());
+const visibleText = () => Array.from(host.children).filter(node => getComputedStyle(node).display !== "none")
+  .map(node => node.textContent).join("");
+const denomination = () => host.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+const choosePresbyterian = () => act(async () => {
+  denomination().dispatchEvent(new KeyboardEvent("keydown", { key: "p", bubbles: true }));
+});
+const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+const transition = (type: "pagehide" | "pageshow") => act(async () => {
+  window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
+});
+const visit = () => act(async () => root.render(
+  <QueryClientProvider client={client}>
+    <AuthProvider><ProfilePage /></AuthProvider>
+  </QueryClientProvider>,
+));
+
+beforeEach(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("crypto", webcrypto);
+  vi.stubGlobal("fetch", transport);
+  transport.mockReset().mockResolvedValueOnce(Response.json(session));
+  window.history.replaceState(null, "", "/profile");
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(profileKey, overview);
+  window.sessionStorage.setItem(draftKey, "Fictional question");
+  await visit();
+  expect(host.textContent).toContain(session.user.name);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  client.clear();
+  host.remove();
+  document.body.hidden = false;
+  window.history.replaceState(null, "", "/");
+  window.sessionStorage.clear();
+  window.localStorage?.clear();
+  document.cookie = chatLogoutCookie + "=; Path=/; Max-Age=0";
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+  vi.useRealTimers();
+});
+
+it("keeps a dropped sign-out pending through the session check and retries only on request", async () => {
+  const request = Promise.withResolvers<Response>();
+  const lookup = Promise.withResolvers<Response>();
+  transport.mockReturnValueOnce(request.promise).mockReturnValueOnce(lookup.promise);
+  const signOut = button("Sign out");
+  await act(async () => { signOut.click(); signOut.click(); });
+  expect(host.querySelector('[role="status"]')?.textContent).toBe("Signing out…");
+  expect(visibleText()).not.toContain(session.user.name);
+  expect(transport).toHaveBeenCalledTimes(2);
+  await act(async () => request.reject(new TypeError("Disconnected")));
+  expect(transport).toHaveBeenLastCalledWith("/api/auth/me", expect.objectContaining({ cache: "no-store" }));
+  expect(visibleText()).toBe("Signing out…");
+  await act(async () => lookup.resolve(Response.json(session)));
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("You’re still signed in");
+  expect(document.activeElement).toBe(button("Retry sign-out"));
+  expect(visibleText()).not.toContain(session.user.email);
+  expect(window.sessionStorage.getItem(draftKey)).toBe("Fictional question");
+  expect(client.getQueryData(profileKey)).toEqual(overview);
+  expect(router.replace).not.toHaveBeenCalled();
+
+  transport.mockResolvedValueOnce(Response.json(session)).mockResolvedValueOnce(Response.json({ success: true }));
+  await click("Retry sign-out");
+  expect(transport).toHaveBeenLastCalledWith("/api/auth/logout", expect.objectContaining({ method: "POST" }));
+  expect(client.getQueryData(profileKey)).toBeUndefined();
+  expect(window.sessionStorage.getItem(draftKey)).toBeNull();
+  expect(host.textContent).toBe("");
+});
+
+it("keeps an uncertain exit private through reload and checks again without another POST", async () => {
+  transport.mockRejectedValueOnce(new TypeError("Lost response"))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await click("Sign out");
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("We couldn’t confirm sign-out");
+  expect(document.activeElement).toBe(button("Check again"));
+  expect(visibleText()).not.toContain(session.user.email);
+  expect(client.getQueryData(profileKey)).toEqual(overview);
+  expect(window.sessionStorage.getItem(draftKey)).toBe("Fictional question");
+
+  await act(async () => root.render(null));
+  transport.mockRejectedValueOnce(new TypeError("Offline"));
+  await visit();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("We couldn’t confirm sign-out");
+  expect(router.replace).not.toHaveBeenCalled();
+  transport.mockResolvedValueOnce(Response.json({ authenticated: false }));
+  await click("Check again");
+  expect(transport.mock.calls.filter(([url]) => url === "/api/auth/logout")).toHaveLength(1);
+  expect(client.getQueryData(profileKey)).toBeUndefined();
+  expect(window.sessionStorage.getItem(draftKey)).toBeNull();
+  expect(host.textContent).toBe("");
+});
+
+it("rejects contradictory sign-out responses and returns to the account only by choice", async () => {
+  await choosePresbyterian();
+  transport.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await click("Save Changes");
+  transport.mockResolvedValueOnce(Response.json({ success: false }))
+    .mockResolvedValueOnce(Response.json({ ...session, authenticated: false }));
+  await click("Sign out");
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("We couldn’t confirm sign-out");
+  transport.mockResolvedValueOnce(Response.json(session));
+  await click("Check again");
+  transport.mockResolvedValueOnce(Response.json(session));
+  await click("Stay signed in");
+  expect(visibleText()).toContain(session.user.email);
+  expect(denomination().textContent).toBe("Presbyterian");
+  expect(button("Retry save").disabled).toBe(false);
+  expect(window.sessionStorage.getItem(draftKey)).toBe("Fictional question");
+  expect(Object.keys(window.sessionStorage)).toEqual([draftKey]);
+});
+
+it.each([true, false])("does not offer the old retry against a different account (reload %s)", async reload => {
+  transport.mockRejectedValueOnce(new TypeError("Offline")).mockRejectedValueOnce(new TypeError("Offline"));
+  await click("Sign out");
+  await settle();
+  expect(JSON.stringify(window.sessionStorage)).not.toContain(session.user.email);
+  transport.mockResolvedValueOnce(Response.json({ authenticated: true, user: { $id: "another-reader" } }));
+  if (reload) {
+    await act(async () => root.render(null));
+    await visit();
+  } else {
+    await click("Check again");
+  }
+  await vi.waitFor(async () => {
+    await settle();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("account may have changed");
+  });
+  expect(host.textContent).not.toContain(session.user.email);
+  expect(button("Retry sign-out")).toBeUndefined();
+  expect(document.activeElement).toBe(button("Open current profile"));
+  expect(client.getQueryData(profileKey)).toBeUndefined();
+  expect(transport.mock.calls.filter(([url]) => url === "/api/auth/logout")).toHaveLength(1);
+});
+
+it.each(["Retry sign-out", "Stay signed in"])("rechecks before applying %s to a different account", async choice => {
+  transport.mockRejectedValueOnce(new TypeError("Offline")).mockResolvedValueOnce(Response.json(session));
+  await click("Sign out");
+  transport.mockResolvedValueOnce(Response.json({ authenticated: true, user: { $id: "another-reader" } }));
+  await click(choice);
+  expect(button("Retry sign-out")).toBeUndefined();
+  expect(host.textContent).not.toContain(session.user.email);
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("account may have changed");
+  expect(transport.mock.calls.filter(([url]) => url === "/api/auth/logout")).toHaveLength(1);
+});
+
+it("masks a cached document before Back and removes the previous account on a changed sign-out marker", async () => {
+  await transition("pagehide");
+  expect(document.body.hidden).toBe(true);
+  document.cookie = `${chatLogoutCookie}=replacement; Path=/`;
+  await transition("pageshow");
+  expect(host.textContent).toBe("");
+  expect(client.getQueryData(profileKey)).toBeUndefined();
+  expect(window.sessionStorage.getItem(draftKey)).toBeNull();
+});
+
+it.each(["same", "different", "guest"])("rechecks a cached profile after an outage without a logout marker (%s)", async next => {
+  await transition("pagehide");
+  const pending = Promise.withResolvers<Response>();
+  transport.mockReturnValueOnce(pending.promise);
+  await transition("pageshow");
+  expect(visibleText()).toBe("Checking your account…");
+  expect(document.body.hidden).toBe(false);
+  await act(async () => pending.reject(new TypeError("Verification unavailable")));
+  expect(visibleText()).not.toContain(session.user.email);
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("We couldn’t check your account");
+  expect(client.getQueryData(profileKey)).toEqual(overview);
+  transport.mockResolvedValueOnce(Response.json(next === "guest" ? { authenticated: false }
+    : next === "different" ? { authenticated: true, user: { $id: "another-reader" } } : session));
+  await click("Check again");
+  expect(transport.mock.calls.every(([url]) => url === "/api/auth/me")).toBe(true);
+  if (next === "same") {
+    expect(visibleText()).toContain(session.user.email);
+  } else {
+    expect(host.textContent).not.toContain(session.user.email);
+    expect(client.getQueryData(profileKey)).toBeUndefined();
+  }
+  expect(window.sessionStorage.getItem(draftKey)).toBe(next === "guest" ? null : "Fictional question");
+});
+
+it("keeps a failed choice through refresh and publishes the retry only after its acknowledgement", async () => {
+  await choosePresbyterian();
+  expect(denomination().textContent).toBe("Presbyterian");
+  transport.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await click("Save Changes");
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("last confirmed choice was Reformed Baptist");
+  expect(denomination().textContent).toBe("Presbyterian");
+  expect(client.getQueryData(profileKey)).toEqual(overview);
+  await act(async () => { client.setQueryData(profileKey, { profile: { ...overview.profile, denomination: "lutheran" } }); });
+  await settle();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("last confirmed choice was Lutheran");
+  expect(denomination().textContent).toBe("Presbyterian");
+
+  const oldRead = Promise.withResolvers<Response>();
+  const retry = Promise.withResolvers<Response>();
+  transport.mockResolvedValueOnce(Response.json({ success: true })).mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(retry.promise);
+  await click("Edit profile");
+  host.querySelector<HTMLInputElement>("#firstName")!.value = "Robin";
+  await click("Save profile");
+  expect(transport).toHaveBeenLastCalledWith("/api/profile/overview");
+  const saveButton = button("Retry save");
+  saveButton.focus();
+  await click("Retry save");
+  expect(denomination().disabled).toBe(true);
+  expect(saveButton.textContent).toBe("Saving…");
+  expect(saveButton.getAttribute("aria-disabled")).toBe("true");
+  expect(document.activeElement).toBe(saveButton);
+  expect(transport).toHaveBeenLastCalledWith("/api/user-profile", expect.objectContaining({
+    method: "PATCH", body: JSON.stringify({ denomination: "presbyterian" }),
+  }));
+  await act(async () => retry.resolve(Response.json({ success: true })));
+  await act(async () => oldRead.resolve(Response.json({ ...overview, profile: { ...overview.profile, displayName: "Robin" } })));
+  await settle();
+  expect(host.querySelector('#denomination-status [role="status"]')?.textContent).toContain("Saved");
+  expect(button("Save Changes").disabled).toBe(true);
+  expect(client.getQueryData(profileKey)).toMatchObject({ profile: { displayName: "Robin", denomination: "presbyterian" } });
+  expect(host.textContent).toContain("Name: Robin");
+  expect(host.textContent).toContain("Profile saved.");
+  await act(async () => { client.setQueryData(profileKey, { profile: { ...overview.profile, denomination: "anglican" } }); });
+  await settle();
+  expect(denomination().textContent).toBe("Anglican");
+  expect(host.querySelector('#denomination-status')?.textContent).not.toContain("Saved");
+  await act(async () => root.render(null));
+  transport.mockResolvedValueOnce(Response.json(session));
+  await visit();
+  expect(denomination().textContent).toBe("Anglican");
+});
+
+it("does not announce a malformed reply as saved or restore private data after a late save", async () => {
+  await choosePresbyterian();
+  transport.mockResolvedValueOnce(Response.json({ success: false }));
+  await click("Save Changes");
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("couldn’t confirm");
+  expect(denomination().textContent).toBe("Presbyterian");
+  const save = Promise.withResolvers<Response>();
+  transport.mockReturnValueOnce(save.promise).mockResolvedValueOnce(Response.json({ success: true }));
+  await click("Retry save");
+  await click("Sign out");
+  await act(async () => save.resolve(Response.json({ success: true })));
+  expect(client.getQueryData(profileKey)).toBeUndefined();
+});
+
+it("allows resaving the previous preference after a lost receipt, even when it matches the cache", async () => {
+  vi.useFakeTimers();
+  await choosePresbyterian();
+  transport.mockRejectedValueOnce(new TypeError("Lost after commit"));
+  await click("Save Changes");
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_100); });
+  await act(async () => { denomination().dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true })); });
+  expect(denomination().textContent).toBe("Reformed Baptist");
+  expect(button("Retry save").disabled).toBe(false);
+  transport.mockResolvedValueOnce(Response.json({ success: true }));
+  await click("Retry save");
+  expect(transport).toHaveBeenLastCalledWith("/api/user-profile", expect.objectContaining({
+    method: "PATCH", body: JSON.stringify({ denomination: "reformed-baptist" }),
+  }));
+  expect(host.querySelector('#denomination-status [role="status"]')?.textContent).toContain("Saved");
+});

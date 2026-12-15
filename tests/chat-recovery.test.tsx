@@ -943,6 +943,9 @@ it.each([true, false])("checks a lost logout response before clearing tab drafts
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: broadcast });
   await visit();
   await write("Private draft");
+  const [draft] = Object.keys(window.sessionStorage);
+  const saved = window.sessionStorage.getItem(draft);
+  expect(saved).toContain("Private draft");
   transport.mockRejectedValueOnce(new TypeError("Dropped logout response"));
   if (!signedIn) user = null;
   await act(async () => button("Sign out")!.click());
@@ -950,11 +953,12 @@ it.each([true, false])("checks a lost logout response before clearing tab drafts
   if (signedIn) {
     expect(broadcast).not.toHaveBeenCalled();
     expect(document.cookie).not.toContain(chatLogoutCookie);
+    expect(window.sessionStorage.getItem(draft)).toBe(saved);
   } else {
     expect(broadcast).toHaveBeenCalledWith(chatLogoutKey, expect.any(String));
     expect(document.cookie).toContain(`${chatLogoutCookie}=${broadcast.mock.calls[0][1]}`);
+    expect(Object.keys(window.sessionStorage)).toHaveLength(0);
   }
-  expect(Object.keys(window.sessionStorage)).toHaveLength(signedIn ? 1 : 0);
 });
 
 it("keeps typing and sending usable when session storage is unavailable", async () => {

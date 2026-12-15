@@ -18,12 +18,12 @@ export async function updateUserProfile(changes: Partial<Record<keyof ProfileIde
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(changes),
+    signal: AbortSignal.timeout(15_000),
   });
 
-  if (!response.ok) {
-    const payload = await response.json().catch(() => ({}));
-    throw new Error(payload.error || "Failed to update your profile.");
-  }
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(payload?.error || "Failed to update your profile.");
+  if (payload?.success !== true) throw new Error("We couldn’t confirm the profile update.");
 }
 
 /**

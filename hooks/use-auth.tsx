@@ -2,10 +2,12 @@
 
 import type { Models } from "appwrite";
 import {
+  Activity,
   createContext,
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -13,8 +15,9 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
+import { Button } from "@/components/ui/button";
 import { clearJournalDrafts, journalAtRisk, subscribeJournalDraft } from "@/lib/journal-draft";
-import { chatLogoutKey, clearQuestionDrafts, currentChatLogout, publishChatLogout } from "@/lib/question-draft";
+import { accountDraftScope, chatLogoutKey, clearQuestionDrafts, currentChatLogout, publishChatLogout } from "@/lib/question-draft";
 import { useQueryClient } from "@tanstack/react-query";
 
 export type AppwriteUser = Models.User<Models.Preferences>;
@@ -55,6 +58,35 @@ async function readSession(signal?: AbortSignal): Promise<AuthResponse> {
   return response.json();
 }
 
+// Keep an interrupted sign-out visible on reload, without storing an account
+// or any profile data. A new sign-out generation supersedes this marker.
+const pendingSignOut = "parrot:pending-sign-out";
+type AccountAction = "start" | "retry" | "check" | "stay" | "restore";
+type AccountNotice = "pending" | "checking" | "active" | "unknown" | "changed" | "restoring" | "offline";
+
+function pendingOwner(generation: string | null) {
+  const prefix = (generation ?? "") + ":";
+  try {
+    const marker = window.sessionStorage.getItem(pendingSignOut);
+    return marker?.startsWith(prefix) ? marker.slice(prefix.length) : null;
+  } catch { return null; }
+}
+
+function forgetPendingSignOut(generation: string | null) {
+  if (pendingOwner(generation) === null) return;
+  try { window.sessionStorage.removeItem(pendingSignOut); } catch { /* Recheck if the tab reloads. */ }
+}
+
+async function rememberSignOut(generation: string | null, userId?: string) {
+  const prefix = (generation ?? "") + ":";
+  try {
+    window.sessionStorage.setItem(pendingSignOut, prefix);
+    if (!userId) return;
+    const owner = await accountDraftScope(userId);
+    if (pendingOwner(generation) === "") window.sessionStorage.setItem(pendingSignOut, prefix + owner);
+  } catch { /* The in-memory check still works without storage. */ }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [draftGeneration] = useState(currentChatLogout);
   const [retired, setRetired] = useState(false);
@@ -63,6 +95,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const activeUserId = useRef<string | undefined>(undefined);
   const authRevision = useRef(0);
+  const [notice, setNotice] = useState<AccountNotice | null>(null);
+  const busy = useRef(false);
 
   // A same-document Back can leave the journal while the only copy of
   // a draft is still in this document. Keep the warning across routes.
@@ -123,9 +157,69 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [setUser]);
 
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  const verifyAccount = useCallback(async () => {
+    const session = await readSession(AbortSignal.timeout(10_000)).catch(() => null);
+    if (session?.authenticated === false && session.user == null) return "ended";
+    if (session?.authenticated !== true || !session.user?.$id) return "unknown";
+
+    // The tab can be reloaded while a prior sign-out is still unresolved.
+    const sameAccount = activeUserId.current
+      ? activeUserId.current === session.user.$id
+      : pendingOwner(draftGeneration) === await accountDraftScope(session.user.$id).catch(() => undefined);
+    if (!sameAccount) return "changed";
+    setUser(session.user, session.profile, session.verificationEmailSent);
+    return "active";
+  }, [draftGeneration, setUser]);
+
+  const checkAccount = useCallback(async (action: AccountAction) => {
+    if (busy.current) return;
+    busy.current = true;
+    const submit = action === "start" || action === "retry";
+    setNotice(submit ? "pending" : action === "restore" ? "restoring" : "checking");
+
+    // Recheck before acting on an older warning. Another tab may have
+    // switched accounts since the first attempt.
+    let result = action === "start" ? "active" : await verifyAccount();
+    if (submit && result === "active") {
+      void rememberSignOut(draftGeneration, activeUserId.current);
+      let confirmed = false;
+      try {
+        const response = await fetch("/api/auth/logout", { method: "POST", signal: AbortSignal.timeout(15_000) });
+        confirmed = response.ok && (await response.json())?.success === true;
+      } catch { /* The response may have been lost after sign-out. */ }
+      result = confirmed ? "ended" : await verifyAccount();
+    }
+
+    if (result === "ended") {
+      flushSync(() => setRetired(true));
+      forgetPendingSignOut(draftGeneration);
+      const current = publishChatLogout(draftGeneration);
+      clearQuestionDrafts(current);
+      clearJournalDrafts(current);
+      queryClient.clear();
+      window.location.replace("/");
+      return;
+    }
+    busy.current = false;
+    if (result === "changed") {
+      // Remove the old account and never retry its request on the new one.
+      flushSync(() => setNotice("changed"));
+      queryClient.clear();
+    } else if (result === "unknown") {
+      setNotice(action === "restore" ? "offline" : "unknown");
+    } else if (action === "stay" || action === "restore") {
+      forgetPendingSignOut(draftGeneration);
+      setNotice(null);
+    } else {
+      setNotice("active");
+    }
+  }, [draftGeneration, queryClient, verifyAccount]);
+
+  const restoreAccount = useEffectEvent(() => {
+    if (notice === "offline" || notice === "restoring") void checkAccount("restore");
+    else if (notice || pendingOwner(draftGeneration) !== null) void checkAccount("check");
+    else if (window.location.pathname === "/profile" && activeUserId.current) void checkAccount("restore");
+  });
 
   useEffect(() => {
     if (retired) return;
@@ -144,49 +238,53 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       flushSync(() => setRetired(true));
       clearQuestionDrafts(current);
       clearJournalDrafts(current);
+      queryClient.clear();
       window.location.reload();
     };
     const onStorage = (event: StorageEvent) => {
       if (event.key === chatLogoutKey) check();
     };
-    const onShow = (event: PageTransitionEvent) => { if (event.persisted) check(); };
+    // Hide the whole document, including the header, before the browser
+    // caches it. Retire a previous session before showing any cached frame.
+    const onHide = (event: PageTransitionEvent) => {
+      if (event.persisted) document.body.hidden = true;
+    };
+    const onShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      if (currentChatLogout() !== draftGeneration) check();
+      else flushSync(restoreAccount);
+      document.body.hidden = false;
+    };
     let channel: BroadcastChannel | undefined;
     try {
       channel = new window.BroadcastChannel(chatLogoutKey);
       channel.onmessage = check;
     } catch { /* Storage and focus listeners still apply. */ }
     window.addEventListener("storage", onStorage);
+    window.addEventListener("pagehide", onHide);
     window.addEventListener("pageshow", onShow);
     window.addEventListener("focus", check);
     return () => {
       channel?.close();
       window.removeEventListener("storage", onStorage);
+      window.removeEventListener("pagehide", onHide);
       window.removeEventListener("pageshow", onShow);
       window.removeEventListener("focus", check);
     };
-  }, [draftGeneration, retired]);
+  }, [draftGeneration, queryClient, retired]);
 
-  const logout = useCallback(async () => {
-    let signedOut = false;
-    try {
-      const response = await fetch("/api/auth/logout", { method: "POST" });
-      if (!response.ok) throw new Error("Failed to log out.");
-      signedOut = true;
-    } catch {
-      // The session may have been revoked even if its response was lost.
-      // Preserve drafts unless the server confirms the sign-out.
-      const session = await readSession(AbortSignal.timeout(10_000)).catch(() => null);
-      signedOut = session?.authenticated === false;
-    }
-    if (signedOut) {
-      flushSync(() => setRetired(true));
-      const confirmed = publishChatLogout(draftGeneration);
-      clearQuestionDrafts(confirmed);
-      clearJournalDrafts(confirmed);
-    }
-    queryClient.clear();
-    window.location.href = "/";
-  }, [draftGeneration, queryClient]);
+  useEffect(() => {
+    // Let a synchronous unmount or Strict Mode replay cancel this check.
+    let mounted = true;
+    queueMicrotask(() => {
+      if (!mounted) return;
+      if (pendingOwner(draftGeneration) === null) void refresh();
+      else void checkAccount("check");
+    });
+    return () => { mounted = false; };
+  }, [draftGeneration, checkAccount, refresh]);
+
+  const logout = useCallback(() => checkAccount("start"), [checkAccount]);
 
   const value = useMemo(
     () => ({
@@ -196,7 +294,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [identity, loading, draftGeneration, refresh, setUser, updateProfile, updateCredentials, logout],
   );
 
-  return retired ? null : <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  if (retired) return null;
+  return (
+    <AuthContext.Provider value={value}>
+      {notice && (
+        <main className="mx-auto max-w-md space-y-4 px-5 py-12 text-center">
+          {notice === "changed" ? (
+            <>
+              <p id="account-warning" role="alert" className="font-medium">
+                The account may have changed. Check the current profile before signing out.
+              </p>
+              <Button autoFocus className="min-h-11" aria-describedby="account-warning" onClick={() => {
+                forgetPendingSignOut(draftGeneration);
+                window.location.replace("/profile");
+              }}>Open current profile</Button>
+            </>
+          ) : notice === "active" || notice === "unknown" || notice === "offline" ? (
+            <>
+              <p id="account-warning" role="alert" className="font-medium">
+                {notice === "active" ? "You’re still signed in. Please try again."
+                  : notice === "offline" ? "We couldn’t check your account. Check your connection, then try again."
+                  : "We couldn’t confirm sign-out. Check your connection before leaving this device."}
+              </p>
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button autoFocus className="min-h-11" aria-describedby="account-warning"
+                  onClick={() => void checkAccount(notice === "active" ? "retry" : notice === "offline" ? "restore" : "check")}>
+                  {notice === "active" ? "Retry sign-out" : "Check again"}
+                </Button>
+                {notice === "active" && (
+                  <Button variant="outline" className="min-h-11" onClick={() => void checkAccount("stay")}>Stay signed in</Button>
+                )}
+              </div>
+            </>
+          ) : (
+            <p role="status">{notice === "pending" ? "Signing out…" : notice === "restoring" ? "Checking your account…" : "Checking sign-out…"}</p>
+          )}
+        </main>
+      )}
+      {notice !== "changed" && (
+        <Activity mode={notice ? "hidden" : "visible"}>{children}</Activity>
+      )}
+    </AuthContext.Provider>
+  );
 }
 
 export function useAuth() {
