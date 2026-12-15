@@ -5,10 +5,14 @@ import { flushSync } from "react-dom";
 import { useAuth } from "@/hooks/use-auth";
 import { useChatSession } from "@/hooks/use-chat-list";
 import { ChatSessionCheck } from "@/components/chat/chat-session-check";
-import { confirmJournalNavigation, journalAtRisk, sessionChanged, subscribeJournalDraft } from "@/lib/journal-draft";
+import { Button } from "@/components/ui/button";
+import {
+  confirmJournalNavigation, journalAtRisk, journalRemovalPending, retryJournalRemoval,
+  sessionChanged, subscribeJournalDraft,
+} from "@/lib/journal-draft";
 
 export function JournalSession({ children }: { children: ReactNode }) {
-  const { user, loading } = useAuth();
+  const { user, loading, draftGeneration = null } = useAuth();
   const { suspended, reverify, retrySession } = useChatSession();
   const [hidden, setHidden] = useState(false);
   const [entered, setEntered] = useState(false);
@@ -42,11 +46,18 @@ export function JournalSession({ children }: { children: ReactNode }) {
     };
   }, [reverify]);
 
-  const atRisk = useSyncExternalStore(subscribeJournalDraft, journalAtRisk, () => false);
+  const writer = user?.$id;
+  const atRisk = useSyncExternalStore(subscribeJournalDraft,
+    () => !!writer && journalAtRisk(writer, draftGeneration), () => false);
+  const pendingRemoval = useSyncExternalStore(subscribeJournalDraft,
+    () => !!user && journalRemovalPending(user.$id, draftGeneration), () => false);
   useEffect(() => {
-    if (!atRisk) return;
+    if (!checking && user?.$id) retryJournalRemoval(user.$id, draftGeneration);
+  }, [checking, user?.$id, draftGeneration]);
+  useEffect(() => {
+    if (!writer || !atRisk) return;
     const navigate = (event: MouseEvent) => {
-      if (event.target instanceof Element && event.target.closest("a[href]") && !confirmJournalNavigation()) {
+      if (event.target instanceof Element && event.target.closest("a[href]") && !confirmJournalNavigation(writer, draftGeneration)) {
         event.preventDefault();
         event.stopPropagation();
       }
@@ -55,14 +66,24 @@ export function JournalSession({ children }: { children: ReactNode }) {
     return () => {
       document.removeEventListener("click", navigate, true);
     };
-  }, [atRisk]);
+  }, [atRisk, writer, draftGeneration]);
 
   // Activity hides the page and its dialog portals without losing unsaved
   // review notes or the selected child. A changed account gets a fresh tree.
   return (
     <>
       {checking && <ChatSessionCheck retry={retrySession} />}
-      {entered && <Activity key={user?.$id} mode={checking ? "hidden" : "visible"}>{children}</Activity>}
+      {entered && (
+        <Activity key={user?.$id} mode={checking ? "hidden" : "visible"}>
+          {user && pendingRemoval && (
+            <aside role="alert" className="sticky top-[var(--app-header-height)] z-40 mx-auto flex max-w-3xl flex-wrap items-center gap-3 rounded-lg border bg-card p-3 text-sm shadow">
+              <p className="min-w-48 flex-1">We couldn’t finish removing a journal draft from this device. It may reappear if you reload.</p>
+              <Button variant="outline" onClick={() => retryJournalRemoval(user.$id, draftGeneration)}>Retry removal</Button>
+            </aside>
+          )}
+          {children}
+        </Activity>
+      )}
     </>
   );
 }

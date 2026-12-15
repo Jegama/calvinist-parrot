@@ -74,6 +74,7 @@ export async function createJournalEntry(
     }
     const entry = {
       id: saved.id, entryDate: saved.entryDate, entryText: saved.entryText, tags: saved.tags,
+      revision: personal ? undefined : saved.heritageOperationId ?? saved.id,
       category: saved.category, gospelConnection: saved.gospelConnection,
       createdAt: saved.createdAt, updatedAt: saved.updatedAt,
       aiOutput: saved.aiOutput ? { call1: saved.aiOutput.call1, call2: saved.aiOutput.call2 } : null,

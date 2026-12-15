@@ -103,6 +103,7 @@ export async function GET(request: Request) {
   return NextResponse.json({
     logs: logs.map((log) => ({
       id: log.id,
+      revision: log.heritageOperationId ?? log.id,
       entryDate: log.entryDate.toISOString(),
       entryText: log.entryText,
       category: log.category,
@@ -212,6 +213,7 @@ export async function POST(request: Request) {
   return reflectionStream(entry, async send => {
     const saved = {
       id: entry.id,
+      revision: entry.heritageOperationId ?? entry.id,
       entryDate: entry.entryDate.toISOString(),
       entryText: entry.entryText,
       category: entry.category,

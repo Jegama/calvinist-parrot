@@ -90,7 +90,7 @@ describe("LogsSection recovery", () => {
       },
     });
     queryClient.setQueryData(
-      ["kids-discipleship", "logs", "child-1"],
+      ["kids-discipleship", "logs", "child-1", "user-1"],
       {
         logs: [partialLog],
         total: 1,
@@ -103,13 +103,13 @@ describe("LogsSection recovery", () => {
     await showChild("child-1");
   });
 
-  async function showChild(memberId: string) {
+  async function showChild(memberId: string, userId = "user-1") {
     await act(async () => {
       root.render(
         <QueryClientProvider client={queryClient}>
           <LogsSection
-            key={memberId}
-            userId="user-1"
+            key={userId + memberId}
+            userId={userId}
             memberId={memberId}
             childName={memberId === "child-1" ? "Sam" : "Morgan"}
           />
@@ -155,7 +155,7 @@ describe("LogsSection recovery", () => {
   }
 
   it("offers the right child’s log after Escape and remount without publishing any fields", { timeout: 10_000 }, async () => {
-    queryClient.setQueryData(["kids-discipleship", "logs", "child-2"], { logs: [] });
+    queryClient.setQueryData(["kids-discipleship", "logs", "child-2", "user-1"], { logs: [] });
     await click("New Log");
     await click("Admonition");
     await write("entryText", longEntry);
@@ -263,6 +263,45 @@ describe("LogsSection recovery", () => {
     expect(container.textContent).not.toContain("Retry reflection");
   });
 
+  it.each(["done", "replay"])("keeps a %s completion over a pending refresh when the next GET fails", async mode => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const key = ["kids-discipleship", "logs", "child-1", "user-1"];
+    const pending = { ...partialLog, id: "new", revision: "new", entryText: longEntry, generationStatus: "pending", aiOutput: null };
+    const complete = {
+      ...pending, tags: ["ready-now"], generationStatus: "complete", aiOutput: { call1: partialCall1, call2: {} },
+    };
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const response = new Response(new ReadableStream({ start(controller) { stream = controller; } }));
+    const send = (event: object) => stream.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n"));
+    vi.mocked(fetch).mockResolvedValueOnce(response).mockRejectedValueOnce(new Error("Offline"));
+    await click("New Log");
+    await write("entryText", longEntry);
+    await click("Save Log");
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    if (mode === "done") {
+      await act(async () => send({ type: "entry_created", entry: pending }));
+      await vi.waitFor(() => expect(container.textContent).toContain(longEntry));
+    }
+    await act(async () => {
+      queryClient.setQueryData(key, { logs: [pending] });
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      send(mode === "done"
+        ? { type: "done", entry: complete, ...complete.aiOutput }
+        : { type: "entry_created", entry: complete, replayed: true });
+      stream.close();
+    });
+    await vi.waitFor(() => expect(queryClient.getQueryState(key)?.status).toBe("error"));
+    expect(queryClient.getQueryData(key)).toMatchObject({ logs: [complete] });
+    await vi.waitFor(() => expect(container.querySelector<HTMLButtonElement>('button[title="Delete log"]')?.disabled).toBe(false));
+    expect(container.textContent).toContain(partialCall1.summary);
+    expect(container.textContent).not.toContain("We couldn’t check");
+    expect(container.textContent).not.toContain("Retry reflection");
+    await poll();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("follows a pending replay by ID outside the first page until the reflection completes", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const entry = { ...partialLog, id: "replayed", entryText: longEntry, generationStatus: "pending" };
@@ -298,7 +337,7 @@ describe("LogsSection recovery", () => {
   it("polls pending rows on reload and offers Retry only on a terminal failure", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const pending = { ...partialLog, generationStatus: "pending", aiOutput: null };
-    queryClient.setQueryData(["kids-discipleship", "logs", "child-2"], { logs: [pending] });
+    queryClient.setQueryData(["kids-discipleship", "logs", "child-2", "user-1"], { logs: [pending] });
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ logs: [{ ...pending, generationStatus: "failed" }] }));
     await showChild("child-2");
     expect(container.textContent).toContain(pendingMessage);
@@ -308,6 +347,26 @@ describe("LogsSection recovery", () => {
     await vi.waitFor(() => expect(container.textContent).toContain("Retry reflection"));
     expect(container.textContent).not.toContain(pendingMessage);
     await poll();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not show a previous account’s pending log while checking the same child for another parent", async () => {
+    const pending = { ...partialLog, generationStatus: "pending", aiOutput: null };
+    queryClient.setQueryData(["kids-discipleship", "logs", "child-2", "user-1"], { logs: [pending] });
+    await showChild("child-2");
+    expect(container.textContent).toContain(pending.entryText);
+    const refreshed = Promise.withResolvers<Response>();
+    vi.mocked(fetch).mockReturnValueOnce(refreshed.promise);
+    await showChild("child-2", "user-2");
+    expect(container.textContent).not.toContain(pending.entryText);
+    expect(container.textContent).not.toContain(pendingMessage);
+    await act(async () => {
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+      refreshed.resolve(Response.json({ logs: [] }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    await vi.waitFor(() => expect(container.textContent).toContain("No logs yet"));
+    expect(vi.mocked(fetch).mock.calls[0][1]?.headers).toEqual(await journalHeaders("user-2"));
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -332,6 +391,50 @@ describe("LogsSection recovery", () => {
     expect(fetch).toHaveBeenCalledTimes(4);
   });
 
+  it("continues checking an already-complete conflict after an offline GET", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ error: "This log already has a complete shepherding reflection." }, { status: 409 }))
+      .mockRejectedValueOnce(new Error("Offline"))
+      .mockResolvedValueOnce(Response.json({ logs: [{
+        ...partialLog, generationStatus: "complete", tags: ["already-complete"], aiOutput: { call1: partialCall1, call2: {} },
+      }] }));
+    await click("Retry reflection");
+    await vi.waitFor(() => expect(container.textContent).toContain("We couldn’t check the reflection yet"));
+    expect(container.textContent).not.toContain("Retry reflection");
+    await poll();
+    await vi.waitFor(() => expect(container.textContent).toContain("already-complete"));
+    expect(container.textContent).not.toContain("Retry reflection");
+    await poll();
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual([
+      "/api/kids-discipleship/logs/log-1/reprocess", logsURL, logsURL,
+    ]);
+    expect(new Headers(vi.mocked(fetch).mock.calls[0][1]?.headers).get("x-parrot-log-revision")).toBe(partialLog.id);
+  });
+
+  it.each([{ revision: "edited-and-reverted" }, { gospelConnection: "Changed" }])(
+    "does not attach delayed retry stages or completion to a changed revision %o",
+    async change => {
+      const key = ["kids-discipleship", "logs", "child-1", "user-1"];
+      const newer = { ...partialLog, ...change, aiOutput: null, generationStatus: "failed" };
+      const retry = Promise.withResolvers<Response>();
+      vi.mocked(fetch).mockReturnValueOnce(retry.promise).mockRejectedValueOnce(new Error("Offline"));
+      await click("Retry reflection");
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        queryClient.setQueryData(key, { logs: [newer] });
+        retry.resolve(new Response([
+          JSON.stringify({ type: "call1_complete", call1: partialCall1 }),
+          JSON.stringify({ type: "call2_complete", call2: {} }),
+          JSON.stringify({ type: "done", entry: partialLog, call1: partialCall1, call2: {} }),
+        ].join("\n")));
+      });
+      await vi.waitFor(() => expect(queryClient.getQueryState(key)?.status).toBe("error"));
+      expect(queryClient.getQueryData(key)).toEqual({ logs: [newer] });
+      expect(container.textContent).not.toContain("Shepherding Reflection");
+    }
+  );
+
   it("drops the replay card if the pending log was deleted", async () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(new Response(JSON.stringify({
@@ -350,7 +453,7 @@ describe("LogsSection recovery", () => {
   });
 
   it("retains a successful retry when its follow-up GET fails", async () => {
-    queryClient.setQueryData(["kids-discipleship", "logs", "child-2"], {
+    queryClient.setQueryData(["kids-discipleship", "logs", "child-2", "user-1"], {
       logs: [{ ...partialLog, generationStatus: "partial" }],
     });
     await showChild("child-2");
@@ -394,7 +497,7 @@ describe("LogsSection recovery", () => {
   });
 
   it("keeps a newly checkpointed reflection when the next stage of a retry fails", async () => {
-    const logsKey = ["kids-discipleship", "logs", "child-1"];
+    const logsKey = ["kids-discipleship", "logs", "child-1", "user-1"];
     await act(async () => {
       queryClient.setQueryData(logsKey, {
         logs: [{ ...partialLog, aiOutput: null }], total: 1, page: 1, limit: 50, totalPages: 1,

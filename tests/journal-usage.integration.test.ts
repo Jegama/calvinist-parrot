@@ -515,11 +515,15 @@ describe.skipIf(!databaseUrl)("structured generation through the HTTP handlers a
     if (stage === "call2") expect(same.log.aiOutput.call1).toEqual(journalResponses.summary);
     const edit = stage === "call1" ? { category: "ADMONITION" } : { entryText: "A different observation." };
     const changed = await editHeritageLog(context, edit);
-    expect(changed.log).toMatchObject({ ...edit, tags: [], aiOutput: null });
+    expect(changed.log).toMatchObject({ ...edit, revision: changed.operationId, tags: [], aiOutput: null });
 
     const before = transport.mock.calls.length;
+    const staleCard = await retryHeritage(submit({}, { "x-parrot-log-revision": (await context.params).id }), context);
+    expect(staleCard.status).toBe(409);
+    expect(transport).toHaveBeenCalledTimes(before);
     const retried = await readEvents(await retryHeritage(request(), context));
     expect(retried.at(-1)?.type).toBe("done");
+    expect(retried.at(-1)?.entry.revision).toBe(changed.operationId);
     const calls = transport.mock.calls.slice(before);
     expect(calls).toHaveLength(2);
     for (const [, init] of calls) {

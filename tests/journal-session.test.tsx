@@ -10,7 +10,7 @@ import { z } from "zod";
 import { JournalSession } from "@/components/journal-session";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { useJournalDraft } from "@/hooks/use-journal-draft";
-import { clearJournalDrafts, journalScope, verifyJournalResponse } from "@/lib/journal-draft";
+import { clearJournalDrafts, journalScope, verifyJournalResponse, writeJournalDraft } from "@/lib/journal-draft";
 import { chatLogoutCookie } from "@/lib/question-draft";
 
 const schema = z.object({ entryText: z.string() });
@@ -36,6 +36,8 @@ function Editor() {
       <button onClick={() => draft.update({ entryText: text })}>Write</button>
       <button onClick={() => draft.update({ entryText: updated })}>Edit</button>
       <button onClick={async () => setRequest((await draft.prepare()).draftId)}>Send</button>
+      <button onClick={async () => (await draft.prepare()).confirm()}>Save</button>
+      <button onClick={draft.discard}>Discard</button>
       <output>{request}</output>
       <button onClick={() => void logout()}>Sign out</button>
       {draft.available && <button onClick={draft.resume}>Resume</button>}
@@ -51,7 +53,7 @@ const click = (label: string) => act(async () => {
 const transition = (name: string) => act(async () => {
   window.dispatchEvent(Object.assign(new Event(name), { persisted: true }));
 });
-const editor = () => document.querySelector("aside");
+const editor = () => document.querySelector<HTMLElement>("body > aside");
 const visit = (away = false) => act(async () => {
   root.render(
     <QueryClientProvider client={client}>
@@ -150,6 +152,88 @@ it("leaves the durable snapshot intact when a changed submission exceeds quota",
   full.mockRestore();
   await click("Write");
   expect(host.textContent).not.toContain("Storage failed");
+});
+
+it.each(["Save", "Discard"])("warns and redacts the local text after a failed %s removal, then retries", async action => {
+  const [key] = Object.keys(window.sessionStorage);
+  const blocked = vi.spyOn(Object.getPrototypeOf(window.sessionStorage), "removeItem").mockImplementation(() => {
+    throw new Error("Storage blocked");
+  });
+  await click(action);
+  await vi.waitFor(() => expect(host.textContent).toContain("Retry removal"));
+  expect(window.sessionStorage.getItem(key)).toBe("");
+  expect(host.textContent).not.toContain("Resume");
+  expect(editor()).toBeNull();
+  blocked.mockRestore();
+  await click("Retry removal");
+  expect(window.sessionStorage.getItem(key)).toBeNull();
+  expect(host.textContent).not.toContain("Retry removal");
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
+});
+
+it("warns before reload while removal and redaction fail and retries for the original account on return", async () => {
+  const [key] = Object.keys(window.sessionStorage);
+  const storage = Object.getPrototypeOf(window.sessionStorage);
+  const blocked = () => { throw new Error("Storage blocked"); };
+  const remove = vi.spyOn(storage, "removeItem").mockImplementation(blocked);
+  const write = vi.spyOn(storage, "setItem").mockImplementation(blocked);
+  await click("Discard");
+  expect(host.textContent).toContain("Retry removal");
+  expect(window.sessionStorage.getItem(key)).toContain(text);
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+  await transition("blur");
+  owner = "partner";
+  await transition("focus");
+  expect(host.textContent).not.toContain("Retry removal");
+  expect(host.textContent).not.toContain("Resume");
+  const warning = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const link = document.createElement("a");
+  link.href = "#other";
+  link.addEventListener("click", event => event.preventDefault());
+  host.append(link);
+  link.click();
+  expect(warning).not.toHaveBeenCalled();
+  link.remove();
+  remove.mockRestore();
+  write.mockRestore();
+  await transition("blur");
+  owner = "author";
+  await transition("focus");
+  expect(host.textContent).not.toContain("Resume");
+  expect(window.sessionStorage.getItem(key)).toBeNull();
+});
+
+it("does not retry a removal over newer writing from another document at the same key", async () => {
+  const [key] = Object.keys(window.sessionStorage);
+  const earlier = JSON.parse(window.sessionStorage.getItem(key)!);
+  const blocked = vi.spyOn(Object.getPrototypeOf(window.sessionStorage), "removeItem").mockImplementation(() => {
+    throw new Error("Storage blocked");
+  });
+  await click("Discard");
+  blocked.mockRestore();
+  const next = JSON.stringify({ ...earlier, fields: { entryText: updated } });
+  window.sessionStorage.setItem(key, next);
+  await click("Retry removal");
+  expect(window.sessionStorage.getItem(key)).toBe(next);
+  expect(host.textContent).not.toContain("Retry removal");
+  await click("Resume");
+  expect(editor()?.textContent).toBe(updated);
+});
+
+it("does not erase unobserved durable text when access returns after an entirely blocked edit", async () => {
+  const key = journalScope({ kind: "annual", userId: owner, memberId: "sam", period: 2026 }, null) + "existing";
+  const storage = Object.getPrototypeOf(window.sessionStorage);
+  const blocked = () => { throw new Error("Storage blocked"); };
+  const get = vi.spyOn(storage, "getItem").mockImplementation(blocked);
+  const set = vi.spyOn(storage, "setItem").mockImplementation(blocked);
+  await act(async () => writeJournalDraft(key, text));
+  get.mockRestore();
+  set.mockRestore();
+  window.sessionStorage.setItem(key, updated);
+  await act(async () => writeJournalDraft(key, text + " after restore"));
+  expect(window.sessionStorage.getItem(key)).toBe(updated);
+  await act(async () => writeJournalDraft(key, null));
+  expect(window.sessionStorage.getItem(key)).toBe(updated);
 });
 
 it("clears all journal surfaces and the memory fallback on confirmed sign-out", async () => {

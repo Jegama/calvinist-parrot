@@ -82,6 +82,11 @@ export async function POST(
     return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
   }
 
+  // A partner may have changed the log since the writer saw this card.
+  const revision = request.headers.get("x-parrot-log-revision");
+  if (revision !== null && revision !== (log.heritageOperationId ?? log.id)) {
+    return NextResponse.json({ error: "This log changed. Check the latest version before retrying." }, { status: 409 });
+  }
   const run = await claimReflectionRetry(log);
   if (run instanceof Response) return run;
   return reflectionStream(run, async send => {
@@ -102,6 +107,7 @@ export async function POST(
       type: "done",
       entry: {
         id: run.id,
+        revision: run.heritageOperationId ?? run.id,
         entryDate: run.entryDate.toISOString(),
         entryText: run.entryText,
         category: run.category,

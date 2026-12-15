@@ -70,20 +70,84 @@ export function readJournalDraft(scope: string, valid?: (value: string, key: str
     const stored = read(key);
     const value = pending && (stored === undefined || pending.previous === undefined || pending.previous === stored)
       ? pending.value : stored;
-    if (value && (!valid || valid(value, key))) return value;
+    if (value && (!valid || valid(value, key))) {
+      // Keep the last known snapshot if storage becomes inaccessible
+      // after recovering a draft in a fresh document.
+      if (valid && value === stored) memory.set(key, { value, previous: value });
+      return value;
+    }
   }
   return null;
 }
 
-export function writeJournalDraft(key: string, value: string | null) {
-  try {
-    if (value === null) window.sessionStorage.removeItem(key);
-    else window.sessionStorage.setItem(key, value);
-    if (value === null) memory.delete(key);
-    else memory.set(key, { value, previous: value });
-  } catch {
-    memory.set(key, { value, previous: read(key) });
+// A failed removal must remain distinguishable from a successful discard.
+// Only erase the exact durable bytes we saw, even after a cached Back.
+function removeDraft(key: string, expected: string | null | undefined) {
+  const stored = read(key);
+  if (stored === undefined) {
+    memory.set(key, { value: null, previous: expected });
+    return;
   }
+  if (stored === null || stored !== expected) {
+    memory.delete(key);
+    return;
+  }
+  try {
+    window.sessionStorage.removeItem(key);
+    memory.delete(key);
+  } catch {
+    // Some browsers still allow replacing the text with an empty value.
+    try {
+      window.sessionStorage.setItem(key, "");
+      memory.set(key, { value: null, previous: "" });
+    } catch {
+      memory.set(key, { value: null, previous: stored });
+    }
+  }
+}
+
+export function writeJournalDraft(key: string, value: string | null) {
+  if (value === null) {
+    // Never adopt an unobserved value as the one to erase. It may have
+    // been written by a newer document while this one lacked access.
+    removeDraft(key, memory.get(key)?.previous);
+  } else {
+    const pending = memory.get(key);
+    // A second document could have written an existing record's draft
+    // during an outage. Keep this edit in memory until it is resolved.
+    if (pending && pending.previous === undefined && read(key)) {
+      memory.set(key, { value, previous: undefined });
+      window.dispatchEvent(new Event(changed));
+      return;
+    }
+    try {
+      window.sessionStorage.setItem(key, value);
+      memory.set(key, { value, previous: value });
+    } catch {
+      const stored = read(key);
+      memory.set(key, { value, previous: stored === undefined ? pending?.previous : stored });
+    }
+  }
+  window.dispatchEvent(new Event(changed));
+}
+
+function writerPrefix(userId: string, generation: string | null) {
+  return prefix + (generation ?? "") + ":[" + JSON.stringify(userId) + ",";
+}
+
+function pendingRemovals(userId: string, generation: string | null) {
+  const start = writerPrefix(userId, generation);
+  return Array.from(memory).filter(([key, item]) => item.value === null && key.startsWith(start));
+}
+
+export function journalRemovalPending(userId: string, generation: string | null) {
+  return pendingRemovals(userId, generation).length > 0;
+}
+
+export function retryJournalRemoval(userId: string, generation: string | null) {
+  const items = pendingRemovals(userId, generation);
+  if (!items.length) return;
+  for (const [key, item] of items) removeDraft(key, item.previous);
   window.dispatchEvent(new Event(changed));
 }
 
@@ -97,12 +161,15 @@ export function onlyInMemory(key: string) {
   return !!item?.value && (item.previous !== item.value || read(key) === undefined);
 }
 
-export function journalAtRisk() {
-  return Array.from(memory.keys()).some(onlyInMemory);
+export function journalAtRisk(userId?: string, generation: string | null = null) {
+  const start = userId ? writerPrefix(userId, generation) : prefix;
+  return Array.from(memory).some(([key, item]) => key.startsWith(start) && (item.value === null || onlyInMemory(key)));
 }
 
-export function confirmJournalNavigation() {
-  return !journalAtRisk() || window.confirm("We couldn’t save this draft. Keep this page open. Leave anyway?");
+export function confirmJournalNavigation(userId: string, generation: string | null) {
+  return !journalAtRisk(userId, generation) || window.confirm(journalRemovalPending(userId, generation)
+    ? "We couldn’t finish removing a journal draft from this device. Leave anyway?"
+    : "We couldn’t save this draft. Keep this page open. Leave anyway?");
 }
 
 export function clearJournalDrafts(keepGeneration: string | null) {

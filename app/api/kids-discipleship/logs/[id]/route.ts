@@ -60,6 +60,7 @@ export async function GET(
   return NextResponse.json({
     log: {
       id: log.id,
+      revision: log.heritageOperationId ?? log.id,
       entryDate: log.entryDate.toISOString(),
       entryText: log.entryText,
       category: log.category,
@@ -175,6 +176,7 @@ export async function PATCH(
   return NextResponse.json({
     log: {
       id: updatedLog.id,
+      revision: updatedLog.heritageOperationId ?? updatedLog.id,
       entryDate: updatedLog.entryDate.toISOString(),
       entryText: updatedLog.entryText,
       category: updatedLog.category,

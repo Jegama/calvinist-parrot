@@ -74,7 +74,8 @@ function HeritageJournal() {
   const [nextPlan, setNextPlan] = useState<string | null>(null);
   const [scrollToAnnualPlan, setScrollToAnnualPlan] = useState(false);
   const nextYear = new Date().getFullYear() + 1;
-  const atRisk = useSyncExternalStore(subscribeJournalDraft, journalAtRisk, () => false);
+  const atRisk = useSyncExternalStore(subscribeJournalDraft,
+    () => !!user && journalAtRisk(user.$id, draftGeneration), () => false);
   const logsRef = useRef<HTMLDivElement>(null);
   const hasScrolledRef = useRef(false);
 
@@ -94,7 +95,7 @@ function HeritageJournal() {
 
   // Handle child selection
   const handleChildSelect = (childId: string) => {
-    if (confirmJournalNavigation()) setActiveChildId(childId);
+    if (user && confirmJournalNavigation(user.$id, draftGeneration)) setActiveChildId(childId);
   };
 
   // Get the active child or default to first
