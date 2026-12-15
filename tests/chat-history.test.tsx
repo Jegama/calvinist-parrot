@@ -1,0 +1,319 @@
+// @vitest-environment jsdom
+import { webcrypto } from "node:crypto";
+import { act, useEffect } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { ChatShell } from "@/components/chat/chat-shell";
+import { useChatList } from "@/hooks/use-chat-list";
+
+const date = "2026-12-13T00:00:00Z";
+const chats = Array.from({ length: 50 }, (_, i) => ({
+  id: String(i), conversationName: i < 2 ? "Psalm 23 part " + i : "Conversation " + i, modifiedAt: date,
+}));
+const fetchHistory = vi.fn<typeof fetch>();
+const reverify = vi.fn();
+let client: QueryClient;
+let container: HTMLDivElement;
+let root: Root;
+let list: ReturnType<typeof useChatList>;
+
+function History({ user }: { user?: string }) {
+  const current = useChatList(user, false, reverify);
+  useEffect(() => { list = current; }, [current]);
+  return (
+    <ChatShell
+      title="New chat" chats={current.chats} history={current.history}
+      onDelete={async id => { await current.deleteChat.mutateAsync(id); }}
+      onRename={async (chatId, conversationName) => { await current.renameChat.mutateAsync({ chatId, conversationName }); }}
+    >Chat</ChatShell>
+  );
+}
+
+const input = () => document.querySelector<HTMLInputElement>('[data-sidebar="input"]')!;
+const trigger = () => container.querySelector<HTMLButtonElement>('[data-sidebar="trigger"]')!;
+const button = (name: string) => [...document.querySelectorAll("button")].find(node => node.textContent?.trim() === name)!;
+const links = () => document.querySelectorAll('[data-sidebar="menu-button"]');
+const text = () => document.body.textContent;
+const search = (value: string, field = input()) => act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const click = (node: HTMLElement) => act(async () => { node.focus(); node.click(); });
+const render = (user: string | undefined = "reader") => act(async () => {
+  root.render(<QueryClientProvider client={client}><History user={user || undefined} /></QueryClientProvider>);
+});
+const wait = async (check: () => void) => vi.waitFor(async () => {
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  check();
+}, { timeout: 5000 });
+const error = () => new Response(null, { status: 503 });
+const guest = (scope: string) => Response.json({ chats }, { headers: { "x-parrot-guest-scope": scope } });
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("crypto", webcrypto);
+  vi.stubGlobal("fetch", fetchHistory);
+  vi.stubGlobal("matchMedia", () => ({ addEventListener() {}, removeEventListener() {} }));
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  client.clear();
+  onlineManager.setOnline(true);
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
+
+it("names the title search, distinguishes first load from an outage and retries the current filter", async () => {
+  const first = Promise.withResolvers<Response>();
+  fetchHistory.mockReturnValueOnce(first.promise).mockResolvedValueOnce(Response.json({ chats }));
+  await render();
+  expect(text()).toContain("Loading conversations…");
+  expect(input().labels?.[0].textContent).toBe("Search chat titles");
+  await search("PSALM 23");
+  await act(async () => { first.resolve(error()); });
+  await wait(() => expect(text()).toContain("We couldn’t load your conversations."));
+  expect(text()).not.toMatch(/No (titles|conversations)/);
+  await click(button("Retry"));
+  await wait(() => expect(links()).toHaveLength(2));
+  expect(input().value).toBe("PSALM 23");
+  expect(document.activeElement).toBe(input());
+  await search("still waters");
+  expect(text()).toContain("No titles match your search.");
+  await click(button("Clear search"));
+  expect(input().value).toBe("");
+  expect(document.activeElement).toBe(input());
+  expect(links()).toHaveLength(50);
+  expect(fetchHistory).toHaveBeenCalledTimes(2);
+});
+
+it.each([false, true])("never substitutes an open transcript for a missing list (upsert after failure %s)", async after => {
+  const first = Promise.withResolvers<Response>();
+  fetchHistory.mockReturnValueOnce(first.promise);
+  await render();
+  if (!after) list.upsertChat(chats[0]);
+  first.resolve(error());
+  await wait(() => expect(text()).toContain("We couldn’t load your conversations."));
+  if (after) list.upsertChat(chats[0]);
+  await wait(() => expect(list.chats).toEqual([]));
+  expect(text()).toContain("We couldn’t load your conversations.");
+});
+
+it("uses the empty state only for a valid list and distinguishes a failed refresh of zero rows", async () => {
+  fetchHistory.mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json({ chats: [] }))
+    .mockResolvedValueOnce(error());
+  await render();
+  await wait(() => expect(button("Retry")).toBeTruthy());
+  await click(button("Retry"));
+  await wait(() => expect(text()).toContain("No conversations yet. Start a chat to see it here."));
+  await search("Psalm 23");
+  expect(text()).not.toContain("No titles match");
+  await act(async () => { await list.refetch(); });
+  await wait(() => expect(text()).toContain("We couldn’t refresh your conversations."));
+  expect(text()).not.toMatch(/No (titles|conversations)/);
+});
+
+it("marks the last good signed-in list after a failed refresh, including after transcript and delete updates", async () => {
+  fetchHistory.mockResolvedValueOnce(Response.json({ chats })).mockResolvedValueOnce(error())
+    .mockResolvedValueOnce(Response.json({ success: true })).mockResolvedValueOnce(error())
+    .mockResolvedValueOnce(Response.json({ chats: chats.slice(1) }));
+  await render();
+  await wait(() => expect(links()).toHaveLength(50));
+  await search("psalm");
+  await click(trigger());
+  await click(trigger());
+  await wait(() => expect(text()).toContain("Showing saved results. We couldn’t refresh your conversations."));
+  expect(links()).toHaveLength(2);
+  await act(async () => {
+    list.upsertChat(chats[1]);
+    await list.deleteChat.mutateAsync("0");
+  });
+  await wait(() => expect(links()).toHaveLength(1));
+  expect(text()).toContain("Showing saved results.");
+  await click(button("Retry"));
+  await wait(() => expect(text()).not.toContain("Showing saved results."));
+  expect(links()).toHaveLength(1);
+  expect(input().value).toBe("psalm");
+});
+
+it("reports offline instead of pausing forever and retries after reconnect", async () => {
+  onlineManager.setOnline(false);
+  fetchHistory.mockRejectedValueOnce(new TypeError("Offline")).mockResolvedValueOnce(Response.json({ chats }));
+  await render();
+  await wait(() => expect(button("Retry")).toBeTruthy());
+  await act(async () => { onlineManager.setOnline(true); });
+  await wait(() => expect(links()).toHaveLength(50));
+});
+
+it("keeps unverified guest titles hidden and clears the filter only when the guest changes", async () => {
+  fetchHistory.mockResolvedValueOnce(guest("one")).mockResolvedValueOnce(error())
+    .mockResolvedValueOnce(guest("one")).mockResolvedValueOnce(guest("two"));
+  await render("");
+  await wait(() => expect(links()).toHaveLength(50));
+  await search("psalm");
+  await act(async () => { await list.refetch(); });
+  await wait(() => expect(button("Retry")).toBeTruthy());
+  expect(links()).toHaveLength(0);
+  expect(text()).not.toContain("Showing saved results");
+  await click(button("Retry"));
+  await wait(() => expect(links()).toHaveLength(2));
+  await act(async () => { await list.refetch(); });
+  await wait(() => expect(input().value).toBe(""));
+});
+
+it("masks a guest rename during an outage and retires late notices after a guest change", async () => {
+  const pending = Promise.withResolvers<Response>();
+  fetchHistory.mockResolvedValueOnce(guest("one")).mockResolvedValueOnce(error())
+    .mockResolvedValueOnce(guest("one")).mockReturnValueOnce(pending.promise)
+    .mockImplementation(async () => Response.json({ chats: [] }, { headers: { "x-parrot-guest-scope": "two" } }));
+  await render("");
+  await wait(() => expect(links()).toHaveLength(50));
+  await search("psalm");
+  await act(async () => {
+    const actions = document.querySelector<HTMLElement>('[aria-label="Actions for Psalm 23 part 0"]')!;
+    actions.focus();
+    actions.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  const rename = () => document.querySelector<HTMLInputElement>('[aria-label="Conversation name"]');
+  await click(document.querySelector<HTMLElement>('[role="menuitem"]')!);
+  await search("Dinner prayers", rename()!);
+  await act(async () => { await list.refetch(); });
+  await wait(() => expect(rename()?.value).toBe(""));
+  expect(rename()?.readOnly).toBe(true);
+  await click([...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(node => node.textContent === "Retry")!);
+  await wait(() => expect(rename()?.value).toBe("Dinner prayers"));
+  expect(input().value).toBe("psalm");
+  await click(button("Rename"));
+  await wait(() => expect(list.renameChat.isPending).toBe(true));
+  await act(async () => { await list.refetch(); });
+  await wait(() => expect(rename()).toBeNull());
+  expect(input().value).toBe("");
+  await act(async () => { pending.resolve(Response.json({ chat: { ...chats[0], conversationName: "Dinner prayers" } })); });
+  await wait(() => expect(list.renameChat.isSuccess).toBe(true));
+  expect(text()).not.toContain("Dinner prayers");
+  expect(text()).not.toContain("Conversation renamed.");
+});
+
+it("rechecks the session instead of mixing titles from a different owner", async () => {
+  fetchHistory.mockResolvedValueOnce(Response.json({ chats }))
+    .mockResolvedValueOnce(new Response(null, { status: 412 })).mockResolvedValueOnce(error());
+  await render();
+  await wait(() => expect(links()).toHaveLength(50));
+  expect(new Headers(fetchHistory.mock.calls[0][1]?.headers).has("x-parrot-draft-scope")).toBe(true);
+  await act(async () => { await list.refetch(); });
+  await wait(() => expect(button("Retry")).toBeTruthy());
+  expect(links()).toHaveLength(0);
+  await act(async () => { await client.invalidateQueries({ queryKey: ["chat-list"] }); });
+  expect(links()).toHaveLength(0);
+  expect(fetchHistory).toHaveBeenCalledTimes(2);
+  await click(button("Retry"));
+  expect(reverify).toHaveBeenCalledOnce();
+});
+
+it.each([true, false])("supersedes an older empty read after a saved new chat (warm %s)", async warm => {
+  const older = Promise.withResolvers<Response>();
+  if (warm) fetchHistory.mockResolvedValueOnce(Response.json({ chats: [] }));
+  fetchHistory.mockReturnValueOnce(older.promise).mockResolvedValueOnce(Response.json({ chats: [chats[0]] }));
+  await render();
+  if (warm) {
+    await wait(() => expect(text()).toContain("No conversations yet"));
+    await click(trigger());
+    await click(trigger());
+  }
+  await wait(() => expect(fetchHistory).toHaveBeenCalledTimes(warm ? 2 : 1));
+  await act(async () => {
+    list.upsertChat({ id: "0", conversationName: chats[0].conversationName });
+    older.resolve(Response.json({ chats: [] }));
+  });
+  await wait(() => expect(list.history.status).toBe("ready"));
+  expect(links()).toHaveLength(1);
+  expect(text()).not.toContain("No conversations yet");
+});
+
+it.each(["PATCH", "DELETE"])("settles %s while offline and only repeats the list read on reconnect", async method => {
+  fetchHistory.mockImplementation(async (_url, init) => {
+    if (!onlineManager.isOnline()) throw new TypeError("Offline");
+    return Response.json({ chats: init?.method ? [] : chats });
+  });
+  await render();
+  await wait(() => expect(links()).toHaveLength(50));
+  onlineManager.setOnline(false);
+  await act(async () => { await list.refetch(); });
+  await wait(() => expect(text()).toContain("Showing saved results."));
+  await act(async () => {
+    if (method === "PATCH") list.renameChat.mutate({ chatId: "0", conversationName: "Another name" });
+    else list.deleteChat.mutate("0");
+  });
+  await wait(() => expect(method === "PATCH" ? list.renameChat.isError : list.deleteChat.isError).toBe(true));
+  await wait(() => expect(button("Retry")).toBeTruthy());
+  expect(links()).toHaveLength(50);
+  expect(text()).toContain("Psalm 23 part 0");
+  await act(async () => { onlineManager.setOnline(true); });
+  await wait(() => expect(list.history.status).toBe("ready"));
+  expect(fetchHistory.mock.calls.filter(([, options]) => options?.method === method)).toHaveLength(1);
+});
+
+it.each(["rename", "delete"])("preserves both rows when a %s fails during another title change", async action => {
+  const write = Promise.withResolvers<Response>();
+  fetchHistory.mockResolvedValueOnce(Response.json({ chats: chats.slice(0, 2) }))
+    .mockReturnValueOnce(write.promise).mockResolvedValueOnce(error());
+  await render();
+  await wait(() => expect(links()).toHaveLength(2));
+  await act(async () => {
+    if (action === "rename") list.renameChat.mutate({ chatId: "0", conversationName: "Unconfirmed" });
+    else list.deleteChat.mutate("0");
+  });
+  await wait(() => expect(fetchHistory).toHaveBeenCalledTimes(2));
+  await act(async () => {
+    list.upsertChat({ ...chats[1], conversationName: "An updated title", modifiedAt: "2026-12-14T00:00:00Z" });
+    write.resolve(error());
+  });
+  await wait(() => expect(text()).toContain("Showing saved results."));
+  expect(text()).toContain("An updated title");
+  expect(text()).toContain("Psalm 23 part 0");
+  expect(text()).not.toContain("Unconfirmed");
+  expect(links()).toHaveLength(2);
+});
+
+it("compares transcript dates with the confirmed rename during a refresh outage", async () => {
+  const renamed = { ...chats[0], conversationName: "Dinner prayers", modifiedAt: "2026-12-14T12:00:00Z" };
+  fetchHistory.mockResolvedValueOnce(Response.json({ chats: [chats[0]] }))
+    .mockResolvedValueOnce(Response.json({ chat: renamed })).mockResolvedValueOnce(error());
+  await render();
+  await wait(() => expect(links()).toHaveLength(1));
+  await act(async () => { await list.renameChat.mutateAsync({ chatId: "0", conversationName: renamed.conversationName }); });
+  await search("dinner");
+  await wait(() => expect(button("Retry")).toBeTruthy());
+  await act(async () => { list.upsertChat(chats[0]); });
+  expect(list.chats).toEqual([renamed]);
+  expect(links()).toHaveLength(1);
+  expect(text()).toContain("Showing saved results.");
+  await act(async () => { list.upsertChat({ ...renamed, conversationName: "Breakfast", modifiedAt: "2026-12-14T12:01:00Z" }); });
+  await wait(() => expect(text()).toContain("No titles match your search."));
+  await click(button("Clear search"));
+  expect(text()).toContain("Breakfast");
+});
+
+it.each([360, 1280])("returns focus to History on Escape at width %i", async width => {
+  vi.stubGlobal("innerWidth", width);
+  fetchHistory.mockImplementation(async () => Response.json({ chats }));
+  await render();
+  if (width < 768) await click(trigger());
+  await wait(() => expect(input()).toBeTruthy());
+  expect(trigger().getAttribute("aria-label")).toBe("History");
+  expect(trigger().getAttribute("aria-expanded")).toBe("true");
+  await act(async () => {
+    input().focus();
+    input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await wait(() => expect(document.activeElement).toBe(trigger()));
+  expect(trigger().getAttribute("aria-expanded")).toBe("false");
+  if (width >= 768) expect(input().closest("[inert]")).not.toBeNull();
+});

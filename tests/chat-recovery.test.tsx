@@ -101,8 +101,13 @@ async function navigate(page: "home" | "conversation" | "away", client: QueryCli
     );
     root.render(strict ? <StrictMode>{app}</StrictMode> : app);
   });
-  // Flush TanStack Query's scheduled update of the guest list.
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  // The account list also awaits Web Crypto before sending its request.
+  // Let that work finish before scripting the next response (e.g. logout).
+  // Some guest cases deliberately hold the list response open.
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    if (user) expect(client.isFetching({ queryKey: ["chat-list"] })).toBe(0);
+  });
 }
 function saved(body: SendChatMessageRequest): ChatMessageRecord {
   return { id: body.messageId!, sender: "user", content: body.message, requestId: body.requestId };
@@ -110,6 +115,7 @@ function saved(body: SendChatMessageRequest): ChatMessageRecord {
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("crypto", webcrypto);
   const localStorage = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => localStorage.get(key) ?? null,
@@ -487,7 +493,6 @@ it("checks a returning account once in Strict Mode and restores its draft during
 });
 
 it("defers an initial reply on a changed chat route until the current account is verified", async () => {
-  vi.stubGlobal("crypto", webcrypto);
   const client = newClient();
   user = "account-one";
   await visit("conversation", client);
@@ -607,11 +612,11 @@ it.each(["home", "conversation"] as const)("masks a cached %s until its owner is
   await act(async () => { session.resolve(Response.json({ authenticated: false })); });
   expect(container.querySelector("textarea")?.value || "").toBe("");
   expect(container.textContent).not.toContain("Private transcript");
-  await act(async () => {
-    lookup.resolve();
-    await new Promise(resolve => setTimeout(resolve, 5));
+  await act(async () => { lookup.resolve(); });
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(editor().value).toBe(longQuestion);
   });
-  expect(editor().value).toBe(longQuestion);
   expect(container.textContent).toContain("Keep this tab open");
 
   await transition("pagehide");
@@ -623,10 +628,12 @@ it.each(["home", "conversation"] as const)("masks a cached %s until its owner is
       url === endpoint ? new Response(null, { status: 403 }) : request(url, options));
   }
   await transition("pageshow");
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    if (page === "conversation") expect(container.textContent).toContain("do not have access");
+    else expect(editor().disabled).toBe(false);
+  });
   expectHidden();
-  if (page === "conversation") expect(container.textContent).toContain("do not have access");
-  else expect(editor().disabled).toBe(false);
 });
 
 it.each(["home", "conversation"] as const)("preserves unsaved %s account edits through a failed auth check on Back", async page => {
@@ -787,7 +794,7 @@ it.each(["home", "conversation"] as const)("preserves a newer short edit on Back
   if (page === "home") expect(router.push).toHaveBeenCalledOnce();
 });
 
-it("ignores an old guest's late optimistic rollback after returning under a new cookie", async () => {
+it("ignores an old guest’s late deletion failure after returning under a new cookie", async () => {
   const client = newClient();
   history = () => Response.json({
     chats: [{ id: "private", conversationName: "Previous title", modifiedAt: timestamp }],
@@ -843,7 +850,6 @@ it.each([true, false])("keeps later edits while creating a chat through a same-g
 });
 
 it.each([true, false])("rechecks a changed session before allowing a fresh creation (initial account %s)", async signedIn => {
-  vi.stubGlobal("crypto", webcrypto);
   user = signedIn ? "account-one" : null;
   history = () => Response.json({
     chats: [{ id: "old", conversationName: "Old title", modifiedAt: timestamp }],
@@ -947,10 +953,17 @@ it.each([true, false])("checks a lost logout response before clearing tab drafts
   const [draft] = Object.keys(window.sessionStorage);
   const saved = window.sessionStorage.getItem(draft);
   expect(saved).toContain("Private draft");
-  transport.mockRejectedValueOnce(new TypeError("Dropped logout response"));
+  const request = transport.getMockImplementation()!;
+  transport.mockClear().mockImplementation(async (url, init) => {
+    if (url === "/api/auth/logout") throw new TypeError("Dropped logout response");
+    return request(url, init);
+  });
   if (!signedIn) user = null;
   await act(async () => button("Sign out")!.click());
-  expect(transport).toHaveBeenLastCalledWith("/api/auth/me", expect.objectContaining({ cache: "no-store" }));
+  expect(transport.mock.calls.filter(([url]) => String(url).startsWith("/api/auth/"))).toEqual([
+    ["/api/auth/logout", expect.objectContaining({ method: "POST" })],
+    ["/api/auth/me", expect.objectContaining({ cache: "no-store" })],
+  ]);
   if (signedIn) {
     expect(broadcast).not.toHaveBeenCalled();
     expect(document.cookie).not.toContain(chatLogoutCookie);

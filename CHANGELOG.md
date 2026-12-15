@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.4.2 — December 15, 2026
+
+- Chat history now explains when conversations are loading or unavailable. Retry a failed refresh without losing your search, and keep seeing saved results for the same account. Search chat titles or clear the filter to see all conversations. [#206](https://github.com/Jegama/calvinist-parrot/pull/206)
+- The larger History button is easier to tap. Close the drawer or press Escape to return focus to History.
+
 ## 4.4.1 — December 15, 2026
 
 - Open Personal Journal entries and Prayer Tracker family cards by keyboard. Closing the details returns focus to the title. Search your journal by title or entry text and keep your search while reading. Recent focus now explains its 30-day window. [#205](https://github.com/Jegama/calvinist-parrot/pull/205)

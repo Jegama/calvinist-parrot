@@ -3,9 +3,9 @@
 import * as React from "react";
 import type { CSSProperties } from "react";
 import Link from "next/link";
-import { MoreHorizontal, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { MoreHorizontal, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 
-import type { ChatSummary } from "@/hooks/use-chat-list";
+import type { ChatHistory, ChatSummary } from "@/hooks/use-chat-list";
 import { chatTitleMatches, groupChatsByDate } from "@/lib/chat-list";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,6 +23,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { SheetClose } from "@/components/ui/sheet";
 import {
   Sidebar,
   SidebarContent,
@@ -35,10 +36,12 @@ import {
   SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from "@/components/ui/sidebar";
 
 interface AppSidebarProps extends React.ComponentProps<typeof Sidebar> {
   chats: ChatSummary[];
+  history: ChatHistory;
   currentChatId?: string;
   onDelete: (chatId: string) => Promise<void>;
   onRename: (chatId: string, conversationName: string) => Promise<void>;
@@ -52,6 +55,7 @@ type PendingAction =
 
 export function AppSidebar({
   chats,
+  history,
   currentChatId,
   onDelete,
   onRename,
@@ -65,6 +69,18 @@ export function AppSidebar({
   const [renameValue, setRenameValue] = React.useState("");
   const [isSaving, setIsSaving] = React.useState(false);
   const [announcement, setAnnouncement] = React.useState("");
+  const searchId = React.useId();
+  const search = React.useRef<HTMLInputElement>(null);
+  const { isMobile, open, openMobile } = useSidebar();
+  const visible = isMobile ? openMobile : open;
+  const wasVisible = React.useRef(visible);
+
+  // The list is loaded by the page, even with the drawer closed. Refresh
+  // a cached result on opening, without restarting an in-flight lookup.
+  React.useEffect(() => {
+    if (visible && !wasVisible.current && history.status === "ready") history.retry();
+    wasVisible.current = visible;
+  }, [visible, history]);
   const locale =
     typeof navigator === "undefined" ? "en" : navigator.language || "en";
 
@@ -76,6 +92,15 @@ export function AppSidebar({
     [chats, locale, query],
   );
   const groups = React.useMemo(() => groupChatsByDate(visibleChats), [visibleChats]);
+  const failed = history.status === "error" || history.status === "stale";
+  const unverified = history.status === "loading" || history.status === "error";
+  const notice = {
+    loading: "Loading conversations…",
+    refreshing: "Refreshing saved results…",
+    error: "We couldn’t load your conversations.",
+    stale: chats.length ? "Showing saved results. We couldn’t refresh your conversations." : "We couldn’t refresh your conversations.",
+    ready: chats.length ? "" : "No conversations yet. Start a chat to see it here.",
+  }[history.status];
   const dateFormatter = React.useMemo(
     () => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }),
     [locale],
@@ -90,31 +115,31 @@ export function AppSidebar({
   } as CSSProperties;
 
   const openRename = (chat: ChatSummary) => {
+    setAnnouncement("");
     setRenameValue(chat.conversationName);
     setPendingAction({ type: "rename", chat });
   };
 
   const finishAction = async () => {
-    if (!pendingAction) return;
+    if (!pendingAction || isSaving || announcement || unverified) return;
     setIsSaving(true);
     try {
       if (pendingAction.type === "rename") {
         const name = renameValue.trim();
         if (!name) return;
         await onRename(pendingAction.chat.id, name);
-        setAnnouncement(`Renamed conversation to ${name}.`);
+        setAnnouncement("Conversation renamed.");
       } else {
         await onDelete(pendingAction.chat.id);
         onDeleted?.(pendingAction.chat.id);
         setAnnouncement("Conversation deleted.");
       }
       setPendingAction(null);
-    } catch (error) {
-      console.error("Conversation action failed:", error);
+    } catch {
       setAnnouncement(
         pendingAction.type === "rename"
-          ? "The conversation could not be renamed."
-          : "The conversation could not be deleted.",
+          ? "We couldn’t confirm the rename. Check history before trying again."
+          : "We couldn’t confirm the deletion. Check history before trying again.",
       );
     } finally {
       setIsSaving(false);
@@ -128,28 +153,61 @@ export function AppSidebar({
         className={`${className ?? ""} transition-[top,height] duration-200 motion-reduce:transition-none`}
         style={mergedStyle}
       >
-        <SidebarHeader className="gap-3 p-3">
-          <Button asChild className="w-full justify-start">
-            <Link href="/" prefetch={false}>
-              <Plus className="h-4 w-4" />
-              New chat
-            </Link>
-          </Button>
+        <SidebarHeader className="gap-1 p-3">
+          <div className="flex gap-2">
+            <Button asChild className="min-h-11 flex-1 justify-start">
+              <Link href="/" prefetch={false}>
+                <Plus className="h-4 w-4" />
+                New chat
+              </Link>
+            </Button>
+            {isMobile && (
+              <SheetClose asChild>
+                <Button variant="ghost" size="icon" className="size-11" aria-label="Close history">
+                  <X />
+                </Button>
+              </SheetClose>
+            )}
+          </div>
+          <div className="flex min-h-11 items-center justify-between gap-1">
+            <label htmlFor={searchId} className="text-sm font-medium">Search chat titles</label>
+            {query && (
+              <Button type="button" variant="ghost" size="sm" className="min-h-11 px-1" onClick={() => {
+                setQuery("");
+                search.current?.focus();
+              }}>
+                Clear search
+              </Button>
+            )}
+          </div>
           <div className="relative">
             <Search
               aria-hidden="true"
               className="pointer-events-none absolute inset-s-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
             />
             <SidebarInput
+              id={searchId}
+              ref={search}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search conversations"
-              aria-label="Search conversations"
-              className="h-10 bg-input-bg ps-8"
+              className="h-11 bg-input-bg ps-8"
             />
           </div>
+          <div role="status" className="text-sm empty:hidden">
+            {notice}
+            {chats.length > 0 && visibleChats.length === 0 && <p>No titles match your search.</p>}
+          </div>
+          {failed && (
+            <Button type="button" variant="outline" className="min-h-11" onClick={() => {
+              search.current?.focus();
+              history.retry();
+            }}>
+              Retry
+            </Button>
+          )}
         </SidebarHeader>
-        <SidebarContent>
+        {/* In landscape the warning can fill the panel. Scroll it with the results. */}
+        <SidebarContent className="[@media(max-height:32rem)]:flex-none [@media(max-height:32rem)]:overflow-visible">
           {groups.map((group) => (
             <SidebarGroup key={group.key} className="pt-1">
               <SidebarGroupLabel className="font-semibold">
@@ -201,7 +259,10 @@ export function AppSidebar({
                           )}
                           <DropdownMenuItem
                             className="whitespace-normal text-destructive focus:text-destructive"
-                            onSelect={() => setPendingAction({ type: "delete", chat })}
+                              onSelect={() => {
+                                setAnnouncement("");
+                                setPendingAction({ type: "delete", chat });
+                              }}
                           >
                             <Trash2 className="h-4 w-4" />
                             Delete
@@ -214,11 +275,6 @@ export function AppSidebar({
               </SidebarGroupContent>
             </SidebarGroup>
           ))}
-          {visibleChats.length === 0 ? (
-            <p className="px-4 py-6 text-sm text-muted-foreground">
-              {query ? "No conversations match your search." : "Your conversations will appear here."}
-            </p>
-          ) : null}
         </SidebarContent>
       </Sidebar>
 
@@ -228,7 +284,10 @@ export function AppSidebar({
           if (!open && !isSaving) setPendingAction(null);
         }}
       >
-        <DialogContent>
+        <DialogContent onCloseAutoFocus={event => {
+          event.preventDefault();
+          search.current?.focus();
+        }}>
           <DialogHeader>
             <DialogTitle>
               {pendingAction?.type === "rename"
@@ -244,7 +303,8 @@ export function AppSidebar({
           {pendingAction?.type === "rename" ? (
             <Input
               autoFocus
-              value={renameValue}
+              value={unverified ? "" : renameValue}
+              readOnly={unverified || isSaving}
               onChange={(event) => setRenameValue(event.target.value)}
               maxLength={120}
               aria-label="Conversation name"
@@ -257,6 +317,8 @@ export function AppSidebar({
               }}
             />
           ) : null}
+          {unverified && <p role="status" className="text-sm">{notice}</p>}
+          {announcement && <p role="alert" className="text-sm">{announcement}</p>}
           <DialogFooter className="gap-2">
             <Button
               type="button"
@@ -266,12 +328,15 @@ export function AppSidebar({
             >
               Cancel
             </Button>
+            {history.status === "error" && !isSaving && (
+              <Button type="button" onClick={history.retry}>Retry</Button>
+            )}
             <Button
               type="button"
               variant={pendingAction?.type === "delete" ? "destructive" : "default"}
               onClick={() => void finishAction()}
               disabled={
-                isSaving ||
+                unverified || isSaving || !!announcement ||
                 (pendingAction?.type === "rename" && !renameValue.trim())
               }
             >
@@ -285,7 +350,7 @@ export function AppSidebar({
         </DialogContent>
       </Dialog>
       <p className="sr-only" aria-live="polite">
-        {announcement}
+        {!pendingAction && announcement}
       </p>
     </>
   );

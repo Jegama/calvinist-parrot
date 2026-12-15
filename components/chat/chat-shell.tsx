@@ -9,11 +9,12 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from "@/components/ui/sidebar";
-import type { ChatSummary } from "@/hooks/use-chat-list";
+import type { ChatHistory, ChatSummary } from "@/hooks/use-chat-list";
 import { cn } from "@/lib/utils";
 
 type ChatShellProps = {
   chats: ChatSummary[];
+  history: ChatHistory;
   currentChatId?: string;
   title: ReactNode;
   toolbarEnd?: ReactNode;
@@ -26,6 +27,7 @@ type ChatShellProps = {
 
 export function ChatShell({
   chats,
+  history,
   currentChatId,
   title,
   toolbarEnd,
@@ -40,7 +42,9 @@ export function ChatShell({
       style={{ minHeight: "calc(100vh - var(--app-header-height))" }}
     >
       <AppSidebar
+        key={history.ownerKey}
         chats={chats}
+        history={history}
         currentChatId={currentChatId}
         onDelete={onDelete}
         onRename={onRename}
@@ -49,7 +53,7 @@ export function ChatShell({
       <SidebarInset className="h-[calc(100vh-var(--app-header-height))] min-h-[calc(100vh-var(--app-header-height))] overflow-hidden bg-transparent!">
         <div className="flex h-full min-h-0 flex-col">
           <header className="z-20 flex min-h-14 shrink-0 items-center gap-2 border-b border-sidebar-border bg-card/95 px-3 py-2 shadow-[0_2px_8px_hsl(var(--foreground)/0.06)] backdrop-blur-sm supports-backdrop-filter:bg-card/85 sm:px-4">
-            <SidebarTrigger className="shrink-0" />
+            <SidebarTrigger aria-label="History" title="History" className="size-11 shrink-0" />
             <Separator orientation="vertical" className="h-5" />
             <div className="min-w-0 flex-1">
               <h1

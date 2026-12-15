@@ -25,14 +25,14 @@ export default function MainChatPage() {
   return <NewChat key={user ? `user:${user.$id}` : "guest"} userId={user?.$id} loading={loading} {...session} />;
 }
 
-function NewChat({ userId, loading, suspended, retrySession }: { userId?: string; loading: boolean } & ReturnType<typeof useChatSession>) {
+function NewChat({ userId, loading, suspended, retrySession, reverify }: { userId?: string; loading: boolean } & ReturnType<typeof useChatSession>) {
   const router = useRouter();
   const { refresh, draftGeneration } = useAuth();
   const queryClient = useQueryClient();
   const [sessionChanged, setSessionChanged] = useState(false);
   const {
-    chats, guestScope, isLoading, createChat, upsertChat, renameChat, deleteChat,
-  } = useChatList(userId, loading || sessionChanged || suspended);
+    chats, history, guestScope, isLoading, createChat, upsertChat, renameChat, deleteChat,
+  } = useChatList(userId, loading || sessionChanged || suspended, reverify);
 
   const key = loading || sessionChanged || suspended ? null : questionDraftKey(userId, guestScope, undefined, draftGeneration);
   const { restore, begin, settle, status, setStatus, composer, attempt } = useQuestionDraft(suspended);
@@ -153,7 +153,8 @@ function NewChat({ userId, loading, suspended, retrySession }: { userId?: string
   if (suspended) return <ChatSessionCheck retry={retrySession} />;
   return (
     <ChatShell
-      chats={loading || sessionChanged ? [] : chats}
+      chats={chats}
+      history={history}
       title="New chat"
       onDeleted={id => setSavedChat(current => current?.id === id ? null : current)}
       onDelete={(chatId) =>

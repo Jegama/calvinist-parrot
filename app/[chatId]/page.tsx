@@ -93,19 +93,22 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
   const { setConfig: setHeaderConfig } = useHeaderConfig();
   const {
     chats,
+    history,
     invalidate: invalidateChatList,
     upsertChat,
-    removeChat,
     renameChat,
     deleteChat,
-  } = useChatList(accountId, authLoading);
+  } = useChatList(accountId, authLoading, reverify);
   const { restore, settle, begin, composer, setStatus, status, attempt: pending } = useQuestionDraft(suspended);
 
   const [chat, setChat] = useState<Chat | null>(null);
   const checkingOwner = useRef(false);
+  const summary = chats.find(item => item.id === params.chatId);
   const readOnly = chat?.id === params.chatId
     ? chat.startedViaMcp
-    : chats.find(summary => summary.id === params.chatId)?.startedViaMcp;
+    : summary?.startedViaMcp;
+  const title = chat && summary && Date.parse(summary.modifiedAt) > Date.parse(chat.modifiedAt)
+    ? summary.conversationName : chat?.conversationName;
   const canWrite = !authLoading && chat?.id === params.chatId && !chat.startedViaMcp && Boolean(accountId || chat.guestScope);
   const [replyTarget, setReplyTarget] = useState<{ messageId: string; operation: string } | null>(null);
   const pendingVisibility = useRef<{ chatId: string; operation: string } | null>(null);
@@ -729,6 +732,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
     <>
       <ChatShell
         chats={chats}
+        history={history}
         currentChatId={params.chatId}
         title={
           isLoading ? (
@@ -737,7 +741,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
               aria-label="Loading conversation"
             />
           ) : (
-            chat?.conversationName || "Conversation"
+            title || "Conversation"
           )
         }
         toolbarEnd={
@@ -772,7 +776,6 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
             })
         }
         onDeleted={(chatId) => {
-          removeChat(chatId);
           if (chatId === params.chatId) router.push("/");
         }}
       >

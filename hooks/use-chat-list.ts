@@ -3,31 +3,41 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { z } from "zod";
 import { useAuth } from "@/hooks/use-auth";
 import type { CreateChatRequest } from "@/lib/api/contracts/chat";
 import { accountDraftScope } from "@/lib/question-draft";
 
 export class ChatSessionChanged extends Error {}
 
-export type ChatSummary = {
-  id: string;
-  conversationName: string;
-  modifiedAt: string;
-  startedViaMcp?: boolean;
+const chatSummary = z.object({
+  id: z.string().min(1),
+  conversationName: z.string(),
+  modifiedAt: z.string().refine(date => Number.isFinite(Date.parse(date))),
+  startedViaMcp: z.boolean().optional(),
+});
+export type ChatSummary = z.infer<typeof chatSummary>;
+export type ChatHistory = {
+  status: "loading" | "refreshing" | "ready" | "error" | "stale";
+  ownerKey: string;
+  retry: () => void;
 };
 
 type ChatList = { chats: ChatSummary[]; guestScope: string | null };
 
-async function loadChats(): Promise<ChatList> {
-  const response = await fetch("/api/user-chats");
+async function loadChats(userId: string | undefined, signal: AbortSignal): Promise<ChatList> {
+  const response = await fetch("/api/user-chats", {
+    headers: userId ? { "x-parrot-draft-scope": await accountDraftScope(userId) } : {},
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+  });
+  if (response.status === 412) throw new ChatSessionChanged();
   if (!response.ok) {
     throw new Error("Failed to load chats");
   }
-  const json = (await response.json()) as { chats?: ChatSummary[] };
-  return {
-    chats: Array.isArray(json.chats) ? json.chats : [],
-    guestScope: response.headers.get("x-parrot-guest-scope"),
-  };
+  const guestScope = response.headers.get("x-parrot-guest-scope");
+  if (userId ? guestScope : !guestScope) throw new ChatSessionChanged();
+  const json = await response.json();
+  return { chats: chatSummary.array().parse(json?.chats), guestScope };
 }
 
 // Keep the check above the actor-keyed editor. A fresh page already has an
@@ -90,7 +100,7 @@ export function useChatSession() {
   return { suspended: Boolean(restoration), reverify, retrySession: restoration === "failed" ? reverify : undefined };
 }
 
-export function useChatList(userId?: string, authLoading = false) {
+export function useChatList(userId: string | undefined, authLoading: boolean, reverify: () => void) {
   // A new mount cannot know whether the opaque guest cookie has changed.
   // Never seed its sidebar from another mount's anonymous cache.
   const [guestKey] = useState(() => `guest:${crypto.randomUUID()}`);
@@ -98,25 +108,29 @@ export function useChatList(userId?: string, authLoading = false) {
   const queryClient = useQueryClient();
   const queryKey = useMemo(() => ["chat-list", actorKey], [actorKey]);
 
-  const query = useQuery({
+  const query = useQuery<ChatList>({
     queryKey,
-    enabled: !authLoading,
-    queryFn: () => loadChats(),
+    // Once a read confirms a changed owner, only a new session check
+    // may re-enable this list. A later outage must not expose it again.
+    enabled: current => !authLoading && !(current.state.error instanceof ChatSessionChanged),
+    queryFn: ({ signal }) => loadChats(userId, signal),
+    // Report offline reads instead of leaving History paused on its spinner.
+    networkMode: "always",
+    refetchOnReconnect: current => current.state.fetchFailureCount ? "always" : true,
+    retryDelay: 250,
+    ...(userId && { retry: false }),
     staleTime: userId ? 1000 * 60 * 10 : 0,
     ...(!userId && { gcTime: 0 }),
   });
 
   const updateChats = useCallback((update: (chats: ChatSummary[]) => ChatSummary[]) => {
-    // A transcript upsert is not proof of sidebar ownership. A manual
-    // setQueryData would also turn a failed refetch back into a success.
-    if (!userId) {
-      const state = queryClient.getQueryState<ChatList>(queryKey);
-      if (state?.status !== "success" || state.fetchStatus !== "idle" || !state.data?.guestScope) return;
-    }
-    queryClient.setQueryData<ChatList>(queryKey, (current) => ({
-      guestScope: current?.guestScope ?? null,
-      chats: update(current?.chats ?? []),
-    }));
+    // One transcript cannot seed a missing list or verify guest ownership.
+    const state = queryClient.getQueryState<ChatList>(queryKey);
+    if (!state?.data || state.error instanceof ChatSessionChanged) return;
+    if (!userId && (state.status !== "success" || state.fetchStatus !== "idle" || !state.data.guestScope)) return;
+    queryClient.setQueryData<ChatList>(queryKey, {
+      ...state.data, chats: update(state.data.chats),
+    }, { updatedAt: state.dataUpdatedAt });
   }, [queryClient, queryKey, userId]);
 
   const upsertChat = useCallback(
@@ -127,6 +141,8 @@ export function useChatList(userId?: string, authLoading = false) {
       updateChats((current) => {
         const existingIndex = current.findIndex((item) => item.id === chat.id);
         if (existingIndex !== -1) {
+          // An older transcript can arrive after a confirmed rename.
+          if (chat.modifiedAt && Date.parse(chat.modifiedAt) < Date.parse(current[existingIndex].modifiedAt)) return current;
           const next = current.slice();
           next[existingIndex] = {
             ...next[existingIndex],
@@ -143,8 +159,15 @@ export function useChatList(userId?: string, authLoading = false) {
           ...current,
         ];
       });
+      // A create, branch or streamed title has no server timestamp. A
+      // history lookup begun before that write can still return the old
+      // list, even the initial empty result. Supersede just that lookup.
+      if (!chat.modifiedAt && queryClient.getQueryState(queryKey)?.fetchStatus === "fetching") {
+        void queryClient.cancelQueries({ queryKey });
+        void queryClient.invalidateQueries({ queryKey });
+      }
     },
-    [updateChats],
+    [queryClient, queryKey, updateChats],
   );
 
   const removeChat = useCallback(
@@ -185,19 +208,10 @@ export function useChatList(userId?: string, authLoading = false) {
     },
   });
 
-  const optimisticUpdate = async (update: (chats: ChatSummary[]) => ChatSummary[]) => {
-    const previous = queryClient.getQueryData<ChatList>(queryKey);
-    await queryClient.cancelQueries({ queryKey });
-    if (!previous || previous !== queryClient.getQueryData(queryKey)) return;
-    updateChats(update);
-    const optimistic = queryClient.getQueryData(queryKey);
-    return () => {
-      // Never roll a previous owner's list over a fresh verification.
-      if (optimistic === queryClient.getQueryData(queryKey)) queryClient.setQueryData(queryKey, previous);
-    };
-  };
-
+  // Do not queue actions on saved rows for a later reconnect. Use the
+  // write receipt to update that row even if the next list read fails.
   const renameMutation = useMutation({
+    networkMode: "always",
     mutationFn: async ({
       chatId,
       conversationName,
@@ -207,41 +221,63 @@ export function useChatList(userId?: string, authLoading = false) {
     }) => {
       const response = await fetch("/api/user-chats", {
         method: "PATCH",
+        signal: AbortSignal.timeout(15_000),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ chatId, conversationName }),
       });
       if (!response.ok) throw new Error("Failed to rename conversation");
-      return (await response.json()) as { chat: ChatSummary };
+      const chat = chatSummary.parse((await response.json()).chat);
+      if (chat.id !== chatId) throw new Error("Could not confirm rename");
+      return { chat };
     },
-    onMutate: ({ chatId, conversationName }) => optimisticUpdate((current) =>
-      current.map((chat) =>
-        chat.id === chatId
-          ? { ...chat, conversationName, modifiedAt: new Date().toISOString() }
-          : chat,
-      ),
+    onSuccess: ({ chat }) => updateChats(current =>
+      current.map(item => item.id === chat.id ? { ...item, ...chat } : item),
     ),
-    onError: (_error, _variables, rollback) => rollback?.(),
-    onSettled: () => queryClient.invalidateQueries({ queryKey }),
+    onSettled: invalidate,
   });
 
   const deleteMutation = useMutation({
+    networkMode: "always",
     mutationFn: async (chatId: string) => {
       const params = new URLSearchParams({ chatId });
       const response = await fetch(`/api/user-chats?${params.toString()}`, {
         method: "DELETE",
+        signal: AbortSignal.timeout(15_000),
       });
-      if (!response.ok) throw new Error("Failed to delete conversation");
+      if (!response.ok || (await response.json()).success !== true) throw new Error("Failed to delete conversation");
       return chatId;
     },
-    onMutate: (chatId) => optimisticUpdate(current => current.filter(chat => chat.id !== chatId)),
-    onError: (_error, _chatId, rollback) => rollback?.(),
-    onSettled: () => queryClient.invalidateQueries({ queryKey }),
+    onSuccess: removeChat,
+    onSettled: invalidate,
   });
 
-  // Stale data stays "successful" through background attempts, pauses and retries.
-  const verified = Boolean(userId) || (query.data?.guestScope && query.isSuccess && query.fetchStatus === "idle");
+  // A signed-in list can survive an outage. A guest cookie can change
+  // between reads, so only show guest titles after a successful check.
+  const changed = query.error instanceof ChatSessionChanged;
+  const verified = !authLoading && !changed && (userId || (query.data?.guestScope && query.isSuccess && query.fetchStatus === "idle"));
+  const saved = verified && query.data;
+  // Keep filters typed during the first lookup. A later guest change
+  // remounts the sidebar so old dialogs and late notices stay behind.
+  const guest = query.data?.guestScope;
+  const [firstGuest, setFirstGuest] = useState(guest);
+  if (guest && !firstGuest) setFirstGuest(guest);
+  // Manual cache writes (e.g. after deleting a chat) clear isError even
+  // though the last list read still failed. Only a fetch resets failureCount.
+  const history: ChatHistory = {
+    status: authLoading || query.isFetching ? saved ? "refreshing" : "loading"
+      : query.failureCount || query.isPaused ? saved ? "stale" : "error"
+      : "ready",
+    ownerKey: guest && guest !== firstGuest ? guest : actorKey,
+    retry: () => {
+      if (changed) return reverify();
+      void query.refetch({ cancelRefetch: false }).then(result => {
+        if (result.error instanceof ChatSessionChanged) reverify();
+      });
+    },
+  };
   return {
-    chats: verified ? query.data?.chats ?? [] : [],
+    history,
+    chats: saved ? saved.chats : [],
     guestScope: verified ? query.data?.guestScope : null,
     isLoading: query.isPending || (!verified && query.isFetching),
     isError: query.isError,

@@ -2,7 +2,7 @@
 
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
-import { chatDraftHeaders } from '@/lib/chat-draft-headers';
+import { chatDraftHeaders, checkChatDraftScope } from '@/lib/chat-draft-headers';
 import { getChatActorId, resolveChatActor } from '@/lib/guest';
 import { z } from 'zod';
 import { browserGuestCannotAccess, browserGuestChatFilter, mcpReadOnlyMessage } from '@/lib/mcp/ownership';
@@ -13,8 +13,9 @@ const renameSchema = z.object({
 });
 
 export async function GET(request: Request) {
-  void request;
   const actor = await resolveChatActor();
+  const mismatch = await checkChatDraftScope(request, actor);
+  if (mismatch) return mismatch;
   const authenticatedUserId = getChatActorId(actor);
 
   const chats = await prisma.chatHistory.findMany({
@@ -22,8 +23,6 @@ export async function GET(request: Request) {
     select: { id: true, conversationName: true, modifiedAt: true, startedViaMcp: true },
     orderBy: { modifiedAt: 'desc' },
   });
-
-  // console.log(chats);
 
   return NextResponse.json({ chats }, { headers: chatDraftHeaders(actor) });
 }

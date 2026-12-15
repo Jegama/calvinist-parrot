@@ -10,7 +10,8 @@ import { POST as continueChat } from "@/app/api/web/shared/continue/route";
 import { GET as transcript } from "@/app/api/web/chats/[chatId]/route";
 import { POST as sendMessage } from "@/app/api/web/chats/[chatId]/messages/route";
 import { POST as branch } from "@/app/api/parrot-chat/branch/route";
-import { DELETE as deleteChat } from "@/app/api/user-chats/route";
+import { DELETE as deleteChat, GET as history } from "@/app/api/user-chats/route";
+import { accountDraftScope } from "@/lib/question-draft";
 import { transferGuestChatsToUser } from "@/lib/chat-transfer";
 
 if (process.env.RUN_DATABASE_INTEGRATION_TESTS === "1") config();
@@ -83,6 +84,18 @@ describe.skipIf(!databaseUrl)("sharing through the web routes and PostgreSQL", (
     await db.chatHistory.deleteMany({ where: { userId: { in: owners } } });
     await db.mcpAccountIdentity.deleteMany({ where: { userId: { in: owners } } });
     await db.$disconnect();
+  });
+
+  it("rejects a history refresh for a different account before returning any chat titles", async () => {
+    signedIn = owner;
+    const read = async (account: string) => history(new Request(endpoint, {
+      headers: { "x-parrot-draft-scope": await accountDraftScope(account) },
+    }));
+    const changed = await read(viewer);
+    expect(changed.status).toBe(412);
+    expect(await changed.text()).not.toContain("private-title");
+    expect(await (await read(owner)).json()).toMatchObject({ chats: [{ id: source, conversationName: "private-title" }] });
+    expect((await history(new Request(endpoint))).status).toBe(200);
   });
 
   it("isolates the owner, freezes and rotates snapshots, and creates independent, replay-safe viewer copies", async () => {
