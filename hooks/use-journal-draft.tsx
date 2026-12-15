@@ -8,14 +8,14 @@ import {
 } from "@/components/ui/dialog";
 import { useAuth } from "@/hooks/use-auth";
 import {
-  journalHeaders, journalScope, onlyInMemory, readJournalDraft, subscribeJournalDraft,
+  journalHeaders, journalPeriods, journalRevisionId, journalScope, onlyInMemory, readJournalDraft, subscribeJournalDraft,
   writeJournalDraft, type JournalScope,
 } from "@/lib/journal-draft";
 import { currentChatLogout } from "@/lib/question-draft";
 
 const record = z.object({ id: z.string(), updatedAt: z.string() });
 type Base = z.infer<typeof record> | null;
-type Draft<T> = { draftId: string; base: Base; fields: T; requestId?: string; submitted?: boolean };
+type Draft<T> = { draftId: string; base: Base; fields: T };
 const warning = "We couldn’t save this draft. Keep this page open.";
 
 function parse<T>(raw: string | null, schema: z.ZodType<Draft<T>>): Draft<T> | null {
@@ -32,7 +32,6 @@ export function useJournalDraft<T extends object>(options: JournalScope & { sche
   const scope = journalScope(options, draftGeneration);
   const schema = useMemo(() => z.object({
     draftId: z.uuid(), base: record.nullable(), fields: options.schema,
-    requestId: z.uuid().optional(), submitted: z.boolean().optional(),
   }), [options.schema]);
   const read = () => readJournalDraft(scope, (value, key) => {
     const saved = parse(value, schema);
@@ -59,33 +58,30 @@ export function useJournalDraft<T extends object>(options: JournalScope & { sche
 
   function update(fields: T) {
     if (!current() || !draft || !editing) return;
-    // Retrying the original text reuses its ID. Editing after a lost
-    // receipt must not overwrite or impersonate the earlier submission.
-    const requestId = draft.submitted ? crypto.randomUUID() : draft.requestId;
     setEditor({ scope, id: draft.draftId });
-    writeJournalDraft(key, JSON.stringify({ draftId: draft.draftId, base: draft.base, fields, requestId }));
+    writeJournalDraft(key, JSON.stringify({ ...draft, fields }));
   }
 
   // A save can finish after switching away and resuming the same draft.
   // Only clear the exact draft and fields that were submitted.
-  function clear(expected = snapshot) {
-    if (current() && read() === expected) {
+  function clear() {
+    if (current() && read() === snapshot) {
       writeJournalDraft(key, null);
       setEditor(previous => previous?.scope === scope && previous.id === draft?.draftId ? null : previous);
     }
   }
 
   async function prepare() {
-    const headers = await journalHeaders(options.userId);
-    if (!current() || !editing || !draft || read() !== snapshot) {
+    if (!editing || !draft) throw new Error("Reopen your draft before saving.");
+    const [headers, draftId] = await Promise.all([
+      journalHeaders(options.userId),
+      options.kind === "personal" || options.kind === "log"
+        ? journalRevisionId(draft.draftId, draft.fields) : draft.draftId,
+    ]);
+    if (!current() || read() !== snapshot) {
       throw new Error("This draft changed. Reopen it before saving.");
     }
-    let submitted = snapshot;
-    if (options.kind === "personal" || options.kind === "log") {
-      submitted = JSON.stringify({ ...draft, submitted: true });
-      writeJournalDraft(key, submitted);
-    }
-    return { headers, draftId: draft.requestId ?? draft.draftId, confirm: () => clear(submitted) };
+    return { headers, draftId, confirm: clear };
   }
 
   return {
@@ -107,7 +103,7 @@ export function useJournalDraft<T extends object>(options: JournalScope & { sche
 
 type Controls = Omit<ReturnType<typeof useJournalDraft>, "start" | "update">;
 
-function DiscardDraft({ draft, disabled }: { draft: Controls; disabled?: boolean }) {
+function DiscardDraft({ draft, disabled, past }: { draft: Controls; disabled?: boolean; past?: boolean }) {
   return (
     <Dialog open={draft.discarding} onOpenChange={open => open ? draft.askDiscard() : draft.cancelDiscard()}>
       <DialogTrigger asChild>
@@ -121,7 +117,12 @@ function DiscardDraft({ draft, disabled }: { draft: Controls; disabled?: boolean
           </DialogDescription>
         </DialogHeader>
         <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={() => { draft.cancelDiscard(); if (draft.available) draft.resume(); }}>Keep editing</Button>
+          <Button variant="outline" onClick={() => {
+            draft.cancelDiscard();
+            if (!past && draft.available) draft.resume();
+          }}>
+            {past ? "Keep draft" : "Keep editing"}
+          </Button>
           <Button variant="destructive" onClick={draft.discard}>Discard draft</Button>
         </DialogFooter>
       </DialogContent>
@@ -152,4 +153,39 @@ export function JournalDraftStatus({ draft, disabled }: { draft: Controls; disab
       <DiscardDraft draft={draft} disabled={disabled} />
     </div>
   );
+}
+
+type PeriodDraftProps<T extends object> = JournalScope & {
+  kind: "annual" | "monthly";
+  period: number | string;
+  schema: z.ZodType<T>;
+  title: (period: string) => string;
+};
+
+function PastDraft<T extends object>(props: PeriodDraftProps<T>) {
+  const draft = useJournalDraft(props);
+  if (!draft.available || !draft.fields) return null;
+  const title = props.title(String(props.period));
+  const details = Object.entries(draft.fields).filter(([, value]) => value).map(([field, value]) => {
+    const label = field[0].toUpperCase() + field.slice(1).replace(/[A-Z]/g, c => " " + c.toLowerCase());
+    return label + "\n" + value;
+  }).join("\n\n");
+  return (
+    <details className="rounded-xl border p-4">
+      <summary className="cursor-pointer font-medium">{title}</summary>
+      <p className="my-3 text-sm">This period has ended. Select and copy anything you want to keep.</p>
+      <textarea readOnly aria-label={title} value={details} rows={6}
+        className="mb-3 w-full rounded-md border bg-input-bg p-3 text-sm" onFocus={event => event.target.select()} />
+      <DiscardDraft draft={draft} past />
+    </details>
+  );
+}
+
+export function PastJournalDrafts<T extends object>(props: PeriodDraftProps<T>) {
+  const { draftGeneration } = useAuth();
+  const periods = useSyncExternalStore(subscribeJournalDraft,
+    () => journalPeriods(props, draftGeneration).join(","), () => "");
+  return periods.split(",").filter(period => period && period < String(props.period)).map(period => (
+    <PastDraft key={period} {...props} period={props.kind === "annual" ? Number(period) : period} />
+  ));
 }

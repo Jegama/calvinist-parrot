@@ -5,7 +5,7 @@
 import { useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
-import { JournalDraftPrompt, JournalDraftStatus, useJournalDraft } from "@/hooks/use-journal-draft";
+import { JournalDraftPrompt, JournalDraftStatus, PastJournalDrafts, useJournalDraft } from "@/hooks/use-journal-draft";
 import { usePlanSave } from "./usePlanSave";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -46,6 +46,7 @@ interface Props {
   memberId: string;
   childName: string;
   childBirthdate?: string | null;
+  recoveryOnly?: boolean;
 }
 
 async function fetchMonthlyVisions(memberId: string) {
@@ -89,7 +90,7 @@ function hasVisionContent(vision: MonthlyVision | undefined): boolean {
   );
 }
 
-export function MonthlyVisionSection({ userId, memberId, childName, childBirthdate }: Props) {
+export function MonthlyVisionSection({ userId, memberId, childName, childBirthdate, recoveryOnly }: Props) {
   const [showHistory, setShowHistory] = useState(false);
   const { data, isLoading } = useQuery({
     queryKey: ["kids-discipleship", "monthly-vision", memberId],
@@ -149,6 +150,12 @@ export function MonthlyVisionSection({ userId, memberId, childName, childBirthda
     return <Card className="p-5" role="alert">We couldn’t load this month’s vision. Reload to try again.</Card>;
   }
 
+  const pastDrafts = (
+    <PastJournalDrafts kind="monthly" userId={userId} memberId={memberId} period={currentYearMonth}
+      schema={visionDraft} title={month => `${childName}’s ${formatMonthLabel(month)} vision draft`} />
+  );
+  if (recoveryOnly && !draft.available && !draft.editing) return pastDrafts;
+
   return (
     <Card>
       <CardHeader>
@@ -171,6 +178,7 @@ export function MonthlyVisionSection({ userId, memberId, childName, childBirthda
       </CardHeader>
 
       <CardContent className="space-y-6">
+        {pastDrafts}
         <JournalDraftPrompt draft={draft} title={`Resume ${childName}’s ${formatMonthLabel(currentYearMonth)} vision?`} />
         {isEditing ? (
           <fieldset className="min-w-0 space-y-6" disabled={mutation.isPending}>

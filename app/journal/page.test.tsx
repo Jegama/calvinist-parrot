@@ -173,6 +173,43 @@ describe("Personal Journal draft recovery", () => {
     expect(submit.mock.calls.filter(([url]) => url === "/api/journal/entries")).toHaveLength(1);
   });
 
+  it("combines saved partial guidance with the newer overview after a disconnect", async () => {
+    await click("Write Today's Entry");
+    await write();
+    const entry = { id: "confirmed", entryDate: "2026-12-14", entryText: text, tags: [] };
+    const overview = { ...journalResponses.title, title: "Most recent overview" };
+    saved = [{
+      ...entry, generationStatus: "partial",
+      aiOutput: { call1: { ...journalResponses.title, ...journalResponses.scripture, scripture: [], safetyFlags: ["URGENT_MEDICAL_EMERGENCY"] }, call2: null },
+    }];
+    submit.mockResolvedValueOnce(stream(
+      { type: "entry_created", entry },
+      { type: "call1a_complete", call1a: overview },
+      { type: "call1b_complete", call1b: journalResponses.heartReflection },
+    ));
+    await click("Save Entry");
+    expect(container.textContent).toContain("Possible medical emergency noted");
+    expect(container.textContent).toContain(overview.title);
+    expect(container.textContent).toContain(journalResponses.scripture.practicalNextSteps[0]);
+    expect(container.textContent).toContain(journalResponses.heartReflection.heartReflection[0]);
+    expect(container.textContent).toContain("Retry reflection");
+  });
+
+  it("reuses the receipt after editing, reloading and undoing an accidental change", async () => {
+    await click("Write Today's Entry");
+    await write();
+    submit.mockRejectedValueOnce(new TypeError("Lost receipt"));
+    await click("Save Entry");
+    await write(text + "a");
+    await act(async () => root.render(null));
+    await visit();
+    await click("Resume draft");
+    await write();
+    submit.mockRejectedValueOnce(new TypeError("Lost receipt"));
+    await click("Save Entry");
+    expect(submit.mock.calls[1][1]?.body).toBe(submit.mock.calls[0][1]?.body);
+  });
+
   it("keeps writing after a missing receipt and recognizes a replayed complete entry", async () => {
     await click("Write Today's Entry");
     await write();

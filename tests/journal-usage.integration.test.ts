@@ -11,7 +11,7 @@ import { POST as createPersonal } from "@/app/api/journal/entries/route";
 import { POST as retryPersonal } from "@/app/api/journal/entries/[id]/reprocess/route";
 import { POST as createPlan, PATCH as updatePlan } from "@/app/api/kids-discipleship/annual-plan/route";
 import { POST as createVision, PATCH as updateVision } from "@/app/api/kids-discipleship/monthly-vision/route";
-import { journalHeaders } from "@/lib/journal-draft";
+import { journalHeaders, journalRevisionId } from "@/lib/journal-draft";
 import { POST as createHeritage } from "@/app/api/kids-discipleship/logs/route";
 import { PATCH as editHeritage } from "@/app/api/kids-discipleship/logs/[id]/route";
 import { POST as retryHeritage } from "@/app/api/kids-discipleship/logs/[id]/reprocess/route";
@@ -142,7 +142,9 @@ describe.skipIf(!databaseUrl)("structured generation through the HTTP handlers a
 
   it.each(features)("acknowledges a replayed $feature draft once without regenerating", async ({ create, stages }) => {
     invalidStage = undefined;
-    const draftId = randomUUID();
+    const draftId = await journalRevisionId(randomUUID(), create === createPersonal
+      ? { entryText: text }
+      : { category: "NURTURE", entryText: text, gospelConnection: "" });
     operationIds.push(draftId);
     const input = { draftId, entryText: text, memberId, category: "NURTURE" };
     const headers = await journalHeaders(userId);

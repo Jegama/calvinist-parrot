@@ -156,6 +156,34 @@ it("restores the right month and patches the notes-only row without resubmitting
   expect(button("Resume draft")).toBeUndefined();
 });
 
+it("offers read-only recovery for past plans and visions after the year changes", async () => {
+  const both = <><AnnualPlanSection {...child} /><MonthlyVisionSection {...child} /></>;
+  await render(both);
+  await click("Edit");
+  await fill({ characterGoal: "My private yearly draft" });
+  await click("Set Vision");
+  await fill({ encourage: "My private monthly draft" });
+  await render(null);
+  vi.setSystemTime(new Date(2027, 0, 2));
+  client.setQueryData(monthlyKey, { currentYearMonth: "2027-01", visions: [savedVision] });
+  await render(<AnnualPlanSection {...child} userId="partner" />);
+  expect(host.textContent).not.toContain("2026 plan draft");
+  await render(both);
+  expect(host.textContent).toContain("Sam’s 2026 plan draft");
+  expect(host.textContent).toContain("Sam’s December 2026 vision draft");
+  const drafts = Array.from(host.querySelectorAll("textarea[readonly]"), field => (field as HTMLTextAreaElement).value);
+  expect(drafts[0]).toContain("My private yearly draft");
+  expect(drafts[1]).toContain("My private monthly draft");
+  await click("Discard draft");
+  const dialog = document.querySelector('[role="dialog"]')!;
+  await act(async () => {
+    Array.from(dialog.querySelectorAll("button")).find(item => item.textContent === "Discard draft")!.click();
+  });
+  expect(host.textContent).not.toContain("2026 plan draft");
+  expect(host.textContent).toContain("December 2026 vision draft");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it("keeps a recovered plan available to copy without writing over a partner’s revision", async () => {
   const plan = <AnnualPlanSection {...child} />;
   await render(plan);

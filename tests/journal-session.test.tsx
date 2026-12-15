@@ -24,6 +24,7 @@ const updated = text + " in progress";
 
 function Editor() {
   const { user, logout } = useAuth();
+  const [request, setRequest] = useState("");
   const [review, setReview] = useState("");
   const draft = useJournalDraft({ kind: "personal", userId: user?.$id ?? "", schema });
   return (
@@ -34,7 +35,8 @@ function Editor() {
       <button onClick={() => draft.start({ entryText: "" })}>Open</button>
       <button onClick={() => draft.update({ entryText: text })}>Write</button>
       <button onClick={() => draft.update({ entryText: updated })}>Edit</button>
-      <button onClick={async () => { await draft.prepare(); }}>Send</button>
+      <button onClick={async () => setRequest((await draft.prepare()).draftId)}>Send</button>
+      <output>{request}</output>
       <button onClick={() => void logout()}>Sign out</button>
       {draft.available && <button onClick={draft.resume}>Resume</button>}
       {draft.editing && createPortal(<aside>{draft.fields?.entryText}</aside>, document.body)}
@@ -128,7 +130,7 @@ it("rechecks the account on client navigation and leaves another person's draft 
 it("leaves the durable snapshot intact when a changed submission exceeds quota", async () => {
   await click("Send");
   const [key] = Object.keys(window.sessionStorage);
-  await act(async () => vi.waitFor(() => { expect(window.sessionStorage.getItem(key)).toContain('"submitted":true'); }));
+  await vi.waitFor(() => expect(host.querySelector("output")?.textContent).toMatch(/^.{8}-.{4}-8.{3}-[89ab].{3}-.{12}$/));
   const prior = window.sessionStorage.getItem(key);
   expect(prior).toContain(text);
   const full = vi.spyOn(Object.getPrototypeOf(window.sessionStorage), "setItem").mockImplementation(() => { throw new Error("Full"); });

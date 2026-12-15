@@ -6,7 +6,7 @@ import { useState, useMemo, useEffect, useRef, useSyncExternalStore } from "reac
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/use-auth";
 import { JournalSession } from "@/components/journal-session";
-import { confirmJournalNavigation, journalAtRisk, journalScope, readJournalDraft, subscribeJournalDraft } from "@/lib/journal-draft";
+import { confirmJournalNavigation, journalAtRisk, journalPeriods, journalScope, readJournalDraft, subscribeJournalDraft } from "@/lib/journal-draft";
 import { ProtectedView } from "@/components/ProtectedView";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -109,9 +109,11 @@ function HeritageJournal() {
   const nextYearDraft = !!user && !!currentChildId && !!readJournalDraft(journalScope({
     userId: user.$id, kind: "annual", memberId: currentChildId, period: nextYear,
   }, draftGeneration));
-  const hasPlanDraft = !!user && !!currentChildId && !!readJournalDraft(journalScope({
-    userId: user.$id, kind: "annual", memberId: currentChildId, period: nextYear - 1,
-  }, draftGeneration));
+  const hasDraft = (kind: "annual" | "monthly") => !!user && !!currentChildId && journalPeriods({
+    userId: user.$id, kind, memberId: currentChildId,
+  }, draftGeneration).length > 0;
+  const hasPlanDraft = hasDraft("annual");
+  const hasVisionDraft = hasDraft("monthly");
 
   // Fetch progression state for the active child
   const { data: progressionState } = useQuery({
@@ -127,7 +129,7 @@ function HeritageJournal() {
       progressionState?.hasLogs &&
       logsRef.current &&
       !hasScrolledRef.current &&
-      !scrollToAnnualPlan && !hasPlanDraft && !nextYearDraft
+      !scrollToAnnualPlan && !hasPlanDraft && !hasVisionDraft
     ) {
       // Delay scroll to ensure all cards above are fully rendered
       const timer = setTimeout(() => {
@@ -148,7 +150,7 @@ function HeritageJournal() {
       }, 800);
       return () => clearTimeout(timer);
     }
-  }, [progressionState?.hasLogs, scrollToAnnualPlan, hasPlanDraft, nextYearDraft]);
+  }, [progressionState?.hasLogs, scrollToAnnualPlan, hasPlanDraft, hasVisionDraft]);
 
   // Get age bracket info for active child
   const getChildBracketInfo = (child: ChildMember) => {
@@ -305,9 +307,10 @@ function HeritageJournal() {
                 </SectionErrorBoundary>
 
                 {/* Section B: Monthly Vision - Show after Annual Plan exists */}
-                {progressionState?.hasAnnualPlan && (
+                {(progressionState?.hasAnnualPlan || (child.id === currentChildId && hasVisionDraft)) && (
                   <SectionErrorBoundary fallbackTitle="Error loading Monthly Vision">
                     <MonthlyVisionSection
+                      recoveryOnly={!progressionState?.hasAnnualPlan}
                       userId={user.$id}
                       memberId={child.id}
                       childName={child.displayName}

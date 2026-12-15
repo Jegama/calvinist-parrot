@@ -180,8 +180,11 @@ describe("LogsSection recovery", () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain("We couldn’t confirm"));
     expect(editor("entryText").disabled).toBe(false);
     expect(editor("entryText").value).toBe(longEntry);
+    await click("Admonition");
+    await write("gospelConnection", "Accidental change");
     await click("Close log");
     await click("Resume draft");
+    await write("gospelConnection", "");
     await click("Nurture");
     await click("Save Log");
     await vi.waitFor(() => expect(container.textContent).toContain(partialCall1.summary));

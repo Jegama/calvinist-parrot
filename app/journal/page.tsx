@@ -132,8 +132,11 @@ async function readApiError(response: Response, fallback: string) {
   return typeof body?.error === "string" ? body.error : fallback;
 }
 
+type StreamedSections = { call1: Partial<Call1Output>; call2?: Call2Output };
+
 async function consumeJournalStream(
   response: Response,
+  streamed: StreamedSections,
   onEvent: (event: StreamEvent) => void
 ) {
   verifyJournalResponse(response);
@@ -149,6 +152,13 @@ async function consumeJournalStream(
   const processLine = (line: string) => {
     if (!line.trim()) return;
     const event = JSON.parse(line) as StreamEvent;
+    // A partial database row includes empty placeholders for unsaved
+    // sections. Only the stages this request actually delivered take
+    // precedence over the recovered row.
+    if (event.type === "call1a_complete") Object.assign(streamed.call1, event.call1a);
+    if (event.type === "call1b_complete") Object.assign(streamed.call1, event.call1b);
+    if (event.type === "call1c_complete") Object.assign(streamed.call1, event.call1c);
+    if (event.type === "call2_complete") streamed.call2 = event.call2;
     onEvent(event);
     if (event.type === "done" || event.type === "error" || (event.type === "entry_created" && event.replayed)) {
       receivedTerminalEvent = true;
@@ -275,7 +285,7 @@ function JournalContent() {
     draft.start({ entryText: "" });
   };
 
-  const refreshEntries = useCallback(async (id: string, interrupted: boolean) => {
+  const refreshEntries = useCallback(async (id: string, interrupted: boolean, streamed: StreamedSections) => {
     const queryKey = ["journal", "entries", user?.$id];
     await queryClient.invalidateQueries({ queryKey });
 
@@ -289,10 +299,20 @@ function JournalContent() {
         if (response.ok) saved = await response.json();
       } catch { /* Keep the visible entry and any partial results while offline. */ }
     }
-    if (saved?.id === id && saved.generationStatus === "complete") {
-      const complete = saved;
-      setActiveEntry(prev => prev?.id === id && hasGenerationFailure(prev) ? complete : prev);
-    }
+    if (saved?.id !== id || !["complete", "partial"].includes(saved.generationStatus)) return;
+    const recovered = saved;
+    setActiveEntry(prev => {
+      if (prev?.id !== id || !hasGenerationFailure(prev)) return prev;
+      if (recovered.generationStatus === "complete") return recovered;
+      const stored = recovered.aiOutput;
+      return {
+        ...recovered,
+        aiOutput: {
+          call1: stored?.call1 ? { ...stored.call1, ...streamed.call1 } : prev.aiOutput?.call1 ?? null,
+          call2: streamed.call2 ?? stored?.call2 ?? prev.aiOutput?.call2 ?? null,
+        },
+      };
+    });
   }, [queryClient, user?.$id]);
 
   const handleSubmitEntry = async () => {
@@ -304,6 +324,7 @@ function JournalContent() {
     setGenerationError(null);
     let createdEntryId: string | null = null;
     let interrupted = false;
+    const streamed: StreamedSections = { call1: {} };
 
     try {
       const { headers, draftId, confirm } = await draft.prepare();
@@ -313,7 +334,7 @@ function JournalContent() {
         body: JSON.stringify({ entryText: newEntryText, draftId }),
       });
 
-      await consumeJournalStream(response, (event) => {
+      await consumeJournalStream(response, streamed, (event) => {
         if (!createdEntryId && event.type !== "entry_created") {
           throw new Error(event.type === "error" ? event.message : "Please try saving again.");
         }
@@ -430,7 +451,7 @@ function JournalContent() {
         setSubmissionError(message);
       }
     } finally {
-      if (createdEntryId) await refreshEntries(createdEntryId, interrupted);
+      if (createdEntryId) await refreshEntries(createdEntryId, interrupted, streamed);
       setIsSubmitting(false);
       setStreamProgress(null);
     }
@@ -460,10 +481,11 @@ function JournalContent() {
     if (isMobile) setMobileDetailOpen(true);
     const previousStatus = entry.generationStatus;
     let interrupted = false;
+    const streamed: StreamedSections = { call1: {} };
 
     try {
       const response = await requestReprocessEntry(entry.id, await journalHeaders(user.$id));
-      await consumeJournalStream(response, (event) => {
+      await consumeJournalStream(response, streamed, (event) => {
         switch (event.type) {
           case "entry_created":
             break;
@@ -563,7 +585,7 @@ function JournalContent() {
             : "AI processing failed. Please try again.",
       });
     } finally {
-      await refreshEntries(entry.id, interrupted);
+      await refreshEntries(entry.id, interrupted, streamed);
       setIsSubmitting(false);
       setReprocessingEntryId(null);
       setStreamProgress(null);

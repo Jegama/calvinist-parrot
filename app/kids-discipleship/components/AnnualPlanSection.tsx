@@ -5,7 +5,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
-import { JournalDraftPrompt, JournalDraftStatus, useJournalDraft } from "@/hooks/use-journal-draft";
+import { JournalDraftPrompt, JournalDraftStatus, PastJournalDrafts, useJournalDraft } from "@/hooks/use-journal-draft";
 import { usePlanSave } from "./usePlanSave";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -155,6 +155,10 @@ export function AnnualPlanSection({ userId, memberId, childName, year, scrollToA
       </CardHeader>
 
       <CardContent className="space-y-6">
+        {year === undefined && (
+          <PastJournalDrafts kind="annual" userId={userId} memberId={memberId} period={currentYear}
+            schema={annualDraft} title={period => `${childName}’s ${period} plan draft`} />
+        )}
         <JournalDraftPrompt draft={draft} title={`Resume ${childName}’s ${currentYear} plan?`} />
         {isEditing ? (
           <fieldset aria-label={`${childName}’s ${currentYear} plan`} className="min-w-0 space-y-6" disabled={mutation.isPending}>
