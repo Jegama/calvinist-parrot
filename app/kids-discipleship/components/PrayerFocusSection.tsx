@@ -6,6 +6,7 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { useAnnualPlans } from "./planQueries";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -41,7 +42,7 @@ interface Props {
   memberId: string;
   childName: string;
   childBirthdate?: string | null;
-  onCreateNextYearPlan?: () => void;
+  onOpenPlan: (year: number) => void;
 }
 
 async function fetchPrayerFocus(memberId: string) {
@@ -74,20 +75,12 @@ async function addPrayerRequest(
   if (!res.ok) throw new Error("Failed to add prayer request");
 }
 
-async function fetchAnnualPlans(memberId: string) {
-  const res = await fetch(
-    `/api/kids-discipleship/annual-plan?memberId=${memberId}`
-  );
-  if (!res.ok) throw new Error("Failed to fetch annual plans");
-  return res.json();
-}
-
 export function PrayerFocusSection({
   userId,
   memberId,
   childName,
   childBirthdate,
-  onCreateNextYearPlan,
+  onOpenPlan,
 }: Props) {
   const queryClient = useQueryClient();
   const [addedRequests, setAddedRequests] = useState<Set<string>>(new Set());
@@ -105,19 +98,19 @@ export function PrayerFocusSection({
   const admonitionCount: number = data?.stats?.admonitionCount || 0;
 
   // Fetch annual plan to check if one exists for current year
-  const { data: annualPlanData } = useQuery({
-    queryKey: ["kids-discipleship", "annual-plan", memberId],
-    queryFn: () => fetchAnnualPlans(memberId),
-    enabled: !!userId && !!memberId,
-  });
+  const { data: annualPlans, refetch: refreshPlans, isFetching: checkingPlans } = useAnnualPlans(userId, memberId);
 
-  const currentYear = new Date().getFullYear();
-  const childPlans = annualPlanData?.children?.find(
-    (c: { memberId: string }) => c.memberId === memberId
-  )?.plans || [];
-  const hasCurrentYearPlan = childPlans.some(
-    (p: { year: number }) => p.year === currentYear
-  );
+  const now = new Date();
+  const currentYear = now.getFullYear();
+  const targetYear = currentYear + 1;
+  const hasCurrentYearPlan = annualPlans?.plans.some(plan => plan.year === currentYear);
+  const hasTargetPlan = annualPlans?.plans.some(plan => plan.year === targetYear);
+
+  function openPlan() {
+    // A partner may have created this plan since we loaded the review.
+    if (!hasTargetPlan) void refreshPlans();
+    onOpenPlan(targetYear);
+  }
 
   const addMutation = useMutation({
     mutationFn: (params: { title: string; notes: string; linkedScripture: string | null; sourceEntryId: string | null; key: string }) =>
@@ -135,7 +128,6 @@ export function PrayerFocusSection({
   });
 
   // Annual Review calculations
-  const now = new Date();
   const currentMonth = now.getMonth(); // 0-11
   const isYearEnd = currentMonth >= 10; // November or December
 
@@ -235,12 +227,11 @@ export function PrayerFocusSection({
               </ul>
             </div>
 
-            {onCreateNextYearPlan && (
-              <Button onClick={onCreateNextYearPlan} className="mt-2">
-                <Plus className="h-4 w-4 mr-2" />
-                Create {new Date().getFullYear() + 1} Plan
-              </Button>
-            )}
+            <Button onClick={openPlan} disabled={!hasTargetPlan && checkingPlans}
+              className="mt-2 h-auto min-h-11 max-w-full whitespace-normal [overflow-wrap:anywhere]">
+              {hasTargetPlan ? <BookOpen /> : <Plus />}
+              {hasTargetPlan ? "Open" : "Create"} {targetYear} plan for {childName}
+            </Button>
           </AlertDescription>
         </Alert>
       )}

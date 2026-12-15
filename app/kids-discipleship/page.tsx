@@ -6,7 +6,7 @@ import { useState, useMemo, useEffect, useRef, useSyncExternalStore } from "reac
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/use-auth";
 import { JournalRemovalWarning, JournalSession } from "@/components/journal-session";
-import { confirmJournalNavigation, journalAtRisk, journalPeriods, journalScope, readJournalDraft, subscribeJournalDraft } from "@/lib/journal-draft";
+import { confirmJournalNavigation, journalAtRisk, journalPeriods, journalScope, journalSelectionKey, readJournalDraft, subscribeJournalDraft } from "@/lib/journal-draft";
 import { ProtectedView } from "@/components/ProtectedView";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -47,9 +47,21 @@ interface HouseholdResponse {
   membership: unknown;
 }
 
+type Selection = { memberId: string; planYear?: number };
+
+function restoredSelection(key: string): Selection | null {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? "null");
+    return typeof saved?.memberId === "string" ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
 // API functions
 async function fetchHousehold(): Promise<HouseholdResponse | null> {
   const res = await fetch(`/api/prayer-tracker/spaces`);
+  if (res.status >= 500 || res.status === 429) throw new Error("Could not refresh household.");
   if (!res.ok) return null;
   return res.json();
 }
@@ -77,22 +89,32 @@ export default function KidsDiscipleshipPage() {
 
 function HeritageJournal() {
   const { user, draftGeneration } = useAuth();
-  const [activeChildId, setActiveChildId] = useState<string | null>(null);
-  const [nextPlan, setNextPlan] = useState<string | null>(null);
+  const selectionKey = journalSelectionKey(user?.$id ?? "", draftGeneration);
+  const [selection, setSelection] = useState(() => restoredSelection(selectionKey));
+  const [restoring, setRestoring] = useState(true);
   const [scrollToAnnualPlan, setScrollToAnnualPlan] = useState(false);
-  const nextYear = new Date().getFullYear() + 1;
+  const currentYear = new Date().getFullYear();
+  const nextYear = currentYear + 1;
+  const activeTab = useRef<HTMLButtonElement>(null);
   const atRisk = useSyncExternalStore(subscribeJournalDraft,
     () => !!user && journalAtRisk(user.$id, draftGeneration), () => false);
   const logsRef = useRef<HTMLDivElement>(null);
-  const hasScrolledRef = useRef(false);
+  const canJumpToLogs = useRef(true);
 
-  // Fetch household data with children
-  const { data: householdData, isLoading: householdLoading } = useQuery({
+  // A cached roster can outlive access, including for the default child.
+  const household = useQuery({
     queryKey: ["kids-discipleship", "household", user?.$id],
     queryFn: () => fetchHousehold(),
     enabled: !!user?.$id,
     staleTime: 1000 * 60 * 5,
+    refetchOnMount: restoring ? "always" : true,
+    networkMode: "always",
+    retry: false,
   });
+  if (restoring && household.isFetchedAfterMount && household.isSuccess) setRestoring(false);
+  // A later temporary outage should not unmount already-authorized editors.
+  const householdLoading = household.isLoading || (restoring && !household.isFetchedAfterMount);
+  const householdData = restoring ? null : household.data;
 
   // Filter to only children - memoize to avoid useEffect dependency issues
   const children = useMemo(
@@ -100,22 +122,53 @@ function HeritageJournal() {
     [householdData?.space?.members]
   );
 
-  // Handle child selection
+  function rememberSelection(next: Selection) {
+    setSelection(next);
+    try {
+      sessionStorage.setItem(selectionKey, JSON.stringify(next));
+    } catch {
+      // Keep the current selection usable when storage is blocked.
+    }
+  }
+
+  const hasNextYearDraft = (memberId: string) => !!user && !!memberId && !!readJournalDraft(journalScope({
+    userId: user.$id, kind: "annual", memberId, period: nextYear,
+  }, draftGeneration));
+
   const handleChildSelect = (childId: string) => {
-    if (user && confirmJournalNavigation(user.$id, draftGeneration)) setActiveChildId(childId);
+    canJumpToLogs.current = false;
+    if (!user || !confirmJournalNavigation(user.$id, draftGeneration)) return;
+    setScrollToAnnualPlan(false);
+    rememberSelection({ memberId: childId, planYear: hasNextYearDraft(childId) ? nextYear : undefined });
   };
 
-  // Get the active child or default to first
-  const currentChildId = activeChildId || children[0]?.id;
+  // Never query or render a remembered ID outside this account’s household children.
+  const selectedChild = children.find(child => child.id === selection?.memberId);
+  const currentChildId = (selectedChild ?? children[0])?.id;
+  const planYear = selectedChild && (selection?.planYear === currentYear || selection?.planYear === nextYear)
+    ? selection.planYear : undefined;
+
+  useEffect(() => {
+    const tab = activeTab.current;
+    const list = tab?.parentElement;
+    if (!tab || !list) return;
+    const reveal = () => {
+      const item = tab.getBoundingClientRect();
+      const bounds = list.getBoundingClientRect();
+      if (item.left < bounds.left) list.scrollLeft += item.left - bounds.left;
+      else if (item.right > bounds.right) list.scrollLeft += item.right - bounds.right;
+    };
+    reveal();
+    window.addEventListener("resize", reveal);
+    return () => window.removeEventListener("resize", reveal);
+  }, [currentChildId]);
 
   const hasLogDraft = useSyncExternalStore(subscribeJournalDraft,
     () => !!user && !!currentChildId && !!readJournalDraft(journalScope({
       userId: user.$id, kind: "log", memberId: currentChildId,
     }, draftGeneration)), () => false);
 
-  const nextYearDraft = !!user && !!currentChildId && !!readJournalDraft(journalScope({
-    userId: user.$id, kind: "annual", memberId: currentChildId, period: nextYear,
-  }, draftGeneration));
+  const nextYearDraft = hasNextYearDraft(currentChildId);
   const hasDraft = (kind: "annual" | "monthly") => !!user && !!currentChildId && journalPeriods({
     userId: user.$id, kind, memberId: currentChildId,
   }, draftGeneration).length > 0;
@@ -130,34 +183,31 @@ function HeritageJournal() {
     staleTime: 1000 * 60 * 2, // 2 minutes
   });
 
-  // Smart scrolling: scroll to Logs section for returning users (those who have logs)
+  // Never move a link or tab between the parent's first touch and the click.
   useEffect(() => {
-    if (
-      progressionState?.hasLogs &&
-      logsRef.current &&
-      !hasScrolledRef.current &&
-      !scrollToAnnualPlan && !hasPlanDraft && !hasVisionDraft
-    ) {
-      // Delay scroll to ensure all cards above are fully rendered
-      const timer = setTimeout(() => {
-        if (logsRef.current) {
-          const contractedHeaderHeight = 64; // Typical contracted header height
-          const breathingRoom = 24;
+    const stop = () => { canJumpToLogs.current = false; };
+    const events = ["pointerdown", "touchstart", "keydown", "focusin", "wheel"];
+    for (const event of events) window.addEventListener(event, stop, { capture: true, passive: true });
+    return () => {
+      for (const event of events) window.removeEventListener(event, stop, true);
+    };
+  }, []);
 
-          // Calculate position accounting for contracted header
-          const elementTop = logsRef.current.getBoundingClientRect().top + window.scrollY;
-          const scrollToPosition = elementTop - contractedHeaderHeight - breathingRoom;
-
-          window.scrollTo({
-            top: scrollToPosition,
-            behavior: "smooth"
-          });
-          hasScrolledRef.current = true;
-        }
-      }, 800);
-      return () => clearTimeout(timer);
-    }
-  }, [progressionState?.hasLogs, scrollToAnnualPlan, hasPlanDraft, hasVisionDraft]);
+  // Offer the usual log position only on an idle return, after the cards render.
+  useEffect(() => {
+    if (!progressionState?.hasLogs || planYear || hasPlanDraft || hasVisionDraft) return;
+    const timer = setTimeout(() => {
+      if (!canJumpToLogs.current || !logsRef.current || window.scrollY > 0) return;
+      canJumpToLogs.current = false;
+      const contractedHeaderHeight = 64;
+      const breathingRoom = 24;
+      window.scrollTo({
+        top: logsRef.current.getBoundingClientRect().top - contractedHeaderHeight - breathingRoom,
+        behavior: "instant",
+      });
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [progressionState?.hasLogs, planYear, hasPlanDraft, hasVisionDraft]);
 
   // Get age bracket info for active child
   const getChildBracketInfo = (child: ChildMember) => {
@@ -167,12 +217,9 @@ function HeritageJournal() {
     return AGE_BRACKET_CONFIG[bracket];
   };
 
-  // Handler for "Create Next Year Plan" from PrayerFocusSection
-  const handleCreateNextYearPlan = () => {
-    setNextPlan(currentChildId);
+  const handleOpenPlan = (year: number) => {
+    rememberSelection({ memberId: currentChildId, planYear: year });
     setScrollToAnnualPlan(true);
-    // The AnnualPlanSection will handle scrolling and opening edit mode
-    // when it detects the scrollToAnnualPlan prop
   };
 
   if (!user) return <ProtectedView />;
@@ -191,7 +238,7 @@ function HeritageJournal() {
                 Building faith with your children
               </p>
             </div>
-            <Button variant="outline" asChild className="w-full sm:w-auto">
+            <Button variant="outline" asChild className="h-auto min-h-11 w-full whitespace-normal text-center sm:w-auto">
               <Link href="/kids-discipleship/framework">View our Plan of Discipleship Framework</Link>
             </Button>
           </div>
@@ -205,8 +252,15 @@ function HeritageJournal() {
           </div>
         )}
 
+        {!householdLoading && (!householdData || household.isError) && (
+          <Card className="space-y-3 p-5" role="alert">
+            <p>We couldn’t check your household.</p>
+            <Button variant="outline" onClick={() => void household.refetch()}>Try again</Button>
+          </Card>
+        )}
+
         {/* No household */}
-        {!householdLoading && !householdData?.space && (
+        {!householdLoading && householdData && !householdData.space && (
           <Card>
             <CardContent className="py-12 text-center">
               <Users className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
@@ -254,6 +308,7 @@ function HeritageJournal() {
                 return (
                   <TabsTrigger
                     key={child.id}
+                    ref={child.id === currentChildId ? activeTab : undefined}
                     value={child.id}
                     className="group shrink-0 flex flex-col items-start gap-1.5 px-5 py-3 h-auto min-w-[140px] rounded-xl border border-transparent bg-muted/30 hover:bg-muted/60 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md transition-all ease-in-out duration-200"
                   >
@@ -281,6 +336,7 @@ function HeritageJournal() {
             {/* Content for each child */}
             {children.map((child) => (
               <TabsContent key={child.id} value={child.id} className="space-y-8">
+                {child.id === currentChildId && <>
                 {/* Age bracket guidance */}
                 {child.birthdate && getAgeBracket(child.birthdate) && (
                   <Alert className="bg-accent/10 border-accent/30">
@@ -296,25 +352,24 @@ function HeritageJournal() {
 
                 {/* Section A: Annual Plan */}
                 <SectionErrorBoundary fallbackTitle="Error loading Annual Plan">
-                  <AnnualPlanSection
-                    userId={user.$id}
-                    memberId={child.id}
-                    childName={child.displayName}
-                  />
-                  {(nextPlan === child.id || (child.id === currentChildId && nextYearDraft)) && (
+                  {[currentYear, nextYear].map(year => (
+                    year === currentYear || planYear === year || nextYearDraft
+                  ) && (
                     <AnnualPlanSection
-                      year={nextYear}
+                      key={year}
+                      year={year}
+                      calendarYear={currentYear}
                       userId={user.$id}
                       memberId={child.id}
                       childName={child.displayName}
-                      scrollToAndEdit={scrollToAnnualPlan}
+                      scrollToAndEdit={scrollToAnnualPlan && planYear === year}
                       onScrollHandled={() => setScrollToAnnualPlan(false)}
                     />
-                  )}
+                  ))}
                 </SectionErrorBoundary>
 
                 {/* Section B: Monthly Vision - Show after Annual Plan exists */}
-                {(progressionState?.hasAnnualPlan || (child.id === currentChildId && hasVisionDraft)) && (
+                {(progressionState?.hasAnnualPlan || hasVisionDraft) && (
                   <SectionErrorBoundary fallbackTitle="Error loading Monthly Vision">
                     <MonthlyVisionSection
                       recoveryOnly={!progressionState?.hasAnnualPlan}
@@ -327,7 +382,7 @@ function HeritageJournal() {
                 )}
 
                 {/* A new month gates starting a log, never reading or finishing one. */}
-                {(progressionState?.hasMonthlyVision || progressionState?.hasLogs || (child.id === currentChildId && hasLogDraft)) && (
+                {(progressionState?.hasMonthlyVision || progressionState?.hasLogs || hasLogDraft) && (
                   <div ref={logsRef}>
                     <SectionErrorBoundary fallbackTitle="Error loading Logs">
                       <LogsSection
@@ -359,10 +414,11 @@ function HeritageJournal() {
                       memberId={child.id}
                       childName={child.displayName}
                       childBirthdate={child.birthdate}
-                      onCreateNextYearPlan={handleCreateNextYearPlan}
+                      onOpenPlan={handleOpenPlan}
                     />
                   </SectionErrorBoundary>
                 )}
+                </>}
               </TabsContent>
             ))}
           </Tabs>

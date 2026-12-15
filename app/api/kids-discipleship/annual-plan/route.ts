@@ -163,7 +163,7 @@ export async function POST(request: Request) {
 
 /**
  * PATCH /api/kids-discipleship/annual-plan
- * Body: { userId, planId, ...fields to update }
+ * Body: { planId, memberId?, year?, expectedUpdatedAt?, ...fields to update }
  * Only allows updating current or future year plans
  */
 export async function PATCH(request: Request) {
@@ -201,6 +201,12 @@ export async function PATCH(request: Request) {
     await assertHouseholdAccess(userId, plan.member.spaceId);
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
+  }
+
+  // The editor sends the selected child and year as preconditions, never as edits.
+  if ((body.memberId !== undefined && body.memberId !== plan.memberId) ||
+      (body.year !== undefined && body.year !== plan.year)) {
+    return NextResponse.json({ error: "The selected child or year does not match this plan." }, { status: 409 });
   }
 
   // Check if the plan is for a past year (immutable)

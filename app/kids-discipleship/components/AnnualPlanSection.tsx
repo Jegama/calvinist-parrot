@@ -2,9 +2,8 @@
 // Section A: Annual Plan — The Four Elements
 "use client";
 
-import { useState, useRef, useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { z } from "zod";
+import { useState, useRef, useEffect, useEffectEvent } from "react";
+import { annualDraft, type AnnualPlan, useAnnualPlans } from "./planQueries";
 import { JournalDraftPrompt, JournalDraftStatus, PastJournalDrafts, useJournalDraft } from "@/hooks/use-journal-draft";
 import { usePlanSave } from "./usePlanSave";
 import { Button } from "@/components/ui/button";
@@ -22,84 +21,38 @@ import { cn } from "@/lib/utils";
 import { BibleVerse } from "@/components/BibleVerse";
 import { useVerseValidation } from "@/hooks/use-verse-validation";
 
-const annualFields = z.object({
-  characterGoal: z.string(),
-  characterScripture: z.string().nullable(),
-  characterAction: z.string().nullable(),
-  competencyGoal: z.string(),
-  competencyScripture: z.string().nullable(),
-  competencyAction: z.string().nullable(),
-  competencyType: z.enum(["PROFESSIONAL", "PERSONAL"]),
-  blessingsPlan: z.string().nullable(),
-  consequencesPlan: z.string().nullable(),
-  themeVerse: z.string().nullable(),
-});
-const annualDraft = annualFields.partial();
-
-type AnnualPlan = z.infer<typeof annualFields> & {
-  id: string;
-  year: number;
-  createdAt: string;
-  updatedAt: string;
-};
-
 interface Props {
   userId: string;
   memberId: string;
   childName: string;
   year?: number;
+  calendarYear?: number;
   scrollToAndEdit?: boolean;
   onScrollHandled?: () => void;
 }
 
-async function fetchAnnualPlans(memberId: string) {
-  const res = await fetch(
-    `/api/kids-discipleship/annual-plan?memberId=${memberId}`
-  );
-  if (!res.ok) throw new Error("Failed to fetch annual plans");
-  return res.json();
-}
-
-export function AnnualPlanSection({ userId, memberId, childName, year, scrollToAndEdit, onScrollHandled }: Props) {
-  const currentYear = year ?? new Date().getFullYear();
-  const fieldId = (name: keyof z.infer<typeof annualFields>) => year === undefined ? name : `${name}-${year}`;
+export function AnnualPlanSection({
+  userId, memberId, childName,
+  calendarYear = new Date().getFullYear(), year = calendarYear, scrollToAndEdit, onScrollHandled,
+}: Props) {
+  const fieldId = (name: keyof typeof annualDraft.shape) => year === calendarYear ? name : `${name}-${year}`;
   const [showHistory, setShowHistory] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
+  const firstGoal = useRef<HTMLInputElement>(null);
   const handledScroll = useRef(false);
 
-  const { data, isLoading } = useQuery({
-    queryKey: ["kids-discipleship", "annual-plan", memberId],
-    queryFn: () => fetchAnnualPlans(memberId),
-    enabled: !!userId && !!memberId,
-  });
-
-  const childData = data?.children?.find((c: { memberId: string }) => c.memberId === memberId);
-  const plans: AnnualPlan[] = childData?.plans || [];
-  const currentPlan = plans.find((p) => p.year === currentYear);
+  const { data: childData, isLoading, isFetching, isError, refetch } = useAnnualPlans(userId, memberId);
+  const plans = childData?.plans || [];
+  const currentPlan = plans.find((p) => p.year === year);
   // The December shortcut opens a separate editor alongside this year’s plan.
-  const pastPlans = year === undefined ? plans.filter((p) => p.year < currentYear) : [];
-  // Get most recent past plan (last year) for pre-filling
-  const previousYearPlan = pastPlans.length > 0 ? pastPlans[0] : null;
+  const pastPlans = year === calendarYear ? plans.filter((p) => p.year < year) : [];
+  const previousYearPlan = plans.find((p) => p.year === year - 1);
 
-  const draft = useJournalDraft({ userId, memberId, period: currentYear, kind: "annual", schema: annualDraft });
+  const draft = useJournalDraft({ userId, memberId, period: year, kind: "annual", schema: annualDraft });
   const { editing: isEditing, fields: formData = {}, update: setFormData } = draft;
-  const mutation = usePlanSave(draft, userId, memberId, currentYear, currentPlan);
-
-  // A shortcut must leave an active editor or recovery prompt intact.
-  useEffect(() => {
-    if (!scrollToAndEdit) {
-      handledScroll.current = false;
-      return;
-    }
-    if (isLoading || handledScroll.current) return;
-    handledScroll.current = true;
-    cardRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
-    if (!isEditing && !draft.available) {
-      draft.start(annualDraft.parse(currentPlan ?? {}), currentPlan
-        ? { id: currentPlan.id, updatedAt: currentPlan.updatedAt } : null);
-    }
-    onScrollHandled?.();
-  }, [scrollToAndEdit, isLoading, isEditing, draft, currentPlan, onScrollHandled]);
+  const mutation = usePlanSave(draft, userId, memberId, year, currentPlan);
+  const waitingForTarget = scrollToAndEdit && isFetching && !currentPlan && !draft.available && !isEditing;
+  const canOpen = childData && (currentPlan || !isError);
 
   // Verse validation
   const { verseErrors, validateField, clearErrors, hasErrors } = useVerseValidation();
@@ -116,11 +69,27 @@ export function AnnualPlanSection({ userId, memberId, childName, year, scrollToA
   const startEditing = () => {
     mutation.reset();
     clearErrors();
-    draft.start(annualDraft.parse(currentPlan ?? previousYearPlan ?? {}), currentPlan
+    draft.start(annualDraft.parse(currentPlan ?? {}), currentPlan
       ? { id: currentPlan.id, updatedAt: currentPlan.updatedAt } : null);
   };
 
-  if (isLoading) {
+  // A shortcut must leave an active editor or recovery prompt intact.
+  const openShortcut = useEffectEvent(() => {
+    cardRef.current?.focus({ preventScroll: true });
+    cardRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    if (canOpen && !isEditing && !draft.available) startEditing();
+    onScrollHandled?.();
+  });
+  useEffect(() => {
+    if (!scrollToAndEdit) {
+      handledScroll.current = false;
+    } else if (!isLoading && !waitingForTarget && !handledScroll.current) {
+      handledScroll.current = true;
+      openShortcut();
+    }
+  }, [scrollToAndEdit, isLoading, waitingForTarget]);
+
+  if (isLoading || waitingForTarget) {
     return (
       <Card>
         <CardHeader>
@@ -134,19 +103,20 @@ export function AnnualPlanSection({ userId, memberId, childName, year, scrollToA
   }
 
   return (
-    <Card ref={cardRef}>
+    <Card ref={cardRef} role="region" tabIndex={-1} aria-label={`${year} annual plan for ${childName}`}
+      className="scroll-mt-[calc(var(--app-header-height)+1rem)] [overflow-wrap:anywhere]">
       <CardHeader>
-        <div className="flex items-start justify-between">
+        <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <CardTitle className="flex items-center gap-2">
-              <Target className="h-5 w-5 text-accent" />
-              {year !== undefined && `${year} `}Annual Plan for {childName}
+            <CardTitle role="heading" aria-level={2} className="flex items-center gap-2">
+              <Target className="h-5 w-5 shrink-0 text-accent" />
+              {year} Annual Plan for {childName}
             </CardTitle>
             <CardDescription className="mt-1">
-              Year: {currentYear}
+              {currentPlan ? "Goals and practices" : "Set goals for the year ahead"}
             </CardDescription>
           </div>
-          {!isEditing && !draft.available && (
+          {canOpen && !isEditing && !draft.available && (
             <Button variant="outline" size="sm" onClick={startEditing}>
               {currentPlan ? "Edit" : "Create Plan"}
             </Button>
@@ -155,13 +125,42 @@ export function AnnualPlanSection({ userId, memberId, childName, year, scrollToA
       </CardHeader>
 
       <CardContent className="space-y-6">
-        {year === undefined && (
-          <PastJournalDrafts kind="annual" userId={userId} memberId={memberId} period={currentYear}
+        {year === calendarYear && (
+          <PastJournalDrafts kind="annual" userId={userId} memberId={memberId} period={year}
             schema={annualDraft} title={period => `${childName}’s ${period} plan draft`} />
         )}
-        <JournalDraftPrompt draft={draft} title={`Resume ${childName}’s ${currentYear} plan?`} />
+        <JournalDraftPrompt draft={draft} title={`Resume ${childName}’s ${year} plan?`} />
         {isEditing ? (
-          <fieldset aria-label={`${childName}’s ${currentYear} plan`} className="min-w-0 space-y-6" disabled={mutation.isPending}>
+          <fieldset aria-label={`${childName}’s ${year} plan`} className="min-w-0 space-y-6" disabled={mutation.isPending}>
+            {!currentPlan && previousYearPlan && !draft.dirty && !draft.base && (
+              <Collapsible className="space-y-3">
+                <p className="text-sm">
+                  Start blank or copy last year’s goals for {childName}. You can edit the copied goals before saving.
+                  Your {previousYearPlan.year} plan will stay unchanged.
+                </p>
+                <CollapsibleTrigger asChild>
+                  <Button variant="outline" className="min-h-11">
+                    <History /> Preview {previousYearPlan.year} goals
+                  </Button>
+                </CollapsibleTrigger>
+                <CollapsibleContent className="space-y-3">
+                  <AnnualPlanDetails plan={previousYearPlan} />
+                  <div className="flex flex-wrap gap-2">
+                    <CollapsibleTrigger asChild>
+                      <Button variant="outline" className="min-h-11" onClick={() => firstGoal.current?.focus()}>
+                        Start blank
+                      </Button>
+                    </CollapsibleTrigger>
+                    <Button className="min-h-11" onClick={() => {
+                      setFormData(annualDraft.parse(previousYearPlan));
+                      firstGoal.current?.focus();
+                    }}>
+                      Carry over {previousYearPlan.year} goals
+                    </Button>
+                  </div>
+                </CollapsibleContent>
+              </Collapsible>
+            )}
             <div className="grid gap-6 sm:grid-cols-2">
               {/* Character Focus Form - Primary (Deep Blue) */}
               <div className="flex flex-col p-5 rounded-xl border border-primary/20 bg-primary/5 shadow-xs gap-4">
@@ -174,6 +173,7 @@ export function AnnualPlanSection({ userId, memberId, childName, year, scrollToA
                   <div>
                     <Label htmlFor={fieldId("characterGoal")} className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Goal</Label>
                     <Input
+                      ref={firstGoal}
                       id={fieldId("characterGoal")}
                       placeholder="e.g., Patience"
                       value={formData.characterGoal || ""}
@@ -234,7 +234,7 @@ export function AnnualPlanSection({ userId, memberId, childName, year, scrollToA
                       value={formData.competencyType || "PERSONAL"}
                       onValueChange={(v) => setFormData({ ...formData, competencyType: v as "PROFESSIONAL" | "PERSONAL" })}
                     >
-                      <SelectTrigger id={fieldId("competencyType")} className="bg-input-bg">
+                      <SelectTrigger id={fieldId("competencyType")} className="h-auto min-h-9 w-full whitespace-normal bg-input-bg text-left">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -243,7 +243,7 @@ export function AnnualPlanSection({ userId, memberId, childName, year, scrollToA
                       </SelectContent>
                     </Select>
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid gap-3 lg:grid-cols-2">
                     <div>
                         <Label htmlFor={fieldId("competencyScripture")} className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Scripture Reference</Label>
                         <Input
@@ -345,10 +345,10 @@ export function AnnualPlanSection({ userId, memberId, childName, year, scrollToA
             <div className="flex flex-col gap-2 pt-2">
               <JournalDraftStatus draft={draft} disabled={mutation.isPending} />
               {mutation.message && <p role="alert" className="text-sm text-destructive">{mutation.message}</p>}
-              <div className="flex gap-2">
-                <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || mutation.conflict || !formData.characterGoal || !formData.competencyGoal || hasErrors} className="w-full sm:w-auto">
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || mutation.conflict || !formData.characterGoal || !formData.competencyGoal || hasErrors} className="h-auto min-h-11 w-full whitespace-normal sm:w-auto">
                   <Save className="h-4 w-4 mr-2" />
-                  {mutation.isPending ? "Saving..." : year === undefined ? "Save Plan" : `Save ${year} Plan`}
+                  {mutation.isPending ? "Saving…" : `Save ${year} plan for ${childName}`}
                 </Button>
                 <Button variant="outline" onClick={draft.close} className="w-full sm:w-auto">
                   {draft.dirty ? "Close" : "Cancel"}
@@ -356,195 +356,21 @@ export function AnnualPlanSection({ userId, memberId, childName, year, scrollToA
               </div>
             </div>
           </fieldset>
+        ) : !canOpen ? (
+          <div role="alert" className="space-y-3">
+            <p>We couldn’t load this plan.</p>
+            {isError && <Button variant="outline" onClick={() => void refetch()}>Try again</Button>}
+          </div>
         ) : currentPlan ? (
-          // Display current plan
-          <div className="space-y-4">
-            <div className="grid gap-6 sm:grid-cols-2">
-              {/* Character Focus - Primary (Deep Blue) */}
-              <div className="flex flex-col h-full p-5 rounded-xl border border-primary/20 bg-primary/5 shadow-xs">
-                <div className="flex items-center gap-2 mb-3">
-                  <div className="flex items-center justify-center w-6 h-6 rounded-full bg-primary/10 text-primary text-xs font-bold ring-1 ring-primary/20">1</div>
-                  <span className="text-xs font-bold uppercase tracking-wider text-primary">Character Focus</span>
-                </div>
-                <div className="space-y-2">
-                  <p className="text-xl font-serif font-bold text-foreground">{currentPlan.characterGoal}</p>
-                  {currentPlan.characterScripture && (
-                    <div className="flex items-start gap-2 text-sm text-muted-foreground">
-                      <BookOpen className="h-4 w-4 mt-0.5 shrink-0" />
-                      <BibleVerse reference={currentPlan.characterScripture} />
-                    </div>
-                  )}
-                  {currentPlan.characterAction && (
-                    <p className="text-sm border-t border-primary/10 pt-2 mt-2">{currentPlan.characterAction}</p>
-                  )}
-                </div>
-              </div>
-
-              {/* Competency Focus - Accent (Deep Teal) */}
-              <div className="flex flex-col h-full p-5 rounded-xl border border-accent/20 bg-accent/5 shadow-xs">
-                <div className="flex items-center justify-between gap-2 mb-3">
-                  <div className="flex items-center gap-2">
-                    <div className="flex items-center justify-center w-6 h-6 rounded-full bg-accent/10 text-accent text-xs font-bold ring-1 ring-accent/20">2</div>
-                    <span className="text-xs font-bold uppercase tracking-wider text-accent">Competency Focus</span>
-                  </div>
-                  <Badge variant="outline" className="text-[10px] h-5 px-1.5 border-accent/20 text-accent/80">
-                    {currentPlan.competencyType === "PERSONAL" ? "Personal" : "Professional"}
-                  </Badge>
-                </div>
-                <div className="space-y-2">
-                  <p className="text-xl font-serif font-bold text-foreground">{currentPlan.competencyGoal}</p>
-                  {currentPlan.competencyScripture && (
-                    <div className="flex items-start gap-2 text-sm text-muted-foreground">
-                      <BookOpen className="h-4 w-4 mt-0.5 shrink-0" />
-                      <BibleVerse reference={currentPlan.competencyScripture} />
-                    </div>
-                  )}
-                  {currentPlan.competencyAction && (
-                    <p className="text-sm border-t border-accent/10 pt-2 mt-2">{currentPlan.competencyAction}</p>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div className="grid gap-6 sm:grid-cols-2">
-              {/* Blessings - Success (Green) */}
-              {currentPlan.blessingsPlan && (
-                <div className="flex flex-col h-full p-5 rounded-xl border border-success/20 bg-success/5 shadow-xs">
-                  <div className="flex items-center gap-2 mb-3">
-                    <div className="flex items-center justify-center w-6 h-6 rounded-full bg-success/10 text-success text-xs font-bold ring-1 ring-success/20">3</div>
-                    <span className="text-xs font-bold uppercase tracking-wider text-success">Blessings</span>
-                  </div>
-                  <p className="text-sm leading-relaxed">{currentPlan.blessingsPlan}</p>
-                </div>
-              )}
-
-              {/* Consequences - Destructive (Red) or Warning (Gold)? Using Destructive/Orange for correction */}
-              {currentPlan.consequencesPlan && (
-                <div className="flex flex-col h-full p-5 rounded-xl border border-destructive/20 bg-destructive/5 shadow-xs">
-                  <div className="flex items-center gap-2 mb-3">
-                    <div className="flex items-center justify-center w-6 h-6 rounded-full bg-destructive/10 text-destructive text-xs font-bold ring-1 ring-destructive/20">4</div>
-                    <span className="text-xs font-bold uppercase tracking-wider text-destructive">Consequences</span>
-                  </div>
-                  <p className="text-sm leading-relaxed">{currentPlan.consequencesPlan}</p>
-                </div>
-              )}
-            </div>
-
-            {currentPlan.themeVerse && (
-              <div className="p-6 rounded-xl bg-card border shadow-xs">
-                <div className="flex items-center gap-2 mb-3 text-muted-foreground">
-                  <BookOpen className="h-4 w-4" />
-                  <span className="text-xs font-bold uppercase tracking-wider">Theme Verse</span>
-                </div>
-                <div className="pl-4 border-l-2 border-primary/30">
-                  <BibleVerse reference={currentPlan.themeVerse} />
-                </div>
-              </div>
-            )}
-          </div>
-        ) : previousYearPlan ? (
-          // No plan yet for current year - show previous year for review
-          <div className="space-y-4">
-            {/* Prompt to review */}
-            <div className="p-4 rounded-lg border border-accent/30 bg-accent/5">
-              <p className="text-sm font-medium text-foreground mb-1">
-                Time to review your plan for {currentYear}
-              </p>
-              <p className="text-sm text-muted-foreground">
-                Here&apos;s what you focused on in {previousYearPlan.year}. Review and adjust as needed for the new year.
-              </p>
-              {!draft.available && (
-                <Button variant="default" className="mt-3" onClick={startEditing}>
-                  Review &amp; Update Plan
-                </Button>
-              )}
-            </div>
-
-            {/* Show previous year's content as reference */}
-            <div className="opacity-75">
-              <p className="text-xs text-muted-foreground mb-3 flex items-center gap-1">
-                <History className="h-3 w-3" />
-                From {previousYearPlan.year}:
-              </p>
-
-              <div className="grid gap-6 sm:grid-cols-2">
-                {/* Character Focus - Primary (Deep Blue) */}
-                <div className="flex flex-col h-full p-5 rounded-xl border border-primary/20 bg-primary/5 shadow-xs">
-                  <div className="flex items-center gap-2 mb-3">
-                    <div className="flex items-center justify-center w-6 h-6 rounded-full bg-primary/10 text-primary text-xs font-bold ring-1 ring-primary/20">1</div>
-                    <span className="text-xs font-bold uppercase tracking-wider text-primary">Character Focus</span>
-                  </div>
-                  <div className="space-y-2">
-                    <p className="text-xl font-serif font-bold text-foreground">{previousYearPlan.characterGoal}</p>
-                    {previousYearPlan.characterScripture && (
-                      <div className="flex items-start gap-2 text-sm text-muted-foreground">
-                        <BookOpen className="h-4 w-4 mt-0.5 shrink-0" />
-                        <BibleVerse reference={previousYearPlan.characterScripture} />
-                      </div>
-                    )}
-                    {previousYearPlan.characterAction && (
-                      <p className="text-sm border-t border-primary/10 pt-2 mt-2">{previousYearPlan.characterAction}</p>
-                    )}
-                  </div>
-                </div>
-
-                {/* Competency Focus - Accent (Deep Teal) */}
-                <div className="flex flex-col h-full p-5 rounded-xl border border-accent/20 bg-accent/5 shadow-xs">
-                  <div className="flex items-center justify-between gap-2 mb-3">
-                    <div className="flex items-center gap-2">
-                      <div className="flex items-center justify-center w-6 h-6 rounded-full bg-accent/10 text-accent text-xs font-bold ring-1 ring-accent/20">2</div>
-                      <span className="text-xs font-bold uppercase tracking-wider text-accent">Competency Focus</span>
-                    </div>
-                    <Badge variant="outline" className="text-[10px] h-5 px-1.5 border-accent/20 text-accent/80">
-                      {previousYearPlan.competencyType === "PERSONAL" ? "Personal" : "Professional"}
-                    </Badge>
-                  </div>
-                  <div className="space-y-2">
-                    <p className="text-xl font-serif font-bold text-foreground">{previousYearPlan.competencyGoal}</p>
-                    {previousYearPlan.competencyScripture && (
-                      <div className="flex items-start gap-2 text-sm text-muted-foreground">
-                        <BookOpen className="h-4 w-4 mt-0.5 shrink-0" />
-                        <BibleVerse reference={previousYearPlan.competencyScripture} />
-                      </div>
-                    )}
-                    {previousYearPlan.competencyAction && (
-                      <p className="text-sm border-t border-accent/10 pt-2 mt-2">{previousYearPlan.competencyAction}</p>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid gap-6 sm:grid-cols-2 mt-4">
-                {previousYearPlan.blessingsPlan && (
-                  <div className="p-3 rounded-lg border border-success/20 bg-success/5">
-                    <span className="text-xs font-medium text-muted-foreground">Blessings</span>
-                    <p className="text-sm mt-1">{previousYearPlan.blessingsPlan}</p>
-                  </div>
-                )}
-                {previousYearPlan.consequencesPlan && (
-                  <div className="p-3 rounded-lg border border-destructive/20 bg-destructive/5">
-                    <span className="text-xs font-medium text-muted-foreground">Consequences</span>
-                    <p className="text-sm mt-1">{previousYearPlan.consequencesPlan}</p>
-                  </div>
-                )}
-              </div>
-
-              {previousYearPlan.themeVerse && (
-                <div className="mt-4 p-3 rounded-lg border bg-muted/20">
-                  <span className="text-xs font-medium text-muted-foreground">Theme Verse: </span>
-                  <BibleVerse reference={previousYearPlan.themeVerse} />
-                </div>
-              )}
-            </div>
-          </div>
+          <AnnualPlanDetails plan={currentPlan} />
         ) : (
-          // No plan yet - true empty state (no previous year either)
           <div className="text-center py-8 text-muted-foreground">
             <Target className="h-8 w-8 mx-auto mb-3 opacity-50" />
-            <p className="mb-2">No annual plan set for {currentYear}.</p>
+            <p className="mb-2">No annual plan set for {year}.</p>
             <p className="text-sm max-w-md mx-auto mb-4">
-              We encourage you to set aside 20–40 minutes with your spouse to prayerfully discuss
-              and create this plan together. Unity in parenting goals is a powerful blessing for your child.
+              {previousYearPlan
+                ? `Start a blank plan or preview ${previousYearPlan.year} goals for ${childName} before copying them.`
+                : "Set aside 20–40 minutes with your spouse to prayerfully discuss and create this plan together."}
             </p>
             {!draft.available && (
               <Button variant="outline" className="mt-2" onClick={startEditing}>
@@ -586,5 +412,94 @@ export function AnnualPlanSection({ userId, memberId, childName, year, scrollToA
         )}
       </CardContent>
     </Card>
+  );
+}
+
+function AnnualPlanDetails({ plan }: { plan: AnnualPlan }) {
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-6 sm:grid-cols-2">
+        {/* Character Focus - Primary (Deep Blue) */}
+        <div className="flex flex-col h-full p-5 rounded-xl border border-primary/20 bg-primary/5 shadow-xs">
+          <div className="flex items-center gap-2 mb-3">
+            <div className="flex items-center justify-center w-6 h-6 rounded-full bg-primary/10 text-primary text-xs font-bold ring-1 ring-primary/20">1</div>
+            <span className="text-xs font-bold uppercase tracking-wider text-primary">Character Focus</span>
+          </div>
+          <div className="space-y-2">
+            <p className="text-xl font-serif font-bold text-foreground">{plan.characterGoal}</p>
+            {plan.characterScripture && (
+              <div className="flex items-start gap-2 text-sm text-muted-foreground">
+                <BookOpen className="h-4 w-4 mt-0.5 shrink-0" />
+                <BibleVerse reference={plan.characterScripture} />
+              </div>
+            )}
+            {plan.characterAction && (
+              <p className="text-sm border-t border-primary/10 pt-2 mt-2">{plan.characterAction}</p>
+            )}
+          </div>
+        </div>
+
+        {/* Competency Focus - Accent (Deep Teal) */}
+        <div className="flex flex-col h-full p-5 rounded-xl border border-accent/20 bg-accent/5 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-2">
+              <div className="flex items-center justify-center w-6 h-6 rounded-full bg-accent/10 text-accent text-xs font-bold ring-1 ring-accent/20">2</div>
+              <span className="text-xs font-bold uppercase tracking-wider text-accent">Competency Focus</span>
+            </div>
+            <Badge variant="outline" className="text-[10px] h-5 px-1.5 border-accent/20 text-accent/80">
+              {plan.competencyType === "PERSONAL" ? "Personal" : "Professional"}
+            </Badge>
+          </div>
+          <div className="space-y-2">
+            <p className="text-xl font-serif font-bold text-foreground">{plan.competencyGoal}</p>
+            {plan.competencyScripture && (
+              <div className="flex items-start gap-2 text-sm text-muted-foreground">
+                <BookOpen className="h-4 w-4 mt-0.5 shrink-0" />
+                <BibleVerse reference={plan.competencyScripture} />
+              </div>
+            )}
+            {plan.competencyAction && (
+              <p className="text-sm border-t border-accent/10 pt-2 mt-2">{plan.competencyAction}</p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid gap-6 sm:grid-cols-2">
+        {/* Blessings - Success (Green) */}
+        {plan.blessingsPlan && (
+          <div className="flex flex-col h-full p-5 rounded-xl border border-success/20 bg-success/5 shadow-xs">
+            <div className="flex items-center gap-2 mb-3">
+              <div className="flex items-center justify-center w-6 h-6 rounded-full bg-success/10 text-success text-xs font-bold ring-1 ring-success/20">3</div>
+              <span className="text-xs font-bold uppercase tracking-wider text-success">Blessings</span>
+            </div>
+            <p className="text-sm leading-relaxed">{plan.blessingsPlan}</p>
+          </div>
+        )}
+
+        {/* Consequences - Destructive (Red) or Warning (Gold)? Using Destructive/Orange for correction */}
+        {plan.consequencesPlan && (
+          <div className="flex flex-col h-full p-5 rounded-xl border border-destructive/20 bg-destructive/5 shadow-xs">
+            <div className="flex items-center gap-2 mb-3">
+              <div className="flex items-center justify-center w-6 h-6 rounded-full bg-destructive/10 text-destructive text-xs font-bold ring-1 ring-destructive/20">4</div>
+              <span className="text-xs font-bold uppercase tracking-wider text-destructive">Consequences</span>
+            </div>
+            <p className="text-sm leading-relaxed">{plan.consequencesPlan}</p>
+          </div>
+        )}
+      </div>
+
+      {plan.themeVerse && (
+        <div className="p-6 rounded-xl bg-card border shadow-xs">
+          <div className="flex items-center gap-2 mb-3 text-muted-foreground">
+            <BookOpen className="h-4 w-4" />
+            <span className="text-xs font-bold uppercase tracking-wider">Theme Verse</span>
+          </div>
+          <div className="pl-4 border-l-2 border-primary/30">
+            <BibleVerse reference={plan.themeVerse} />
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

@@ -326,7 +326,13 @@ describe.skipIf(!databaseUrl)("structured generation through the HTTP handlers a
     const recorded = await (await createVision(submit(vision))).json();
     expect((await createPlan(submit({ ...plan, draftId: randomUUID() }))).status).toBe(409);
     expect((await createVision(submit({ ...vision, draftId: randomUUID() }))).status).toBe(409);
-    const planTarget = { planId: created.plan.id, expectedUpdatedAt: created.plan.updatedAt };
+    const planTarget = { planId: created.plan.id, memberId, year, expectedUpdatedAt: created.plan.updatedAt };
+    for (const wrongTarget of [{ memberId: randomUUID() }, { year: year + 1 }]) {
+      const wrongPlan = { ...planTarget, ...wrongTarget };
+      expect((await updatePlan(submit({ ...wrongPlan, characterGoal: "Changed" }))).status).toBe(409);
+      expect((await updatePlan(submit({ ...wrongPlan, characterGoal: plan.characterGoal },
+        { "x-parrot-draft-retry": "1" }))).status).toBe(409);
+    }
     const saves = await Promise.all(["Prayer", "Reading"].map(competencyGoal =>
       updatePlan(submit({ ...planTarget, competencyGoal }))));
     expect(saves.map(r => r.status).sort()).toEqual([200, 409]);

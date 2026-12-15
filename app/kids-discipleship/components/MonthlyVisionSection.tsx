@@ -3,7 +3,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { formatMonthLabel, useMonthlyVisions } from "./planQueries";
 import { z } from "zod";
 import { JournalDraftPrompt, JournalDraftStatus, PastJournalDrafts, useJournalDraft } from "@/hooks/use-journal-draft";
 import { usePlanSave } from "./usePlanSave";
@@ -49,20 +49,6 @@ interface Props {
   recoveryOnly?: boolean;
 }
 
-async function fetchMonthlyVisions(memberId: string) {
-  const res = await fetch(
-    `/api/kids-discipleship/monthly-vision?memberId=${memberId}`
-  );
-  if (!res.ok) throw new Error("Failed to fetch monthly visions");
-  return res.json();
-}
-
-function formatMonthLabel(yearMonth: string): string {
-  const [year, month] = yearMonth.split("-");
-  const date = new Date(parseInt(year), parseInt(month) - 1);
-  return date.toLocaleDateString("en-US", { month: "long", year: "numeric" });
-}
-
 /**
  * Check if child is in Infant/Toddler bracket (0-3 years) - exempt from memory verse
  */
@@ -92,11 +78,7 @@ function hasVisionContent(vision: MonthlyVision | undefined): boolean {
 
 export function MonthlyVisionSection({ userId, memberId, childName, childBirthdate, recoveryOnly }: Props) {
   const [showHistory, setShowHistory] = useState(false);
-  const { data, isLoading } = useQuery({
-    queryKey: ["kids-discipleship", "monthly-vision", memberId],
-    queryFn: () => fetchMonthlyVisions(memberId),
-    enabled: !!userId && !!memberId,
-  });
+  const { data, isLoading } = useMonthlyVisions(userId, memberId);
 
   const visions: MonthlyVision[] = data?.visions || [];
   const currentYearMonth: string = data?.currentYearMonth || "";
@@ -155,18 +137,19 @@ export function MonthlyVisionSection({ userId, memberId, childName, childBirthda
       schema={visionDraft} title={month => `${childName}’s ${formatMonthLabel(month)} vision draft`} />
   );
   if (recoveryOnly && !draft.available && !draft.editing) return pastDrafts;
+  const month = formatMonthLabel(currentYearMonth);
 
   return (
-    <Card>
+    <Card className="[overflow-wrap:anywhere]">
       <CardHeader>
-        <div className="flex items-start justify-between">
+        <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <CardTitle className="flex items-center gap-2">
-              <Calendar className="h-5 w-5 text-accent" />
-              Monthly Vision
+            <CardTitle role="heading" aria-level={2} className="flex items-center gap-2">
+              <Calendar className="h-5 w-5 shrink-0 text-accent" />
+              Monthly vision for {childName} · {month}
             </CardTitle>
             <CardDescription className="mt-1">
-              {currentYearMonth ? formatMonthLabel(currentYearMonth) : "Current Month"} — Focus and practice plan
+              Focus and practice plan
             </CardDescription>
           </div>
           {!isEditing && !draft.available && (
@@ -179,7 +162,7 @@ export function MonthlyVisionSection({ userId, memberId, childName, childBirthda
 
       <CardContent className="space-y-6">
         {pastDrafts}
-        <JournalDraftPrompt draft={draft} title={`Resume ${childName}’s ${formatMonthLabel(currentYearMonth)} vision?`} />
+        <JournalDraftPrompt draft={draft} title={`Resume ${childName}’s ${month} vision?`} />
         {isEditing ? (
           <fieldset className="min-w-0 space-y-6" disabled={mutation.isPending}>
             {/* Memory verse - hidden for infants/toddlers (0-3 years) */}
@@ -295,10 +278,10 @@ export function MonthlyVisionSection({ userId, memberId, childName, childBirthda
             <div className="flex flex-col gap-2 pt-2">
               <JournalDraftStatus draft={draft} disabled={mutation.isPending} />
               {mutation.message && <p role="alert" className="text-sm text-destructive">{mutation.message}</p>}
-              <div className="flex gap-2">
-                <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || mutation.conflict || hasErrors} className="w-full sm:w-auto">
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || mutation.conflict || hasErrors} className="h-auto min-h-11 w-full whitespace-normal sm:w-auto">
                   <Save className="h-4 w-4 mr-2" />
-                  {mutation.isPending ? "Saving..." : "Save Vision"}
+                  {mutation.isPending ? "Saving…" : `Save ${month} vision for ${childName}`}
                 </Button>
                 <Button variant="outline" onClick={draft.close} className="w-full sm:w-auto">
                   {draft.dirty ? "Close" : "Cancel"}
@@ -371,7 +354,7 @@ export function MonthlyVisionSection({ userId, memberId, childName, childBirthda
                 {/* Prompt to review */}
                 <div className="p-4 rounded-lg border border-accent/30 bg-accent/5">
                   <p className="text-sm font-medium text-foreground mb-1">
-                    Time to review your vision for {currentYearMonth ? formatMonthLabel(currentYearMonth) : "this month"}
+                    Time to review {childName}’s vision for {month}
                   </p>
                   <p className="text-sm text-muted-foreground">
                     Here&apos;s what you focused on last month. Review and adjust as needed for the new month.

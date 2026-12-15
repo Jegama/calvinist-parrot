@@ -15,8 +15,8 @@ import { LogsSection } from "./LogsSection";
 
 vi.mock("./AnnualPlanSection", () => ({ AnnualPlanSection: () => null }));
 vi.mock("./MonthlyVisionSection", () => ({ MonthlyVisionSection: () => null }));
-vi.mock("./MonthlyReviewSection", () => ({ MonthlyReviewSection: () => null }));
-vi.mock("./PrayerFocusSection", () => ({ PrayerFocusSection: () => null }));
+vi.mock("./MonthlyReviewSection", () => ({ MonthlyReviewSection: () => "Monthly review" }));
+vi.mock("./PrayerFocusSection", () => ({ PrayerFocusSection: () => "Prayer focus" }));
 vi.mock("@/hooks/use-chat-list", () => ({ useChatSession: () => ({ suspended: false }) }));
 vi.mock("@/components/BibleVerse", () => ({ BibleVerse: () => null }));
 vi.mock("@/hooks/use-auth", () => ({
@@ -160,13 +160,12 @@ describe("LogsSection recovery", () => {
     });
   }
 
+  const roster = { space: { members: [{ id: "child-1", displayName: "Sam", isChild: true }] } };
+
   async function visitHeritage(hasLogs: boolean | undefined, hasMonthlyVision = false) {
     await act(async () => root.render(null));
     queryClient.clear();
     vi.stubGlobal("scrollTo", vi.fn());
-    queryClient.setQueryData(["kids-discipleship", "household", "user-1"], {
-      space: { members: [{ id: "child-1", displayName: "Sam", isChild: true }] },
-    });
     if (hasLogs !== undefined) {
       queryClient.setQueryData(["kids-discipleship", "progression", "user-1", "child-1"], {
         hasAnnualPlan: true, hasMonthlyVision, hasLogs,
@@ -184,6 +183,7 @@ describe("LogsSection recovery", () => {
     const pending = { ...partialLog, entryText: longEntry, generationStatus: "pending", aiOutput: null };
     let saved = false;
     vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (String(url).includes("/spaces")) return Response.json(roster);
       if (String(url).includes("progression-state")) return new Response(null, { status: 503 });
       if (options?.method === "POST") {
         saved = true;
@@ -224,10 +224,12 @@ describe("LogsSection recovery", () => {
   });
 
   it("keeps setup gated but lets a parent finish the first log after a month change", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(roster));
     await visitHeritage(false);
+    await vi.waitFor(() => expect(container.textContent).toContain("Sam"));
     expect(container.textContent).not.toContain("Nurture & Admonition Log");
-    expect(fetch).not.toHaveBeenCalled();
-    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ logs: [] }));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(roster)).mockResolvedValueOnce(Response.json({ logs: [] }));
     await visitHeritage(false, true);
     await vi.waitFor(() => expect(container.textContent).toContain("New Log"));
     await click("New Log");
@@ -236,17 +238,24 @@ describe("LogsSection recovery", () => {
 
     const pending = { ...partialLog, entryText: longEntry, generationStatus: "pending", aiOutput: null };
     vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json(roster))
       .mockResolvedValueOnce(Response.json({ logs: [] }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ type: "entry_created", entry: pending })))
-      .mockResolvedValueOnce(Response.json({ logs: [pending] }));
+      .mockImplementation(async url => String(url).includes("progression-state")
+        ? Response.json({ hasAnnualPlan: true, hasMonthlyVision: false, hasLogs: true })
+        : Response.json({ logs: [pending] }));
     await visitHeritage(false);
     await vi.waitFor(() => expect(container.textContent).toContain("Resume Sam’s log?"));
+    expect(container.textContent).not.toMatch(/Monthly review|Prayer focus/);
     await click("Resume draft");
     expect(editor("entryText").value).toBe(longEntry);
     await click("Save Log");
     await vi.waitFor(() => expect(container.textContent).toContain(pendingMessage));
     expect(container.textContent).not.toContain("Resume draft");
     expect(container.textContent).not.toContain("New Log");
+    expect(container.textContent).toContain("Monthly review");
+    expect(container.textContent).toContain("Prayer focus");
+    expect(fetch).toHaveBeenCalledWith("/api/kids-discipleship/progression-state?memberId=child-1");
     expect(queryClient.getQueryData(["kids-discipleship", "progression", "user-1", "child-1"]))
       .toMatchObject({ hasLogs: true, hasMonthlyVision: false });
   });
@@ -255,6 +264,7 @@ describe("LogsSection recovery", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const pending = { ...partialLog, generationStatus: "pending" };
     vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json(roster))
       .mockResolvedValueOnce(Response.json({ logs: [pending] }))
       .mockResolvedValueOnce(Response.json({ logs: [{ ...pending, generationStatus: "partial" }] }))
       .mockResolvedValueOnce(Response.json({ error: "Reflection already in progress." }, { status: 409 }))
