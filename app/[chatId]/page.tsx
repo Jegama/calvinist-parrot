@@ -91,24 +91,23 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
   const accountId = user?.$id;
   const authLoading = loading || suspended;
   const { setConfig: setHeaderConfig } = useHeaderConfig();
+  const [chat, setChat] = useState<Chat | null>(null);
   const {
     chats,
     history,
+    title,
     invalidate: invalidateChatList,
     upsertChat,
     renameChat,
     deleteChat,
-  } = useChatList(accountId, authLoading, reverify);
+  } = useChatList(accountId, authLoading, reverify, chat);
   const { restore, settle, begin, composer, setStatus, status, attempt: pending } = useQuestionDraft(suspended);
 
-  const [chat, setChat] = useState<Chat | null>(null);
   const checkingOwner = useRef(false);
   const summary = chats.find(item => item.id === params.chatId);
   const readOnly = chat?.id === params.chatId
     ? chat.startedViaMcp
     : summary?.startedViaMcp;
-  const title = chat && summary && Date.parse(summary.modifiedAt) > Date.parse(chat.modifiedAt)
-    ? summary.conversationName : chat?.conversationName;
   const canWrite = !authLoading && chat?.id === params.chatId && !chat.startedViaMcp && Boolean(accountId || chat.guestScope);
   const [replyTarget, setReplyTarget] = useState<{ messageId: string; operation: string } | null>(null);
   const pendingVisibility = useRef<{ chatId: string; operation: string } | null>(null);
@@ -223,12 +222,6 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
         setReplyTarget(messageId && operation ? { messageId, operation } : null);
         setChat({ ...data.chat, startedViaMcp, guestScope });
         setMessages(Array.isArray(data.messages) ? data.messages : []);
-        upsertChat({
-          id: data.chat.id,
-          startedViaMcp,
-          conversationName: data.chat.conversationName,
-          modifiedAt: data.chat.modifiedAt,
-        });
         setPageError("");
         setRefreshError(false);
         setIsLoading(false);
@@ -252,7 +245,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
         }
       }
     },
-    [accountId, draftGeneration, params.chatId, restore, reverify, settle, upsertChat],
+    [accountId, draftGeneration, params.chatId, restore, reverify, settle],
   );
 
   useEffect(() => {
@@ -517,15 +510,8 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
               setProgress(null);
               break;
             case "conversationNameUpdated":
-              upsertChat({
-                id: data.chatId,
-                conversationName: data.name,
-              });
-              setChat((current) =>
-                current?.id === data.chatId
-                  ? { ...current, conversationName: data.name }
-                  : current,
-              );
+              // This event has no revision and can arrive after a rename.
+              // The reads at stream completion supply the dated title.
               break;
             case "done":
               completed = true;
@@ -582,7 +568,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
         }
       }
     },
-    [accountId, begin, busy, canWrite, chat?.guestScope, fetchChat, invalidateChatList, params.chatId, reverify, setStatus, settle, upsertChat],
+    [accountId, begin, busy, canWrite, chat?.guestScope, fetchChat, invalidateChatList, params.chatId, reverify, setStatus, settle],
   );
 
   useEffect(() => {
@@ -676,7 +662,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
       editedMessageId: string;
     };
     if (controller.signal.aborted || branchController.current !== controller) return;
-    upsertChat({ id: data.chatId, conversationName: data.title });
+    upsertChat({ id: data.chatId, conversationName: data.title }, chat?.guestScope);
     router.push(
       `/${data.chatId}?autoSendMessageId=${encodeURIComponent(data.editedMessageId)}`,
     );
@@ -759,21 +745,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
           deleteChat.mutateAsync(chatId).then(() => undefined)
         }
         onRename={(chatId, conversationName) =>
-          renameChat
-            .mutateAsync({ chatId, conversationName })
-            .then(({ chat: renamedChat }) => {
-              if (renamedChat.id === params.chatId) {
-                setChat((current) =>
-                  current
-                    ? {
-                        ...current,
-                        conversationName: renamedChat.conversationName,
-                        modifiedAt: renamedChat.modifiedAt,
-                      }
-                    : current,
-                );
-              }
-            })
+          renameChat.mutateAsync({ chatId, conversationName }).then(() => undefined)
         }
         onDeleted={(chatId) => {
           if (chatId === params.chatId) router.push("/");

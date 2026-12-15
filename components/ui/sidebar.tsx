@@ -100,17 +100,22 @@ const SidebarProvider = React.forwardRef<
     // Helper to toggle the sidebar.
     const toggleSidebar = React.useCallback(() => {
       if (isMobile) return setOpenMobile(open => !open)
-      if (open) document.getElementById(triggerId)?.focus()
+      if (open && document.activeElement?.closest('[data-sidebar="sidebar"]')) {
+        document.getElementById(triggerId)?.focus()
+      }
       setOpen(!open)
     }, [isMobile, open, setOpen, triggerId])
 
     // Adds a keyboard shortcut to toggle the sidebar.
     React.useEffect(() => {
       const handleKeyDown = (event: KeyboardEvent) => {
+        if (event.isComposing || event.keyCode === 229) return
         if (
           event.key === SIDEBAR_KEYBOARD_SHORTCUT &&
           (event.metaKey || event.ctrlKey)
         ) {
+          // Keep the return target available while an action is open.
+          if (event.target instanceof Element && event.target.closest('[role="menu"], [role="dialog"]:not([data-sidebar="sidebar"])')) return
           event.preventDefault()
           toggleSidebar()
         }
@@ -235,6 +240,7 @@ const Sidebar = React.forwardRef<
         ref={ref}
         inert={state === "collapsed" && collapsible === "offcanvas"}
         onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return
           if (event.key === "Escape" && !event.defaultPrevented && event.currentTarget.contains(event.target as Node)) {
             toggleSidebar()
           }

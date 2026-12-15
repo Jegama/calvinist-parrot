@@ -45,7 +45,7 @@ function NewChat({ userId, loading, suspended, retrySession, reverify }: { userI
   const open = useCallback((pending: QuestionAttempt, messageId?: string, conversationName = "New Conversation") => {
     const saved = settle(pending, "saved");
     if (!saved || !key) return;
-    upsertChat({ id: pending.clientId, conversationName });
+    upsertChat({ id: pending.clientId, conversationName }, guestScope);
     const query = messageId ? `?autoSendMessageId=${encodeURIComponent(messageId)}` : "";
     const href = `/${pending.clientId}${query}`;
     if (saved.memoryOnly) {
@@ -54,7 +54,7 @@ function NewChat({ userId, loading, suspended, retrySession, reverify }: { userI
     } else {
       router.push(href);
     }
-  }, [key, router, settle, upsertChat]);
+  }, [guestScope, key, router, settle, upsertChat]);
 
   const check = useCallback(async (pending: QuestionAttempt) => {
     if (active.current) return;

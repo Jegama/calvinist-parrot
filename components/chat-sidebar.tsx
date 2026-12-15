@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import type { CSSProperties } from "react";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { MoreHorizontal, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 
@@ -53,6 +54,24 @@ type PendingAction =
   | { type: "delete"; chat: ChatSummary }
   | null;
 
+// Keep a single filter in the tab across chat routes. A fresh guest page
+// must confirm its owner before restoring it. Edits while waiting win,
+// including an explicit Clear search.
+const searchKey = ["chat-title-search"];
+
+function useTitleSearch(owner: string | null) {
+  const client = useQueryClient();
+  const { data } = useQuery<{ owner: string; value: string }>({
+    queryKey: searchKey, queryFn: skipToken, gcTime: Infinity,
+  });
+  const [edit, setQuery] = React.useState<string | null>(null);
+  const query = edit ?? (owner && owner === data?.owner ? data.value : "");
+  React.useEffect(() => {
+    if (owner) client.setQueryData(searchKey, { owner, value: query });
+  }, [client, owner, query]);
+  return [query, setQuery] as const;
+}
+
 export function AppSidebar({
   chats,
   history,
@@ -64,7 +83,7 @@ export function AppSidebar({
   style,
   ...props
 }: AppSidebarProps) {
-  const [query, setQuery] = React.useState("");
+  const [query, setQuery] = useTitleSearch(history.searchOwner);
   const [pendingAction, setPendingAction] = React.useState<PendingAction>(null);
   const [renameValue, setRenameValue] = React.useState("");
   const [isSaving, setIsSaving] = React.useState(false);
@@ -226,7 +245,9 @@ export function AppSidebar({
                         <Link
                           href={`/${chat.id}`}
                           prefetch={false}
-                          title={`${chat.conversationName || "Unnamed Conversation"} — ${dateFormatter.format(new Date(chat.modifiedAt))}`}
+                          title={chat.modifiedAt
+                            ? `${chat.conversationName || "Unnamed Conversation"} — ${dateFormatter.format(new Date(chat.modifiedAt))}`
+                            : chat.conversationName}
                         >
                           <span className="min-w-0 text-start leading-snug">
                             <span className="line-clamp-2 whitespace-normal wrap-break-word">

@@ -40,7 +40,7 @@ export function groupChatsByDate(
   ];
 
   for (const chat of chats) {
-    const modifiedAt = new Date(chat.modifiedAt);
+    const modifiedAt = chat.modifiedAt ? new Date(chat.modifiedAt) : now;
     if (!Number.isFinite(modifiedAt.getTime()) || modifiedAt < previousSevenDays) {
       groups[2].chats.push(chat);
     } else if (modifiedAt < startOfToday) {

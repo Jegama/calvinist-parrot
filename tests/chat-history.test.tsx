@@ -19,15 +19,17 @@ let container: HTMLDivElement;
 let root: Root;
 let list: ReturnType<typeof useChatList>;
 
-function History({ user }: { user?: string }) {
-  const current = useChatList(user, false, reverify);
+type Transcript = Parameters<typeof useChatList>[3];
+
+function History({ user, transcript }: { user?: string; transcript?: Transcript }) {
+  const current = useChatList(user, false, reverify, transcript);
   useEffect(() => { list = current; }, [current]);
   return (
     <ChatShell
-      title="New chat" chats={current.chats} history={current.history}
+      title={current.title ?? "New chat"} chats={current.chats} history={current.history}
       onDelete={async id => { await current.deleteChat.mutateAsync(id); }}
       onRename={async (chatId, conversationName) => { await current.renameChat.mutateAsync({ chatId, conversationName }); }}
-    >Chat</ChatShell>
+    ><textarea aria-label="Question" /></ChatShell>
   );
 }
 
@@ -41,8 +43,8 @@ const search = (value: string, field = input()) => act(async () => {
   field.dispatchEvent(new Event("input", { bubbles: true }));
 });
 const click = (node: HTMLElement) => act(async () => { node.focus(); node.click(); });
-const render = (user: string | undefined = "reader") => act(async () => {
-  root.render(<QueryClientProvider client={client}><History user={user || undefined} /></QueryClientProvider>);
+const render = (user: string | undefined = "reader", transcript?: Transcript) => act(async () => {
+  root.render(<QueryClientProvider client={client}><History user={user || undefined} transcript={transcript} /></QueryClientProvider>);
 });
 const wait = async (check: () => void) => vi.waitFor(async () => {
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
@@ -184,6 +186,10 @@ it("masks a guest rename during an outage and retires late notices after a guest
   const rename = () => document.querySelector<HTMLInputElement>('[aria-label="Conversation name"]');
   await click(document.querySelector<HTMLElement>('[role="menuitem"]')!);
   await search("Dinner prayers", rename()!);
+  await act(async () => {
+    rename()!.dispatchEvent(new KeyboardEvent("keydown", { key: "b", metaKey: true, bubbles: true, cancelable: true }));
+  });
+  expect(trigger().getAttribute("aria-expanded")).toBe("true");
   await act(async () => { await list.refetch(); });
   await wait(() => expect(rename()?.value).toBe(""));
   expect(rename()?.readOnly).toBe(true);
@@ -311,9 +317,132 @@ it.each([360, 1280])("returns focus to History on Escape at width %i", async wid
   expect(trigger().getAttribute("aria-expanded")).toBe("true");
   await act(async () => {
     input().focus();
+    input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true }));
+    input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, keyCode: 229 }));
+    input().dispatchEvent(new KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true, cancelable: true, isComposing: true }));
+  });
+  expect(document.activeElement).toBe(input());
+  expect(trigger().getAttribute("aria-expanded")).toBe("true");
+  await act(async () => {
     input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   });
   await wait(() => expect(document.activeElement).toBe(trigger()));
   expect(trigger().getAttribute("aria-expanded")).toBe("false");
   if (width >= 768) expect(input().closest("[inert]")).not.toBeNull();
+});
+
+it("keeps the composer focused on shortcut collapse while restoring History from inside the panel", async () => {
+  fetchHistory.mockImplementation(async () => Response.json({ chats }));
+  await render();
+  const composer = container.querySelector("textarea")!;
+  const toggle = (node: HTMLElement) => act(async () => {
+    node.focus();
+    node.dispatchEvent(new KeyboardEvent("keydown", { key: "b", bubbles: true, cancelable: true, ctrlKey: true }));
+  });
+  await toggle(composer);
+  expect(trigger().getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(composer);
+  await toggle(composer);
+  await toggle(input());
+  expect(document.activeElement).toBe(trigger());
+});
+
+it.each(["reader", ""])("carries a filter across chat shells for the same owner only (account %s)", async user => {
+  let scope = "one";
+  fetchHistory.mockImplementation(async () => user ? Response.json({ chats }) : guest(scope));
+  const navigate = async (account: string) => {
+    await act(async () => { root.render(null); });
+    await render(account);
+    await wait(() => expect(list.history.status).toBe("ready"));
+  };
+  await navigate(user);
+  await search("Psalm");
+  await navigate(user);
+  expect(input().value).toBe("Psalm");
+  expect(links()).toHaveLength(2);
+  scope = "two";
+  await navigate(user ? "different" : "");
+  expect(input().value).toBe("");
+  scope = "one";
+  await navigate(user);
+  expect(input().value).toBe("");
+});
+
+it("waits to restore guest search and honors a clear while rechecking the owner", async () => {
+  const pending = Promise.withResolvers<Response>();
+  fetchHistory.mockResolvedValueOnce(guest("one")).mockResolvedValueOnce(error()).mockReturnValueOnce(pending.promise);
+  await render("");
+  await wait(() => expect(links()).toHaveLength(50));
+  await search("Psalm");
+  await act(async () => { root.render(null); });
+  await render("");
+  await wait(() => expect(button("Retry")).toBeTruthy());
+  expect(input().value).toBe("");
+  await click(button("Retry"));
+  await search("waters");
+  await click(button("Clear search"));
+  pending.resolve(guest("one"));
+  await wait(() => expect(links()).toHaveLength(50));
+  expect(input().value).toBe("");
+});
+
+it("keeps a new row if the replacement read fails, then accepts a server date behind the client", async () => {
+  const pending = Promise.withResolvers<Response>();
+  fetchHistory.mockResolvedValueOnce(Response.json({ chats: [] })).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(error());
+  await render();
+  await wait(() => expect(text()).toContain("No conversations yet"));
+  await act(async () => { void list.refetch(); });
+  await wait(() => expect(fetchHistory).toHaveBeenCalledTimes(2));
+  await act(async () => {
+    list.upsertChat({ id: "0", conversationName: "New Conversation" });
+    pending.resolve(Response.json({ chats: [] }));
+  });
+  await wait(() => expect(list.history.status).toBe("stale"));
+  expect(text()).toContain("New Conversation");
+  const older = { ...chats[0], modifiedAt: "2001-01-01T00:00:00Z" };
+  await act(async () => { list.upsertChat(older); });
+  await wait(() => expect(list.chats).toEqual([older]));
+});
+
+it("rejects an older rename receipt or undated event after a newer transcript", async () => {
+  const rename = Promise.withResolvers<Response>();
+  fetchHistory.mockResolvedValueOnce(Response.json({ chats: [chats[0]] })).mockReturnValueOnce(rename.promise).mockResolvedValueOnce(error());
+  await render();
+  await wait(() => expect(links()).toHaveLength(1));
+  await act(async () => { list.renameChat.mutate({ chatId: "0", conversationName: "Intermediate" }); });
+  await wait(() => expect(fetchHistory).toHaveBeenCalledTimes(2));
+  const newer = { ...chats[0], modifiedAt: "2026-12-15T00:00:00Z", conversationName: "Newest" };
+  await act(async () => {
+    list.upsertChat(newer);
+    rename.resolve(Response.json({ chat: { ...chats[0], conversationName: "Intermediate", modifiedAt: "2026-12-14T00:00:00Z" } }));
+  });
+  await wait(() => expect(list.history.status).toBe("stale"));
+  expect(list.chats).toEqual([newer]);
+  await act(async () => { list.upsertChat({ id: "0", conversationName: "Undated" }); });
+  expect(list.chats).toEqual([newer]);
+});
+
+it.each([date, "2026-12-15T00:00:00Z"])("keeps a guest rename dated %s over a late transcript while history is unavailable", async modifiedAt => {
+  const renamed = { ...chats[0], conversationName: "Confirmed", modifiedAt };
+  fetchHistory.mockResolvedValueOnce(guest("one")).mockResolvedValueOnce(Response.json({ chat: renamed })).mockResolvedValueOnce(error());
+  await render("");
+  await wait(() => expect(links()).toHaveLength(50));
+  await act(async () => { await list.renameChat.mutateAsync({ chatId: "0", conversationName: renamed.conversationName }); });
+  await wait(() => expect(button("Retry")).toBeTruthy());
+  await render("", { ...chats[0], guestScope: "one" });
+  expect(container.querySelector("h1")?.textContent).toBe("Confirmed");
+  expect(links()).toHaveLength(0);
+  await render("", { ...chats[0], guestScope: "two" });
+  expect(container.querySelector("h1")?.textContent).toBe(chats[0].conversationName);
+});
+
+it("reconciles a delayed list only with a newer transcript from the same guest", async () => {
+  const pending = Promise.withResolvers<Response>();
+  const transcript = { ...chats[0], conversationName: "Updated", modifiedAt: "2026-12-14T00:00:00Z", guestScope: "one" };
+  fetchHistory.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(guest("two"));
+  await render("", transcript);
+  pending.resolve(guest("one"));
+  await wait(() => expect(links()[0]?.textContent).toBe("Updated"));
+  await act(async () => { await list.refetch(); });
+  await wait(() => expect(links()[0]?.textContent).toBe(chats[0].conversationName));
 });
