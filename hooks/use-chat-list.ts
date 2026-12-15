@@ -40,7 +40,8 @@ export type ChatHistory = {
   retry: () => void;
 };
 
-type ChatList = { chats: ChatSummary[]; guestScope: string | null };
+type ChatList = { chats: ChatSummary[]; guestScope: string | null; readCount: number };
+type HistoryTarget = { chatId: string; version: string };
 
 // Back can return to a chat while an action is in flight. Keep confirmations
 // only for the open chat, by reader, even while its transcript is loading.
@@ -48,7 +49,7 @@ type ChatList = { chats: ChatSummary[]; guestScope: string | null };
 type ChatReceipts = Record<string, SavedChat | null>;
 const receiptKey = (id?: string) => ["chat-receipts", id];
 
-async function loadChats(userId: string | undefined, signal: AbortSignal): Promise<ChatList> {
+async function loadChats(userId: string | undefined, signal: AbortSignal) {
   const response = await fetch("/api/user-chats", {
     headers: userId ? { "x-parrot-draft-scope": await accountDraftScope(userId) } : {},
     signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
@@ -158,7 +159,9 @@ export function useChatList(
       // An authoritative read supersedes the handoff even if the transcript
       // has yet to arrive. A later outage must not revive an excluded row.
       if (continuation && !signal.aborted) takeChatContinuation(queryClient, continuation);
-      return list;
+      // Only a successful GET advances this counter. Manual row updates keep
+      // it intact, even if several reads finish within the same millisecond.
+      return { ...list, readCount: (previous?.data?.readCount ?? 0) + 1 };
     },
     // Report offline reads instead of leaving History paused on its spinner.
     networkMode: "always",
@@ -237,7 +240,7 @@ export function useChatList(
   // Do not queue actions on saved rows for a later reconnect. Use the
   // write receipt to update that row even if the next list read fails.
   const guest = query.data?.guestScope;
-  const [failedReadAt, setFailedReadAt] = useState<number>();
+  const [readBeforeFailure, setReadBeforeFailure] = useState<number>();
   const captureGuest = () => guest;
   const confirmAction = (id: string, guestScope: string | null | undefined, rename: SavedChat | null) => {
     const owner = userId ? actorKey : guestScope ? `guest:${guestScope}` : null;
@@ -261,11 +264,13 @@ export function useChatList(
   const pageOwner = userId ? actorKey : pageGuest ? `guest:${pageGuest}` : null;
   const writeMismatch = rejectedOwner !== null && rejectedOwner === pageOwner;
   if (rejectedOwner && !authLoading && pageOwner && !writeMismatch) setRejectedOwner(null);
-  const writeHistory = async (url: string, options: RequestInit) => {
+  const writeHistory = async (url: string, version: string, options: RequestInit) => {
+    if (!version) throw new Error("Refresh history before changing this conversation");
     const scope = userId ? await accountDraftScope(userId) : guest;
     if (!scope) throw new ChatSessionChanged();
     const headers = new Headers(options.headers);
     headers.set("x-parrot-draft-scope", scope);
+    headers.set("x-parrot-chat-version", version);
     const response = await fetch(url, { ...options, headers, signal: AbortSignal.timeout(15_000) });
     if (response.status === 412) throw new HistoryOwnerChanged(userId ? actorKey : `guest:${scope}`);
     return response;
@@ -273,8 +278,7 @@ export function useChatList(
   const refreshAfterWrite = (error: Error | null, guestScope?: string | null) => {
     if (error instanceof ChatSessionChanged) return;
     // Capture the last good read before superseding any older request.
-    // Manual row updates preserve dataUpdatedAt and cannot unlock a retry.
-    if (error) setFailedReadAt(queryClient.getQueryState(queryKey)?.dataUpdatedAt);
+    if (error) setReadBeforeFailure(queryClient.getQueryData<ChatList>(queryKey)?.readCount);
     if (!guestScope) return invalidate();
     // Back may have opened a fresh guest page while the write was in flight.
     // Recheck the list through that page's own GET, never seed it from a receipt.
@@ -293,14 +297,8 @@ export function useChatList(
     networkMode: "always",
     retry: false,
     onMutate: captureGuest,
-    mutationFn: async ({
-      chatId,
-      conversationName,
-    }: {
-      chatId: string;
-      conversationName: string;
-    }) => {
-      const response = await writeHistory("/api/user-chats", {
+    mutationFn: async ({ chatId, conversationName, version }: HistoryTarget & { conversationName: string }) => {
+      const response = await writeHistory("/api/user-chats", version, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ chatId, conversationName }),
@@ -323,9 +321,9 @@ export function useChatList(
     networkMode: "always",
     retry: false,
     onMutate: captureGuest,
-    mutationFn: async (chatId: string) => {
+    mutationFn: async ({ chatId, version }: HistoryTarget) => {
       const params = new URLSearchParams({ chatId });
-      const response = await writeHistory(`/api/user-chats?${params.toString()}`, { method: "DELETE" });
+      const response = await writeHistory(`/api/user-chats?${params.toString()}`, version, { method: "DELETE" });
       const result = response.ok && await response.json();
       if (result?.success !== true || result.chatId !== chatId) {
         throw new Error("Failed to delete conversation");
@@ -410,7 +408,7 @@ export function useChatList(
     ownerKey: changed ? "changed" : userId ? actorKey : sidebar.key,
     searchOwner: !verified ? null : userId ? actorKey : `guest:${guest}`,
     transcriptOwner: !authLoading && !changed && !guest && transcript?.guestScope ? `guest:${transcript.guestScope}` : null,
-    checkedAfterFailure: failedReadAt !== undefined && query.dataUpdatedAt > failedReadAt,
+    checkedAfterFailure: readBeforeFailure !== undefined && (query.data?.readCount ?? 0) > readBeforeFailure,
     refreshIfStale: () => {
       if (userId && (stale || !navigator.onLine)) void query.refetch({ cancelRefetch: false });
     },

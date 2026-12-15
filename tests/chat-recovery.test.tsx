@@ -22,13 +22,13 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/components/chat/chat-shell", () => ({
   ChatShell: ({ children, chats, history, onDelete }: {
-    children: ReactNode; chats: { conversationName: string }[]; onDelete: (id: string) => Promise<void>;
+    children: ReactNode; chats: { conversationName: string }[]; onDelete: (id: string, version: string) => Promise<void>;
     history: { status: string; retry: () => void };
   }) =>
     <main>
       <nav>{chats.map(chat => chat.conversationName).join(" ")}</nav>
       {history.status === "error" && <button onClick={history.retry}>Retry history</button>}
-      <button onClick={() => void onDelete("private").catch(() => {})}>Delete test chat</button>
+      <button onClick={() => void onDelete("private", timestamp).catch(() => {})}>Delete test chat</button>
       {children}
     </main>,
 }));

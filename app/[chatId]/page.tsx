@@ -751,11 +751,11 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
             />}
           </>
         }
-        onDelete={(chatId) =>
-          deleteChat.mutateAsync(chatId).then(() => undefined)
+        onDelete={(chatId, version) =>
+          deleteChat.mutateAsync({ chatId, version }).then(() => undefined)
         }
-        onRename={(chatId, conversationName) =>
-          renameChat.mutateAsync({ chatId, conversationName }).then(() => undefined)
+        onRename={(chatId, conversationName, version) =>
+          renameChat.mutateAsync({ chatId, conversationName, version }).then(() => undefined)
         }
       >
         <div className="flex h-full min-h-0 flex-col">

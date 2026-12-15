@@ -162,11 +162,11 @@ function NewChat({ userId, loading, suspended, retrySession, reverify, confirm }
       history={sessionChanged && !loading ? { ...history, status: "error", retry: checkSession } : history}
       title="New chat"
       onDeleted={id => setSavedChat(current => current?.id === id ? null : current)}
-      onDelete={(chatId) =>
-        deleteChat.mutateAsync(chatId).then(() => undefined)
+      onDelete={(chatId, version) =>
+        deleteChat.mutateAsync({ chatId, version }).then(() => undefined)
       }
-      onRename={(chatId, conversationName) =>
-        renameChat.mutateAsync({ chatId, conversationName }).then(() => undefined)
+      onRename={(chatId, conversationName, version) =>
+        renameChat.mutateAsync({ chatId, conversationName, version }).then(() => undefined)
       }
       contentClassName="overflow-y-auto"
     >

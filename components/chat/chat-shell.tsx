@@ -19,8 +19,8 @@ type ChatShellProps = {
   title: ReactNode;
   toolbarEnd?: ReactNode;
   children: ReactNode;
-  onDelete: (chatId: string) => Promise<void>;
-  onRename: (chatId: string, conversationName: string) => Promise<void>;
+  onDelete: (chatId: string, version: string) => Promise<void>;
+  onRename: (chatId: string, conversationName: string, version: string) => Promise<void>;
   onDeleted?: (chatId: string) => void;
   contentClassName?: string;
 };

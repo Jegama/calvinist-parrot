@@ -121,6 +121,43 @@ describe.skipIf(!databaseUrl)("sharing through the web routes and PostgreSQL", (
     expect(await (await remove(current)).json()).toEqual({ success: true, chatId });
   });
 
+  it.each([false, true])("accepts only one rename per observed version and rejects stale deletion (signed in %s)", async account => {
+    const chatId = randomUUID();
+    signedIn = account ? owner : null;
+    // A timestamp ahead of the handler clock forces a one-millisecond
+    // increment even if both competing requests run in the same clock tick.
+    const observed = new Date(Date.now() + 60_000);
+    await db.chatHistory.create({ data: {
+      id: chatId, userId: owner, conversationName: "Initial", modifiedAt: observed,
+      category: "", issue_type: "", subcategory: "",
+      messages: { create: { sender: "user", content: "Keep this message" } },
+    } });
+    const scope = account ? await accountDraftScope(owner)
+      : (await history(new Request(endpoint))).headers.get("x-parrot-guest-scope")!;
+    const headers = (version: string) => ({ "x-parrot-draft-scope": scope, "x-parrot-chat-version": version });
+    const rename = (version: string, conversationName: string) => renameChat(new Request(endpoint, {
+      method: "PATCH", headers: headers(version), body: JSON.stringify({ chatId, conversationName }),
+    }));
+    const remove = (version: string) => deleteChat(new Request(`${endpoint}/api/user-chats?chatId=${chatId}`, {
+      method: "DELETE", headers: headers(version),
+    }));
+    const original = observed.toISOString();
+    expect((await rename("not a date", "Invalid")).status).toBe(400);
+    expect((await remove("")).status).toBe(400);
+    const competing = await Promise.all([rename(original, "First name"), rename(original, "Second name")]);
+    expect(competing.map(response => response.status).sort()).toEqual([200, 409]);
+    const { chat } = await competing.find(response => response.ok)!.json();
+    expect(chat.modifiedAt).toBe(new Date(observed.getTime() + 1).toISOString());
+    expect((await rename(original, "Delayed change")).status).toBe(409);
+    expect((await remove(original)).status).toBe(409);
+    const saved = await db.chatHistory.findUniqueOrThrow({ where: { id: chatId }, include: { messages: true } });
+    expect(saved.conversationName).toBe(chat.conversationName);
+    expect(saved.messages.map(message => message.content)).toEqual(["Keep this message"]);
+    expect((await remove(chat.modifiedAt)).status).toBe(200);
+    expect(await db.chatMessage.count({ where: { chatId } })).toBe(0);
+    expect(await db.chatHistory.findUnique({ where: { id: chatId } })).toBeNull();
+  });
+
   it("isolates the owner, freezes and rotates snapshots, and creates independent, replay-safe viewer copies", async () => {
     for (const actor of [null, viewer]) {
       signedIn = actor;

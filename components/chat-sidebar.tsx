@@ -44,8 +44,8 @@ interface AppSidebarProps extends React.ComponentProps<typeof Sidebar> {
   chats: ChatSummary[];
   history: ChatHistory;
   currentChatId?: string;
-  onDelete: (chatId: string) => Promise<void>;
-  onRename: (chatId: string, conversationName: string) => Promise<void>;
+  onDelete: (chatId: string, version: string) => Promise<void>;
+  onRename: (chatId: string, conversationName: string, version: string) => Promise<void>;
   onDeleted?: (chatId: string) => void;
 }
 
@@ -185,15 +185,15 @@ export function AppSidebar({
   };
 
   const finishAction = async () => {
-    if (!pendingAction || blocked) return;
+    if (!pendingAction?.chat.modifiedAt || blocked) return;
     setAnnouncement("");
     setIsSaving(true);
     try {
       if (pendingAction.type === "rename") {
-        await onRename(pendingAction.chat.id, renameValue.trim());
+        await onRename(pendingAction.chat.id, renameValue.trim(), pendingAction.chat.modifiedAt);
         setAnnouncement("Conversation renamed.");
       } else {
-        await onDelete(pendingAction.chat.id);
+        await onDelete(pendingAction.chat.id, pendingAction.chat.modifiedAt);
         // The reader may have gone Back to another chat during the write.
         if (dialog.current?.isConnected) onDeleted?.(pendingAction.chat.id);
         setAnnouncement("Conversation deleted.");
@@ -330,7 +330,12 @@ export function AppSidebar({
                             search.current?.focus();
                           }
                         }}>
-                          {!chat.startedViaMcp && (
+                          {!chat.modifiedAt && (
+                            <DropdownMenuItem onSelect={history.retry}>
+                              Refresh history to manage this conversation
+                            </DropdownMenuItem>
+                          )}
+                          {chat.modifiedAt && !chat.startedViaMcp && (
                             <DropdownMenuItem
                               className="whitespace-normal"
                               onSelect={() => openRename(chat)}
@@ -339,16 +344,18 @@ export function AppSidebar({
                               Rename
                             </DropdownMenuItem>
                           )}
-                          <DropdownMenuItem
-                            className="whitespace-normal text-destructive focus:text-destructive"
+                          {chat.modifiedAt && (
+                            <DropdownMenuItem
+                              className="whitespace-normal text-destructive focus:text-destructive"
                               onSelect={() => {
                                 setAnnouncement("");
                                 setPendingAction({ type: "delete", chat });
                               }}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                            Delete
-                          </DropdownMenuItem>
+                            >
+                              <Trash2 className="h-4 w-4" />
+                              Delete
+                            </DropdownMenuItem>
+                          )}
                         </DropdownMenuContent>
                       </DropdownMenu>
                     </SidebarMenuItem>
