@@ -1,6 +1,7 @@
 // api/user-chats/route.ts
 
 import { NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
 import prisma from '@/lib/prisma';
 import { chatDraftHeaders, checkChatDraftScope } from '@/lib/chat-draft-headers';
 import { getChatActorId, resolveChatActor } from '@/lib/guest';
@@ -34,6 +35,8 @@ export async function PATCH(request: Request) {
   }
 
   const actor = await resolveChatActor();
+  const mismatch = await checkChatDraftScope(request, actor);
+  if (mismatch) return mismatch;
   const effectiveUserId = getChatActorId(actor);
   if (browserGuestCannotAccess(actor, parsed.data.chatId)) {
     return NextResponse.json({ error: 'Chat not found' }, { status: 404 });
@@ -54,10 +57,14 @@ export async function PATCH(request: Request) {
   }
 
   const chat = await prisma.chatHistory.update({
-    where: { id: parsed.data.chatId },
+    where: { id: parsed.data.chatId, userId: effectiveUserId },
     data: { conversationName: parsed.data.conversationName },
     select: { id: true, conversationName: true, modifiedAt: true },
+  }).catch(error => {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') return null;
+    throw error;
   });
+  if (!chat) return NextResponse.json({ error: 'Chat session changed' }, { status: 412 });
 
   return NextResponse.json({ chat });
 }
@@ -72,6 +79,8 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: 'Missing chatId' }, { status: 400 });
   }
 
+  const mismatch = await checkChatDraftScope(request, actor);
+  if (mismatch) return mismatch;
   if (browserGuestCannotAccess(actor, chatId)) {
     return NextResponse.json({ error: 'Chat not found' }, { status: 404 });
   }
@@ -94,6 +103,9 @@ export async function DELETE(request: Request) {
 
     return NextResponse.json({ success: true, chatId });
   } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      return NextResponse.json({ error: 'Chat session changed' }, { status: 412 });
+    }
     console.error('Failed to delete chat', { chatId, effectiveUserId, error });
     return NextResponse.json({ error: 'Server error deleting chat' }, { status: 500 });
   }

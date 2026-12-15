@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ChatShell } from "@/components/chat/chat-shell";
 import { useChatList } from "@/hooks/use-chat-list";
 import { recordChatContinuation } from "@/lib/chat-list";
+import { accountDraftScope } from "@/lib/question-draft";
 
 const date = "2026-12-13T00:00:00Z";
 const chats = Array.from({ length: 50 }, (_, i) => ({
@@ -370,6 +371,28 @@ it.each(["PATCH", "DELETE"].flatMap(method => ["one", "two"].flatMap(owner =>
   });
   expect(deleted).not.toHaveBeenCalled();
 });
+
+it.each(["PATCH", "DELETE"].flatMap(method => ["", "reader"].map(user => ({ method, user }))))(
+  "uses the displayed reader for $method and rechecks once on an owner mismatch (account $user)",
+  async ({ method, user }) => {
+    fetchHistory.mockResolvedValueOnce(user ? Response.json({ chats }) : guest("one"))
+      .mockResolvedValueOnce(new Response(null, { status: 412 }));
+    await render(user);
+    await wait(() => expect(list.history.status).toBe("ready"));
+    await act(async () => {
+      if (method === "PATCH") list.renameChat.mutate({ chatId: "0", conversationName: "New title" });
+      else list.deleteChat.mutate("0");
+    });
+    await wait(() => expect(client.isMutating()).toBe(0));
+    const request = fetchHistory.mock.calls[1][1];
+    expect(request?.method).toBe(method);
+    expect(new Headers(request?.headers).get("x-parrot-draft-scope")).toBe(user ? await accountDraftScope(user) : "one");
+    await wait(() => expect(reverify).toHaveBeenCalledOnce());
+    expect(list.ownerChanged).toBe(true);
+    expect(links()).toHaveLength(0);
+    expect(fetchHistory).toHaveBeenCalledTimes(2);
+  },
+);
 
 it.each(["PATCH", "DELETE"])("settles %s while offline and only repeats the list read on reconnect", async method => {
   fetchHistory.mockImplementation(async (_url, init) => {

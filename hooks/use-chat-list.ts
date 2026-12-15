@@ -231,8 +231,26 @@ export function useChatList(
 
   // Do not queue actions on saved rows for a later reconnect. Use the
   // write receipt to update that row even if the next list read fails.
-  const captureGuest = () => queryClient.getQueryData<ChatList>(queryKey)?.guestScope;
-  const refreshAfterWrite = (guestScope?: string | null) => {
+  const guest = query.data?.guestScope;
+  const captureGuest = () => guest;
+  const [writeMismatch, setWriteMismatch] = useState(false);
+  if (authLoading && writeMismatch) setWriteMismatch(false);
+  const writeHistory = async (url: string, options: RequestInit) => {
+    const scope = userId ? await accountDraftScope(userId) : guest;
+    if (!scope) throw new ChatSessionChanged();
+    const headers = new Headers(options.headers);
+    headers.set("x-parrot-draft-scope", scope);
+    const response = await fetch(url, { ...options, headers, signal: AbortSignal.timeout(15_000) });
+    if (response.status === 412) throw new ChatSessionChanged();
+    return response;
+  };
+  const refreshAfterWrite = (error: Error | null, guestScope?: string | null) => {
+    if (error instanceof ChatSessionChanged) {
+      // A rejected write already confirms the change. Don't depend on a
+      // second history request, which could itself fail or finish late.
+      if (userId || queryClient.getQueryData<ChatList>(queryKey)?.guestScope === guestScope) setWriteMismatch(true);
+      return;
+    }
     if (!guestScope) return invalidate();
     // Back may have opened a fresh guest page while the write was in flight.
     // Recheck through that page's own GET, never copy a receipt between pages.
@@ -249,6 +267,7 @@ export function useChatList(
   };
   const renameMutation = useMutation({
     networkMode: "always",
+    retry: false,
     onMutate: captureGuest,
     mutationFn: async ({
       chatId,
@@ -257,9 +276,8 @@ export function useChatList(
       chatId: string;
       conversationName: string;
     }) => {
-      const response = await fetch("/api/user-chats", {
+      const response = await writeHistory("/api/user-chats", {
         method: "PATCH",
-        signal: AbortSignal.timeout(15_000),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ chatId, conversationName }),
       });
@@ -271,18 +289,16 @@ export function useChatList(
     onSuccess: ({ chat }, _, guestScope) => updateChats(current =>
       current.map(item => item.id === chat.id && !newer(item, chat) ? { ...item, ...chat } : item),
       guestScope),
-    onSettled: (_data, _error, _variables, guestScope) => refreshAfterWrite(guestScope),
+    onSettled: (_data, error, _variables, guestScope) => refreshAfterWrite(error, guestScope),
   });
 
   const deleteMutation = useMutation({
     networkMode: "always",
+    retry: false,
     onMutate: captureGuest,
     mutationFn: async (chatId: string) => {
       const params = new URLSearchParams({ chatId });
-      const response = await fetch(`/api/user-chats?${params.toString()}`, {
-        method: "DELETE",
-        signal: AbortSignal.timeout(15_000),
-      });
+      const response = await writeHistory(`/api/user-chats?${params.toString()}`, { method: "DELETE" });
       const result = response.ok && await response.json();
       if (result?.success !== true || result.chatId !== chatId) {
         throw new Error("Failed to delete conversation");
@@ -298,13 +314,12 @@ export function useChatList(
       takeChatContinuation(queryClient, id);
       updateChats(current => current.filter(item => item.id !== id), guestScope);
     },
-    onSettled: (_data, _error, _variables, guestScope) => refreshAfterWrite(guestScope),
+    onSettled: (_data, error, _variables, guestScope) => refreshAfterWrite(error, guestScope),
   });
 
   // A signed-in list can survive an outage. A guest cookie can change
   // between reads, so only show guest titles after a successful check.
-  const guest = query.data?.guestScope;
-  const changed = query.error instanceof ChatSessionChanged ||
+  const changed = writeMismatch || query.error instanceof ChatSessionChanged ||
     !!(guest && transcript?.guestScope && guest !== transcript.guestScope);
   // Mask the whole page immediately. Allow one automatic check before
   // requiring an explicit retry if the two reads still disagree.

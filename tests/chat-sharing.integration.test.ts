@@ -10,7 +10,7 @@ import { POST as continueChat } from "@/app/api/web/shared/continue/route";
 import { GET as transcript } from "@/app/api/web/chats/[chatId]/route";
 import { POST as sendMessage } from "@/app/api/web/chats/[chatId]/messages/route";
 import { POST as branch } from "@/app/api/parrot-chat/branch/route";
-import { DELETE as deleteChat, GET as history } from "@/app/api/user-chats/route";
+import { DELETE as deleteChat, GET as history, PATCH as renameChat } from "@/app/api/user-chats/route";
 import { accountDraftScope } from "@/lib/question-draft";
 import { transferGuestChatsToUser } from "@/lib/chat-transfer";
 
@@ -96,6 +96,29 @@ describe.skipIf(!databaseUrl)("sharing through the web routes and PostgreSQL", (
     expect(await changed.text()).not.toContain("private-title");
     expect(await (await read(owner)).json()).toMatchObject({ chats: [{ id: source, conversationName: "private-title" }] });
     expect((await history(new Request(endpoint))).status).toBe(200);
+  });
+
+  it("keeps the saved conversation unchanged when a history edit outlasts the guest view", async () => {
+    const chatId = randomUUID();
+    await db.chatHistory.create({ data: {
+      id: chatId, userId: owner, conversationName: "Wednesday", category: "", issue_type: "", subcategory: "",
+    } });
+    signedIn = null;
+    const guest = (await history(new Request(endpoint))).headers.get("x-parrot-guest-scope")!;
+    const rename = (scope: string) => renameChat(new Request(endpoint, {
+      method: "PATCH", headers: { "x-parrot-draft-scope": scope },
+      body: JSON.stringify({ chatId, conversationName: "Friday" }),
+    }));
+    const remove = (scope: string) => deleteChat(new Request(`${endpoint}/api/user-chats?chatId=${chatId}`, {
+      method: "DELETE", headers: { "x-parrot-draft-scope": scope },
+    }));
+    signedIn = owner;
+    expect((await rename(guest)).status).toBe(412);
+    expect((await remove(guest)).status).toBe(412);
+    expect(await db.chatHistory.findUnique({ where: { id: chatId } })).toMatchObject({ conversationName: "Wednesday" });
+    const current = await accountDraftScope(owner);
+    expect(await (await rename(current)).json()).toMatchObject({ chat: { id: chatId, conversationName: "Friday" } });
+    expect(await (await remove(current)).json()).toEqual({ success: true, chatId });
   });
 
   it("isolates the owner, freezes and rotates snapshots, and creates independent, replay-safe viewer copies", async () => {
