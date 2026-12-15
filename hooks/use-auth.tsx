@@ -98,10 +98,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const activeUserId = useRef<string | undefined>(undefined);
   const authRevision = useRef(0);
   const [notice, setNotice] = useState<AccountNotice | null>(null);
-  const activeCheck = useRef<{ action: AccountAction } | null>(null);
-  const inProfile = usePathname() === "/profile";
-  const [wasInProfile, setWasInProfile] = useState(inProfile);
-  const enteringProfile = inProfile && !wasInProfile && !!identity.user && !notice;
+  const activeCheck = useRef<{ posting: boolean } | null>(null);
+  const suspended = useRef(false);
+  const pathname = usePathname();
+  const [previousPath, setPreviousPath] = useState(pathname);
+  const enteringProfile = pathname === "/profile" && pathname !== previousPath && !!identity.user && !notice;
 
   // A same-document Back can leave the journal while the only copy of
   // a draft is still in this document. Keep the warning across routes.
@@ -162,7 +163,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [setUser]);
 
-  const verifyAccount = useCallback(async (check: { action: AccountAction }) => {
+  const verifyAccount = useCallback(async (check: { posting: boolean }) => {
     const session = await readSession(AbortSignal.timeout(10_000)).catch(() => null);
     if (session?.authenticated === false && session.user == null) return "ended";
     if (session?.authenticated !== true || !session.user?.$id) return "unknown";
@@ -178,7 +179,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const checkAccount = useCallback(async (action: AccountAction) => {
     if (activeCheck.current) return;
-    const check = { action };
+    const check = { posting: false };
     activeCheck.current = check;
     const submit = action === "start" || action === "retry";
     setNotice(submit ? "pending" : action === "restore" ? "restoring" : "checking");
@@ -190,11 +191,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (submit && result === "active") {
       void rememberSignOut(draftGeneration, activeUserId.current);
       let confirmed = false;
+      check.posting = true;
       try {
         const response = await fetch("/api/auth/logout", { method: "POST", signal: AbortSignal.timeout(15_000) });
         confirmed = response.ok && (await response.json())?.success === true;
       } catch { /* The response may have been lost after sign-out. */ }
+      check.posting = false;
+      if (!confirmed && suspended.current) {
+        // Wait for the return to this tab before checking a lost receipt.
+        activeCheck.current = null;
+        setNotice("unknown");
+        return;
+      }
       result = confirmed ? "ended" : await verifyAccount(check);
+      if (activeCheck.current !== check) return;
     }
 
     if (result === "ended") {
@@ -223,27 +233,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [draftGeneration, queryClient, verifyAccount]);
 
   const restoreAccount = useEffectEvent(() => {
+    if (notice === "changed") return;
     if (notice === "offline" || notice === "restoring") void checkAccount("restore");
     else if (notice || pendingOwner(draftGeneration) !== null) void checkAccount("check");
-    else if (window.location.pathname === "/profile" && activeUserId.current) void checkAccount("restore");
+    else if (window.location.pathname === "/profile") {
+      if (activeUserId.current) void checkAccount("restore");
+      else if (loading) void refresh(); // Supersede a delayed first lookup.
+    }
   });
 
   // Client navigation keeps the provider and query cache alive and never
   // fires pageshow. Mask the first render, including the shared header.
   useLayoutEffect(() => {
-    if (inProfile === wasInProfile) return;
+    if (pathname === previousPath) return;
     // A delayed read must never authorize another visit. An actual sign-out
     // still needs to finish, even when the user has pressed Back.
-    if (!inProfile && activeCheck.current?.action === "restore") activeCheck.current = null;
+    const interrupted = activeCheck.current?.posting === false;
+    if (interrupted) activeCheck.current = null;
     let current = true;
     queueMicrotask(() => {
       if (!current) return;
-      setWasInProfile(inProfile);
-      if (enteringProfile) void checkAccount("restore");
-      if (!inProfile && (notice === "restoring" || notice === "offline")) setNotice(null);
+      setPreviousPath(pathname);
+      if (pathname === "/profile") restoreAccount();
+      else if (notice === "restoring" || notice === "offline") setNotice(null);
+      else if (interrupted) setNotice("unknown");
     });
     return () => { current = false; };
-  }, [inProfile, wasInProfile, enteringProfile, checkAccount, notice]);
+  }, [pathname, previousPath, notice]);
 
   useEffect(() => {
     if (retired) return;
@@ -268,18 +284,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const onStorage = (event: StorageEvent) => {
       if (event.key === chatLogoutKey) check();
     };
-    // Hide the whole document, including the header, before the browser
-    // caches it. Retire a previous session before showing any cached frame.
-    const onHide = (event: PageTransitionEvent) => {
-      if (!event.persisted) return;
+    // A cached return can fire both pairs of events. Mask the header too
+    // and check only once, before exposing the document again.
+    const suspend = () => {
+      suspended.current = true;
       document.body.hidden = true;
-      if (activeCheck.current?.action === "restore") activeCheck.current = null;
+      if (!activeCheck.current?.posting) activeCheck.current = null;
     };
-    const onShow = (event: PageTransitionEvent) => {
-      if (!event.persisted) return;
+    const resume = () => {
+      if (!suspended.current || document.hidden) return;
+      suspended.current = false;
       if (currentChatLogout() !== draftGeneration) check();
       else flushSync(restoreAccount);
       document.body.hidden = false;
+    };
+    const onHide = (event: PageTransitionEvent) => {
+      if (event.persisted) suspend();
+    };
+    const onShow = (event: PageTransitionEvent) => {
+      if (event.persisted) resume();
+    };
+    const onVisibility = () => {
+      if (!document.hidden) resume();
+      else if (window.location.pathname === "/profile" || activeCheck.current) suspend();
     };
     let channel: BroadcastChannel | undefined;
     try {
@@ -289,12 +316,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.addEventListener("storage", onStorage);
     window.addEventListener("pagehide", onHide);
     window.addEventListener("pageshow", onShow);
+    document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("focus", check);
     return () => {
       channel?.close();
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("pagehide", onHide);
       window.removeEventListener("pageshow", onShow);
+      document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", check);
     };
   }, [draftGeneration, queryClient, retired]);
