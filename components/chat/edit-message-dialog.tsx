@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -42,6 +42,7 @@ export function EditMessageDialog({
   const [confirming, setConfirming] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const submission = useRef<symbol | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -49,20 +50,27 @@ export function EditMessageDialog({
     setConfirming(false);
     setIsSubmitting(false);
     setError("");
+    return () => { submission.current = null; };
   }, [message, open]);
 
   const submitBranch = async () => {
-    if (!message || !value.trim()) return;
+    if (!message || !value.trim() || submission.current) return;
+    const current = Symbol();
+    submission.current = current;
     setIsSubmitting(true);
     setError("");
     try {
       await onConfirm(message, value.trim());
-      onOpenChange(false);
+      if (submission.current === current) onOpenChange(false);
     } catch (branchError) {
+      if (submission.current !== current) return;
       console.error("Unable to create conversation branch:", branchError);
       setError("We could not create the new conversation. Please try again.");
     } finally {
-      setIsSubmitting(false);
+      if (submission.current === current) {
+        submission.current = null;
+        setIsSubmitting(false);
+      }
     }
   };
 

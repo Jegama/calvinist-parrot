@@ -36,16 +36,24 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
   const key = loading || sessionChanged || suspended ? null : questionDraftKey(userId, guestScope);
   const { restore, begin, settle, status, setStatus, composer, attempt } = useQuestionDraft(suspended);
   const [restoredKey, setRestoredKey] = useState<string | null>(null);
+  const [savedChat, setSavedChat] = useState<{ key: string; id: string; href: string } | null>(null);
   const ready = key !== null && key === restoredKey;
   const unavailable = !key && !loading && !isLoading;
   const active = useRef<AbortController | null>(null);
 
   const open = useCallback((pending: QuestionAttempt, messageId?: string, conversationName = "New Conversation") => {
-    settle(pending, "saved");
+    const saved = settle(pending, "saved");
+    if (!saved || !key) return;
     upsertChat({ id: pending.clientId, conversationName });
     const query = messageId ? `?autoSendMessageId=${encodeURIComponent(messageId)}` : "";
-    router.push(`/${pending.clientId}${query}`);
-  }, [router, settle, upsertChat]);
+    const href = `/${pending.clientId}${query}`;
+    if (saved.memoryOnly) {
+      // Leaving would unmount the only copy of the next question.
+      setSavedChat({ key, href, id: pending.clientId });
+    } else {
+      router.push(href);
+    }
+  }, [key, router, settle, upsertChat]);
 
   const check = useCallback(async (pending: QuestionAttempt) => {
     if (active.current) return;
@@ -146,6 +154,7 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
     <ChatShell
       chats={loading || sessionChanged ? [] : chats}
       title="New chat"
+      onDeleted={id => setSavedChat(current => current?.id === id ? null : current)}
       onDelete={(chatId) =>
         deleteChat.mutateAsync(chatId).then(() => undefined)
       }
@@ -173,6 +182,14 @@ function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
             </p>
           </header>
 
+          {ready && savedChat?.key === key && (
+            <p role="status" className="mb-3 text-sm text-foreground">
+              Your first question was saved. Your new draft is still here.{" "}
+              <a className="font-medium underline underline-offset-4" href={savedChat.href} target="_blank" rel="noopener noreferrer">
+                Open the saved chat in a new tab
+              </a>
+            </p>
+          )}
           <ChatComposer
             {...(ready ? composer : {
               value: "", onChange: () => {},

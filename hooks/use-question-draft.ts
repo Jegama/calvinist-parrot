@@ -20,24 +20,40 @@ export function useQuestionDraft(suspended: boolean) {
   const current = useRef(draft);
   const [status, setStatus] = useState<Status>("idle");
   const [storageFailed, setStorageFailed] = useState(false);
-  const reread = useRef(false);
+  const reread = useRef<{ failed: boolean; before?: QuestionDraft } | null>(null);
   useEffect(() => {
-    // A newer document in this tab may have edited or cleared the draft.
-    // Prefer our live copy when the most recent edit could not be stored.
-    if (suspended) reread.current = !storageFailed;
+    // A shorter edit in another document may fit even when this send did
+    // not. Compare the saved value across Back before trusting a stale copy.
+    if (suspended) reread.current = {
+      failed: storageFailed,
+      before: storageFailed && key.current ? readQuestionDraft(key.current) : undefined,
+    };
   }, [storageFailed, suspended]);
 
   const save = useCallback((next: QuestionDraft) => {
     current.current = next;
     setDraft(next);
-    setStorageFailed(!writeQuestionDraft(key.current, next) && Boolean(next.text || next.attempt));
+    const memoryOnly = !writeQuestionDraft(key.current, next) && Boolean(next.text || next.attempt);
+    setStorageFailed(memoryOnly);
+    return memoryOnly;
   }, []);
 
   const restore = useCallback((scope: string | null) => {
-    if (scope !== key.current || reread.current) {
-      reread.current = false;
+    const returning = reread.current;
+    if (scope !== key.current || returning) {
+      reread.current = null;
       const stored = scope ? readQuestionDraft(scope) : undefined;
-      if (!stored && scope === key.current) return current.current.attempt;
+      if (scope === key.current) {
+        const pending = current.current.attempt;
+        if (!stored || (returning?.failed && (!returning.before ||
+          JSON.stringify(returning.before) === JSON.stringify(stored)))) return pending;
+        // Reconcile the in-memory request while retaining the newer text.
+        if (returning?.failed && pending && stored.text && !stored.attempt) {
+          current.current = { ...stored, attempt: pending, editedWhileSending: true };
+          setDraft(current.current);
+          return pending;
+        }
+      }
       key.current = scope;
       current.current = stored ?? { text: "" };
       setDraft(current.current);
@@ -78,8 +94,9 @@ export function useQuestionDraft(suspended: boolean) {
     if (current.current.attempt !== attempt) return;
     const text = current.current.text;
     if (outcome === "saved") {
-      save({ text: text === attempt.text ? "" : text });
+      const memoryOnly = save({ text: text === attempt.text ? "" : text });
       setStatus("idle");
+      return { memoryOnly };
     } else {
       setStatus(outcome);
     }

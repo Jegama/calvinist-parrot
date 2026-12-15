@@ -7,6 +7,7 @@ import { after, NextResponse } from "next/server";
 import { z } from "zod";
 
 import { chatDraftHeaders } from "@/lib/chat-draft-headers";
+import { revokeWebGeneration, watchWebGeneration } from "@/lib/api/handlers/web-generation";
 import { accountDraftScope } from "@/lib/question-draft";
 import { sendError, sendProgress } from "@/lib/progressUtils";
 import prisma from "@/lib/prisma";
@@ -340,6 +341,7 @@ export async function executeChatCommand(
       return NextResponse.json({ error: mcpReadOnlyMessage }, { status: 403 });
     }
 
+    let revokedHolder: string | undefined;
     const stopResult = await withRequestPersistenceLock(
       chatId,
       resolvedRequestId,
@@ -370,10 +372,14 @@ export async function executeChatCommand(
         if (!chatRecord.startedViaMcp) {
           const prefix = webLeasePrefix(chatId, resolvedRequestId);
           const generation = request.headers.get("x-parrot-generation");
-          const revoked = await tx.mcpChatLease.deleteMany({
-            where: { chatId, holder: generation ? prefix + generation : { startsWith: prefix } },
-          });
-          if (generation && !revoked.count) return "superseded" as const;
+          const holder = generation ? prefix + generation : (await tx.mcpChatLease.findFirst({
+            where: { chatId, holder: { startsWith: prefix } }, select: { holder: true },
+          }))?.holder;
+          if (holder) {
+            const revoked = await tx.mcpChatLease.deleteMany({ where: { chatId, holder } });
+            if (generation && !revoked.count) return "superseded" as const;
+            if (revoked.count) revokedHolder = holder;
+          }
         }
         await tx.chatMessage.create({
           data: {
@@ -391,6 +397,7 @@ export async function executeChatCommand(
       },
     );
 
+    if (revokedHolder) revokeWebGeneration(revokedHolder);
     if (stopResult === "superseded") {
       return NextResponse.json({ error: "The reply has changed. Refresh this conversation." }, { status: 409 });
     }
@@ -590,7 +597,10 @@ export async function executeChatCommand(
     const holder = generation ? webLeasePrefix(chatId, resolvedRequestId) + generation
       : chatRecord.startedViaMcp ? crypto.randomUUID() : undefined;
     // Finish generation before a crashed worker's five-minute lease can expire.
-    const signal = holder ? AbortSignal.any([request.signal, AbortSignal.timeout(240_000)]) : request.signal;
+    const revocation = generation ? new AbortController() : undefined;
+    const signal = holder ? AbortSignal.any([
+      request.signal, AbortSignal.timeout(240_000), ...(revocation ? [revocation.signal] : []),
+    ]) : request.signal;
     let leaseReleased = false;
     const releaseLease = async () => {
       if (holder && !leaseReleased) await prisma.mcpChatLease.deleteMany({ where: { chatId, holder } });
@@ -928,13 +938,22 @@ export async function executeChatCommand(
           );
           void isAutoTrigger;
 
+          const monitor = revocation && holder ? watchWebGeneration(capturedChatId, holder, signal, revocation, () => {
+            try { controller.close(); } catch { /* Already disconnected. */ }
+          }) : undefined;
+
           // Parrot's answer
           try {
+            signal.throwIfAborted();
             // Build message history with system prompt (Prisma context already injected)
             const parrotHistory = buildParrotHistory(conversationMessages, newParrotSysPrompt);
 
             // Start streaming LLM response using .stream() API with multiple modes
             const workflow = await (isMcpGuest ? getMcpGuestWorkflow() : getParrotWorkflow(isMcp ? "none" : "account"));
+            if (monitor) {
+              await monitor.check();
+              signal.throwIfAborted();
+            }
             const eventStream = await workflow.stream(
               { messages: parrotHistory },
               {
@@ -954,6 +973,7 @@ export async function executeChatCommand(
             );
 
             for await (const [streamMode, chunk] of eventStream) {
+              signal.throwIfAborted();
               // Handle custom events from tools
               if (streamMode === "custom") {
                 const customData = chunk as { toolName?: string; message?: string; content?: string };
@@ -1134,6 +1154,8 @@ export async function executeChatCommand(
                 capturedRequestId,
               );
             }
+          } finally {
+            monitor?.dispose();
           }
 
           // Stop and completion use the same transaction-scoped lock. Whichever

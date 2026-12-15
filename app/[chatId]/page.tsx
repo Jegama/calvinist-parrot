@@ -635,7 +635,7 @@ function ChatPageContent() {
       title: string;
       editedMessageId: string;
     };
-    if (controller.signal.aborted) return;
+    if (controller.signal.aborted || branchController.current !== controller) return;
     upsertChat({ id: data.chatId, conversationName: data.title });
     router.push(
       `/${data.chatId}?autoSendMessageId=${encodeURIComponent(data.editedMessageId)}`,
@@ -826,7 +826,10 @@ function ChatPageContent() {
         message={editingMessage}
         open={canWrite && Boolean(editingMessage)}
         onOpenChange={(open) => {
-          if (!open) setEditingMessage(null);
+          if (!open) {
+            branchController.current = null;
+            setEditingMessage(null);
+          }
         }}
         onConfirm={handleCreateBranch}
       />

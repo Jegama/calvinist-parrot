@@ -523,20 +523,52 @@ it("returns to normal session lookup when leaving a masked chat without retrying
   expect(transport).toHaveBeenCalledExactlyOnceWith("/api/auth/me", expect.anything());
 });
 
-it("does not reopen a late conversation branch from the previous owner on Back", async () => {
+it("ignores both late branches after closing and submitting a second edit before Back", async () => {
   await visit();
   const branch = Promise.withResolvers<Response>();
-  transport.mockImplementationOnce(() => branch.promise);
+  const second = Promise.withResolvers<Response>();
+  transport.mockImplementationOnce(() => branch.promise).mockImplementationOnce(() => second.promise);
+  await act(async () => { button("Branch test chat")!.click(); });
   await act(async () => { button("Branch test chat")!.click(); });
   await transition("pagehide");
   guest = "guest-two";
   await transition("pageshow");
   await act(async () => {
     branch.resolve(Response.json({ chatId: "old-chat", title: "Old branch", editedMessageId: "edited" }));
+    second.resolve(Response.json({ chatId: "second-chat", title: "Old branch 2", editedMessageId: "edited-2" }));
     await new Promise(resolve => setTimeout(resolve, 5));
   });
   expect(router.push).not.toHaveBeenCalled();
   expect(container.textContent).not.toContain("Old branch");
+});
+
+it.each(["home", "conversation"] as const)("preserves a newer short edit on Back if a pending %s send exceeded quota", async page => {
+  await visit(page);
+  await write("Older stored text");
+  const [key] = Object.keys(window.sessionStorage);
+  const quota = vi.spyOn(Object.getPrototypeOf(window.sessionStorage), "setItem")
+    .mockImplementation(() => { throw new Error("quota"); });
+  await write(longQuestion);
+  const held = Promise.withResolvers<Response>();
+  let requestId: string | undefined;
+  const hold = (body: CreateChatRequest | SendChatMessageRequest) => {
+    requestId = body.requestId;
+    return held.promise;
+  };
+  create = hold;
+  send = hold;
+  await submitTwice();
+  expect(requestId).toBeTruthy();
+  await transition("pagehide");
+  quota.mockRestore();
+  window.sessionStorage.setItem(key, JSON.stringify({ text: "New edit" }));
+  rows.push({ id: "accepted", sender: "user", requestId, content: longQuestion.trim() });
+  await act(async () => { held.reject(new TypeError("Response lost")); });
+  await transition("pageshow");
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  expect(editor().value).toBe("New edit");
+  expect(window.sessionStorage.getItem(key)).toBe(JSON.stringify({ text: "New edit" }));
+  if (page === "home") expect(router.push).toHaveBeenCalledOnce();
 });
 
 it("ignores an old guest's late optimistic rollback after returning under a new cookie", async () => {
@@ -564,7 +596,7 @@ it("ignores an old guest's late optimistic rollback after returning under a new 
   expect(editor().value).toBe("Second guest draft");
 });
 
-it("keeps a pending creation and later edits through a same-guest refetch", async () => {
+it.each([true, false])("keeps later edits while creating a chat through a same-guest refetch (storage available %s)", async available => {
   const client = newClient();
   let finish!: () => void;
   create = body => new Promise(resolve => {
@@ -573,6 +605,8 @@ it("keeps a pending creation and later edits through a same-guest refetch", asyn
     }));
   });
   await visit("home", client);
+  if (!available) vi.spyOn(Object.getPrototypeOf(window.sessionStorage), "setItem")
+    .mockImplementation(() => { throw new Error("quota"); });
   await write("First question");
   await submitTwice();
   await write("Next draft");
@@ -581,7 +615,14 @@ it("keeps a pending creation and later edits through a same-guest refetch", asyn
     await new Promise(resolve => setTimeout(resolve, 5));
   });
   await act(async () => { finish(); });
-  expect(router.push).toHaveBeenCalledOnce();
+  if (available) expect(router.push).toHaveBeenCalledOnce();
+  else {
+    expect(router.push).not.toHaveBeenCalled();
+    const link = container.querySelector("a")!;
+    expect(link.target).toBe("_blank");
+    expect(link.getAttribute("href")).toMatch(/^\/[\da-f-]+\?autoSendMessageId=initial$/);
+    expect(container.textContent).toContain("Keep this tab open");
+  }
   expect(editor().value).toBe("Next draft");
 });
 

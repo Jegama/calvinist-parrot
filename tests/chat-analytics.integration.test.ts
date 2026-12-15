@@ -37,7 +37,8 @@ let pool: Pool;
 const guestCookies = new Map<string, string>();
 let signedInId: string | null = null;
 let failGeneration = false;
-let beforeGeneration: (() => Promise<void>) | undefined;
+let beforeSetup: (() => Promise<void>) | undefined;
+let beforeGeneration: ((signal: AbortSignal) => Promise<void>) | undefined;
 type TurnContext = { operationId: string; isRetry: boolean };
 const modelContexts: TurnContext[] = [];
 const titleContexts: Array<TurnContext | undefined> = [];
@@ -94,17 +95,20 @@ vi.mock("@/utils/memoryExtraction", () => ({ updateUserMemoriesFromConversation:
 vi.mock("@/utils/langChainAgents/tools", () => ({ toolsArray: [] }));
 vi.mock("@/utils/langChainAgents/mainAgent", () => ({
   getMcpGuestWorkflow: async () => (await vi.importActual<typeof import("@/utils/langChainAgents/mainAgent")>("@/utils/langChainAgents/mainAgent")).getMcpGuestWorkflow(),
-  getParrotWorkflow: async () => ({
-    async *stream(_input: unknown, { configurable }: { configurable: { chatUsage: TurnContext } }) {
-      modelContexts.push(configurable.chatUsage);
-      if (beforeGeneration) await beforeGeneration();
-      await recordFixtureCall(configurable.chatUsage, "agent", failGeneration);
-      if (failGeneration) throw new Error("Synthetic provider failure");
-      yield ["updates", { tools: { messages: [{ name: "lookup", content: "Synthetic result" }] } }];
-      await recordFixtureCall(configurable.chatUsage, "agent");
-      yield ["messages", [{ contentBlocks: [{ text: "A patient person listens carefully." }] }, { langgraph_node: "model" }]];
-    },
-  }),
+  getParrotWorkflow: async () => {
+    if (beforeSetup) await beforeSetup();
+    return {
+      async *stream(_input: unknown, { configurable, signal }: { configurable: { chatUsage: TurnContext }; signal: AbortSignal }) {
+        modelContexts.push(configurable.chatUsage);
+        if (beforeGeneration) await beforeGeneration(signal);
+        await recordFixtureCall(configurable.chatUsage, "agent", failGeneration);
+        if (failGeneration) throw new Error("Synthetic provider failure");
+        yield ["updates", { tools: { messages: [{ name: "lookup", content: "Synthetic result" }] } }];
+        await recordFixtureCall(configurable.chatUsage, "agent");
+        yield ["messages", [{ contentBlocks: [{ text: "A patient person listens carefully." }] }, { langgraph_node: "model" }]];
+      },
+    };
+  },
 }));
 
 function newChatId() {
@@ -356,6 +360,8 @@ describe.skipIf(!databaseUrl)("chat analytics through server entry points and Po
     await createQuestion("web", chatId, requestId);
     const first = Promise.withResolvers<void>();
     const second = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<AbortSignal>();
+    const retried = Promise.withResolvers<AbortSignal>();
     const transcript = () => webTranscript(new Request("http://localhost/chat"), { params });
     const stopped = (generation: string) => {
       const request = post("/stop", {});
@@ -363,11 +369,12 @@ describe.skipIf(!databaseUrl)("chat analytics through server entry points and Po
       return stop(request, { params });
     };
     try {
-      beforeGeneration = async () => {
+      beforeGeneration = async signal => {
+        entered.resolve(signal);
         await first.promise;
-        throw new DOMException("Late cancellation", "AbortError");
       };
       const original = await sendMessage("web", chatId, body);
+      const originalSignal = await entered.promise;
       const generation = original.headers.get("x-parrot-generation")!;
       expect(generation).toBeTruthy();
       const active = await transcript();
@@ -377,15 +384,21 @@ describe.skipIf(!databaseUrl)("chat analytics through server entry points and Po
         expect((await sendMessage(channel, chatId, { ...body, retry: true })).status).toBe(409);
       }
       expect(await (await stopped(generation)).json()).toEqual({ stopped: true, completed: false });
-      beforeGeneration = () => second.promise;
+      expect(originalSignal.aborted).toBe(true);
+      beforeGeneration = async signal => {
+        retried.resolve(signal);
+        await second.promise;
+      };
       const retry = await sendMessage("web", chatId, { ...body, retry: true });
+      const retrySignal = await retried.promise;
       const replacement = retry.headers.get("x-parrot-generation");
       expect(replacement).toBeTruthy();
       expect(replacement).not.toBe(generation);
       expect((await stopped(generation)).status).toBe(409);
 
       first.resolve();
-      await streamEvents(original);
+      expect(await streamEvents(original)).toEqual(["progress"]);
+      expect(retrySignal.aborted).toBe(false);
       expect((await transcript()).headers.get("x-parrot-generation")).toBe(replacement);
       expect(await db.chatMessage.count({ where: { chatId, sender: "system_stopped" } })).toBe(0);
       second.resolve();
@@ -397,6 +410,41 @@ describe.skipIf(!databaseUrl)("chat analytics through server entry points and Po
     } finally {
       first.resolve();
       second.resolve();
+      beforeGeneration = undefined;
+    }
+  });
+
+  it.each(["setup", "provider"])("closes a silent %s stream when another worker revokes the lease", { timeout: 10_000 }, async stage => {
+    signedInId = null;
+    guestCookies.clear();
+    const chatId = newChatId();
+    const requestId = randomUUID();
+    await createQuestion("web", chatId, requestId);
+    const entered = Promise.withResolvers<AbortSignal | undefined>();
+    const release = Promise.withResolvers<void>();
+    if (stage === "setup") beforeSetup = async () => {
+      entered.resolve(undefined);
+      await release.promise;
+    };
+    beforeGeneration = async signal => {
+      entered.resolve(signal);
+      await release.promise;
+    };
+    try {
+      const response = await sendMessage("web", chatId, { requestId, message: fixtureQuestion, isAutoTrigger: true });
+      const signal = await entered.promise;
+      // Simulate a committed Stop on another instance, with no access to
+      // this worker's local cancellation callback.
+      await db.$transaction([
+        db.mcpChatLease.delete({ where: { chatId } }),
+        db.chatMessage.create({ data: { chatId, requestId, sender: "system_stopped", content: "Stopped" } }),
+      ]);
+      expect(await streamEvents(response)).toEqual(["progress"]);
+      if (stage === "provider") expect(signal?.aborted).toBe(true);
+      else expect(signal).toBeUndefined();
+    } finally {
+      release.resolve();
+      beforeSetup = undefined;
       beforeGeneration = undefined;
     }
   });
