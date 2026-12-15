@@ -654,6 +654,95 @@ it("formats dates and filters titles when the browser reports the system locale 
   }
 });
 
+it.each(["Rename", "Delete"].flatMap(action =>
+  ["unchanged", "renamed", "removed", "newer"].map(result => ({ action, result })),
+))("allows a deliberate $action retry only after rechecking the same target ($result)", async ({ action, result }) => {
+  const header = { "x-parrot-guest-scope": "one" };
+  const row = chats[0];
+  const next = result === "removed" ? [] : [{
+    ...row,
+    conversationName: result === "renamed" ? "An updated title" : row.conversationName,
+    modifiedAt: result === "newer" ? "2026-12-14T00:00:00Z" : row.modifiedAt,
+  }];
+  const retry = Promise.withResolvers<Response>();
+  const writes = () => fetchHistory.mock.calls.filter(([, options]) => !!options?.method);
+  fetchHistory.mockResolvedValueOnce(Response.json({ chats: [row] }, { headers: header }))
+    .mockResolvedValueOnce(error()).mockResolvedValueOnce(error()).mockReturnValueOnce(retry.promise);
+  await render("");
+  await wait(() => expect(links()).toHaveLength(1));
+  await act(async () => {
+    const actions = document.querySelector<HTMLElement>('[aria-label="Actions for Psalm 23 part 0"]')!;
+    actions.focus();
+    actions.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await click(document.querySelectorAll<HTMLElement>('[role="menuitem"]')[action === "Rename" ? 0 : 1]);
+  if (action === "Rename") await search("An updated title", document.querySelector<HTMLInputElement>('[aria-label="Conversation name"]')!);
+  await click(button(action));
+  await wait(() => expect(list.history.status).toBe("error"));
+  const dialog = button("Cancel").closest('[role="dialog"]')!;
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("couldn’t confirm");
+  expect(button(action).disabled).toBe(true);
+  await click([...dialog.querySelectorAll("button")].find(node => node.textContent === "Retry")!);
+  await wait(() => expect(list.history.status).toBe("loading"));
+  expect(button(action).disabled).toBe(true);
+  await act(async () => { retry.resolve(Response.json({ chats: next }, { headers: header })); });
+  await wait(() => expect(list.history.status).toBe("ready"));
+  expect(writes()).toHaveLength(1);
+  expect(button(action).disabled).toBe(result !== "unchanged");
+  if (result !== "unchanged") return;
+  if (action === "Rename") {
+    const field = document.querySelector<HTMLInputElement>('[aria-label="Conversation name"]')!;
+    await search("  ", field);
+    await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(button(action).disabled).toBe(true);
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("couldn’t confirm");
+    await search("An updated title", field);
+  }
+  const updated = { ...row, conversationName: "An updated title", modifiedAt: "2026-12-14T00:00:00Z" };
+  fetchHistory.mockResolvedValueOnce(Response.json(action === "Rename" ? { chat: updated } : { success: true, chatId: row.id }))
+    .mockResolvedValueOnce(Response.json({ chats: action === "Rename" ? [updated] : [] }, { headers: header }));
+  await click(button(action));
+  await wait(() => expect(button("Cancel")).toBeUndefined());
+  expect(writes()).toHaveLength(2);
+});
+
+it("does not unlock a failed write on an older pending response or manual row update", async () => {
+  const write = Promise.withResolvers<Response>();
+  const older = Promise.withResolvers<Response>();
+  const newer = Promise.withResolvers<Response>();
+  const saved = () => Response.json({ chats: chats.slice(0, 2) });
+  fetchHistory.mockResolvedValueOnce(saved()).mockReturnValueOnce(write.promise)
+    .mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise).mockResolvedValueOnce(saved());
+  await render();
+  await wait(() => expect(links()).toHaveLength(2));
+  await act(async () => {
+    const actions = document.querySelector<HTMLElement>('[aria-label="Actions for Psalm 23 part 0"]')!;
+    actions.focus();
+    actions.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await click(document.querySelectorAll<HTMLElement>('[role="menuitem"]')[1]);
+  await click(button("Delete"));
+  await wait(() => expect(fetchHistory).toHaveBeenCalledTimes(2));
+  await act(async () => { void list.refetch(); });
+  await wait(() => expect(fetchHistory).toHaveBeenCalledTimes(3));
+  await act(async () => { write.resolve(error()); });
+  await wait(() => expect(fetchHistory).toHaveBeenCalledTimes(4));
+  expect(fetchHistory.mock.calls[2][1]?.signal?.aborted).toBe(true);
+  await act(async () => {
+    older.resolve(saved());
+    list.upsertChat({ ...chats[1], conversationName: "Another chat", modifiedAt: "2026-12-15T00:00:00Z" });
+  });
+  expect(button("Delete").disabled).toBe(true);
+  await act(async () => { newer.resolve(error()); });
+  await wait(() => expect(list.history.status).toBe("stale"));
+  expect(list.history.checkedAfterFailure).toBe(false);
+  expect(button("Delete").disabled).toBe(true);
+  const dialog = button("Cancel").closest('[role="dialog"]')!;
+  await click([...dialog.querySelectorAll("button")].find(node => node.textContent === "Retry")!);
+  await wait(() => expect(button("Delete").disabled).toBe(false));
+  expect(fetchHistory.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(1);
+});
+
 it.each([390, 1280])("keeps focus and failure in the dialog without announcing it again after Cancel at width %i", async width => {
   vi.stubGlobal("innerWidth", width);
   const write = Promise.withResolvers<Response>();
@@ -674,6 +763,8 @@ it.each([390, 1280])("keeps focus and failure in the dialog without announcing i
   expect(dialog.contains(document.activeElement)).toBe(true);
   write.resolve(error());
   await wait(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain("couldn’t confirm"));
+  await wait(() => expect(button("Delete").disabled).toBe(false));
+  expect(fetchHistory.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(1);
   expect(dialog.contains(document.activeElement)).toBe(true);
   await click(button("Cancel"));
   await wait(() => expect(document.querySelector('[role="alert"]')).toBeNull());

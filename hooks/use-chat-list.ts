@@ -35,6 +35,7 @@ export type ChatHistory = {
   ownerKey: string;
   searchOwner: string | null;
   transcriptOwner: string | null;
+  checkedAfterFailure: boolean;
   refreshIfStale: () => void;
   retry: () => void;
 };
@@ -119,7 +120,7 @@ export function useChatSession() {
     };
   }, [check, checkOnEntry, refresh, reverify]);
 
-  return { suspended: Boolean(restoration), reverify, retrySession: restoration === "failed" ? reverify : undefined };
+  return { suspended: Boolean(restoration), confirm: check, reverify, retrySession: restoration === "failed" ? reverify : undefined };
 }
 
 export function useChatList(
@@ -236,6 +237,7 @@ export function useChatList(
   // Do not queue actions on saved rows for a later reconnect. Use the
   // write receipt to update that row even if the next list read fails.
   const guest = query.data?.guestScope;
+  const [failedReadAt, setFailedReadAt] = useState<number>();
   const captureGuest = () => guest;
   const confirmAction = (id: string, guestScope: string | null | undefined, rename: SavedChat | null) => {
     const owner = userId ? actorKey : guestScope ? `guest:${guestScope}` : null;
@@ -270,6 +272,9 @@ export function useChatList(
   };
   const refreshAfterWrite = (error: Error | null, guestScope?: string | null) => {
     if (error instanceof ChatSessionChanged) return;
+    // Capture the last good read before superseding any older request.
+    // Manual row updates preserve dataUpdatedAt and cannot unlock a retry.
+    if (error) setFailedReadAt(queryClient.getQueryState(queryKey)?.dataUpdatedAt);
     if (!guestScope) return invalidate();
     // Back may have opened a fresh guest page while the write was in flight.
     // Recheck the list through that page's own GET, never seed it from a receipt.
@@ -405,6 +410,7 @@ export function useChatList(
     ownerKey: changed ? "changed" : userId ? actorKey : sidebar.key,
     searchOwner: !verified ? null : userId ? actorKey : `guest:${guest}`,
     transcriptOwner: !authLoading && !changed && !guest && transcript?.guestScope ? `guest:${transcript.guestScope}` : null,
+    checkedAfterFailure: failedReadAt !== undefined && query.dataUpdatedAt > failedReadAt,
     refreshIfStale: () => {
       if (userId && (stale || !navigator.onLine)) void query.refetch({ cancelRefetch: false });
     },

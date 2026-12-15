@@ -21,11 +21,13 @@ vi.mock("next/navigation", () => ({
   useRouter: () => router, useParams: () => params, useSearchParams: () => search,
 }));
 vi.mock("@/components/chat/chat-shell", () => ({
-  ChatShell: ({ children, chats, onDelete }: {
+  ChatShell: ({ children, chats, history, onDelete }: {
     children: ReactNode; chats: { conversationName: string }[]; onDelete: (id: string) => Promise<void>;
+    history: { status: string; retry: () => void };
   }) =>
     <main>
       <nav>{chats.map(chat => chat.conversationName).join(" ")}</nav>
+      {history.status === "error" && <button onClick={history.retry}>Retry history</button>}
       <button onClick={() => void onDelete("private").catch(() => {})}>Delete test chat</button>
       {children}
     </main>,
@@ -984,6 +986,43 @@ it.each([true, false])("rechecks a changed session before allowing a fresh creat
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
   expect(editor().value).toBe("");
   expect(editor().disabled).toBe(false);
+});
+
+it.each([true, false])("allows History to recheck a blocked creation without posting again (same guest %s)", async same => {
+  await visit("home");
+  await write(longQuestion);
+  if (!same) guest = "guest-two";
+  create = () => new Response(null, { status: 412 });
+  await submitTwice();
+  await vi.waitFor(() => expect(button("Check again")).toBeDefined());
+  expect(editor().disabled).toBe(true);
+  expect(button("Retry history")).toBeDefined();
+  await act(async () => { button("Retry history")!.click(); });
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(editor().disabled).toBe(false);
+  });
+  expect(editor().value).toBe(same ? longQuestion : "");
+  expect(button("Retry history")).toBeUndefined();
+  expect(transport.mock.calls.filter(([url]) => url === "/api/web/chats")).toHaveLength(1);
+});
+
+it.each([true, false])("keeps a rejected creation masked through an unavailable session check (same guest %s)", async same => {
+  await visit("home");
+  await write(longQuestion);
+  create = () => {
+    transport.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    return new Response(null, { status: 412 });
+  };
+  await submitTwice();
+  await vi.waitFor(() => expect(button("Check again")).toBeDefined());
+  const session = transport.mock.calls.filter(([url]) => url === "/api/auth/me").at(-1);
+  expect(session?.[1]?.signal).toBeInstanceOf(AbortSignal);
+  expect(container.querySelector("textarea")).toBeNull();
+  if (!same) guest = "guest-two";
+  await recheckSession();
+  expect(editor().value).toBe(same ? longQuestion : "");
+  expect(transport.mock.calls.filter(([url]) => url === "/api/web/chats")).toHaveLength(1);
 });
 
 it.each([true, false])("binds a 412 recovery to the verified guest (same guest %s)", async same => {

@@ -25,7 +25,7 @@ export default function MainChatPage() {
   return <NewChat key={user ? `user:${user.$id}` : "guest"} userId={user?.$id} loading={loading} {...session} />;
 }
 
-function NewChat({ userId, loading, suspended, retrySession, reverify }: { userId?: string; loading: boolean } & ReturnType<typeof useChatSession>) {
+function NewChat({ userId, loading, suspended, retrySession, reverify, confirm }: { userId?: string; loading: boolean } & ReturnType<typeof useChatSession>) {
   const router = useRouter();
   const { refresh, draftGeneration } = useAuth();
   const queryClient = useQueryClient();
@@ -111,7 +111,8 @@ function NewChat({ userId, loading, suspended, retrySession, reverify }: { userI
   }, [check, key, restore, restoredKey, suspended]);
 
   const checkSession = async () => {
-    await refresh();
+    if (sessionChanged) await confirm();
+    else await refresh();
     setSessionChanged(false);
   };
 
@@ -144,18 +145,21 @@ function NewChat({ userId, loading, suspended, retrySession, reverify }: { userI
           // Reverify immediately so client navigation cannot reopen the
           // previous account's history or draft before the user checks again.
           queryClient.removeQueries({ queryKey: ["chat-list"] });
-          void refresh();
+          void confirm();
         },
       },
     );
   };
 
-  if (suspended) return <ChatSessionCheck retry={retrySession} />;
+  if (suspended) return <ChatSessionCheck retry={retrySession && (() => {
+    setSessionChanged(false);
+    void retrySession();
+  })} />;
   if (ownerChanged) return <ChatSessionCheck retry={reverify} />;
   return (
     <ChatShell
       chats={chats}
-      history={history}
+      history={sessionChanged && !loading ? { ...history, status: "error", retry: checkSession } : history}
       title="New chat"
       onDeleted={id => setSavedChat(current => current?.id === id ? null : current)}
       onDelete={(chatId) =>

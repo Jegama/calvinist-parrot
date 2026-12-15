@@ -144,6 +144,14 @@ export function AppSidebar({
   const groups = React.useMemo(() => groupChatsByDate(visibleChats), [visibleChats]);
   const failed = history.status === "error" || history.status === "stale";
   const unverified = history.status === "loading" || history.status === "error";
+  // A dropped response can hide a successful write. Allow another explicit
+  // submission only after a fresh read confirms the original row is intact.
+  const target = pendingAction?.chat;
+  const checkedTarget = history.status === "ready" && history.checkedAfterFailure && target?.modifiedAt &&
+    chats.some(chat => chat.id === target.id && chat.modifiedAt === target.modifiedAt &&
+      chat.conversationName === target.conversationName);
+  const blocked = isSaving || unverified || (!!announcement && !checkedTarget) ||
+    (pendingAction?.type === "rename" && !renameValue.trim());
   // The modal hides the sidebar's status. Announce recovery here only
   // if this dialog actually stayed open through a guest check.
   const [dialogChecked, setDialogChecked] = React.useState(false);
@@ -177,13 +185,12 @@ export function AppSidebar({
   };
 
   const finishAction = async () => {
-    if (!pendingAction || isSaving || announcement || unverified) return;
+    if (!pendingAction || blocked) return;
+    setAnnouncement("");
     setIsSaving(true);
     try {
       if (pendingAction.type === "rename") {
-        const name = renameValue.trim();
-        if (!name) return;
-        await onRename(pendingAction.chat.id, name);
+        await onRename(pendingAction.chat.id, renameValue.trim());
         setAnnouncement("Conversation renamed.");
       } else {
         await onDelete(pendingAction.chat.id);
@@ -406,7 +413,7 @@ export function AppSidebar({
             >
               Cancel
             </Button>
-            {history.status === "error" && !isSaving && (
+            {failed && (unverified || announcement) && !isSaving && (
               <Button ref={restoreCancel} type="button" onClick={history.retry}>Retry</Button>
             )}
             <Button
@@ -419,10 +426,7 @@ export function AppSidebar({
                 dialog.current?.focus();
                 void finishAction();
               }}
-              disabled={
-                unverified || isSaving || !!announcement ||
-                (pendingAction?.type === "rename" && !renameValue.trim())
-              }
+              disabled={blocked}
             >
               {isSaving
                 ? "Saving…"
