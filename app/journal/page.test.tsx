@@ -1,23 +1,226 @@
 // @vitest-environment jsdom
 
+import { webcrypto } from "node:crypto";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { journalResponses } from "@/tests/fixtures/journal-responses";
 import JournalPage from "./page";
 
-vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: { $id: "reader" } }) }));
+const session = { user: { $id: "reader" }, draftGeneration: null, refresh: async () => true };
+vi.mock("@/hooks/use-auth", () => ({ useAuth: () => session }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
 
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("crypto", webcrypto);
+});
+
 afterEach(() => {
+  window.sessionStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
+describe("Personal Journal draft recovery", () => {
+  const text = " A fictional journal entry.\n".repeat(60);
+  const editor = () => document.querySelector("textarea")!;
+  const click = (label: string) => act(async () => {
+    const button = Array.from(document.querySelectorAll("button")).find(b =>
+      b.textContent?.trim() === label && !b.closest('[aria-hidden="true"]')
+    );
+    expect(button, label).toBeDefined();
+    const requests = submit.mock.calls.length;
+    button!.click();
+    if (label === "Save Entry" || label === "Retry reflection") {
+      // WebCrypto computes the account precondition asynchronously.
+      await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(requests + 1), { interval: 10 });
+    }
+  });
+  const write = (value = text) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor(), value);
+    editor().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const escape = () => act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  const stream = (...events: object[]) => new Response(events.map(event => JSON.stringify(event)).join("\n"));
+
+  let root: Root;
+  let client: QueryClient;
+  let container: HTMLDivElement;
+  let saved: object[];
+  let detail: object | undefined;
+  const submit = vi.fn<typeof fetch>();
+  const visit = () => act(async () => {
+    root.render(<QueryClientProvider client={client}><JournalPage /></QueryClientProvider>);
+  });
+
+  beforeEach(async () => {
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    saved = [];
+    detail = undefined;
+    const entries = { entries: [], page: 1, totalPages: 0, total: 0 };
+    client.setQueryData(["journal", "entries", "reader", 1, "", []], entries);
+    client.setQueryData(["household", "status", "reader"], { hasHousehold: false });
+    client.setQueryData(["journal", "focus", "reader"], { entriesAnalyzed: 0 });
+    submit.mockReset();
+    vi.stubGlobal("fetch", (url: string, options?: RequestInit) => {
+      if (url.startsWith("/api/journal/entries?")) return Promise.resolve(Response.json({ ...entries, entries: saved }));
+      if (url === "/api/journal/entries/confirmed" && detail) return Promise.resolve(Response.json(detail));
+      return submit(url, options);
+    });
+    await visit();
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    client.clear();
+  });
+
+  it("keeps the exact long entry after Escape and a remount until deliberate discard", async () => {
+    await click("Start Your First Entry");
+    await write();
+    expect(text.length).toBe(1680);
+    await escape();
+    expect(editor()).toBeNull();
+    expect(container.textContent).toContain("Resume your journal entry?");
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Resume draft"));
+    await act(async () => root.render(null));
+    await visit();
+    await click("Resume draft");
+    expect(editor().value).toBe(text);
+    expect(document.activeElement).toBe(editor());
+    expect(document.body.textContent).toContain("Draft saved on this device");
+    await click("Discard draft");
+    await click("Keep editing");
+    expect(editor().value).toBe(text);
+    await click("Discard draft");
+    await click("Discard draft");
+    await click("Write Today's Entry");
+    expect(editor().value).toBe("");
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("retains the draft until a receipt and retries only the saved entry’s reflection", async () => {
+    await click("Write Today's Entry");
+    await write();
+    submit.mockRejectedValueOnce(new TypeError("Offline"));
+    await click("Save Entry");
+    expect(editor().value).toBe(text);
+    const body = JSON.parse(String(submit.mock.calls[0][1]?.body));
+    expect(body).toMatchObject({ draftId: expect.any(String), entryText: text });
+    submit.mockResolvedValueOnce(stream(
+      { type: "entry_created", entry: { id: body.draftId, entryText: text, entryDate: "2026-12-14", tags: [] } },
+      { type: "error", message: "Provider unavailable" },
+    ));
+    await click("Save Entry");
+    expect(JSON.parse(String(submit.mock.calls[1][1]?.body))).toEqual(body);
+    expect(editor()).toBeNull();
+    expect(container.textContent).toContain("Your entry was saved. We couldn’t finish the reflection.");
+    submit.mockResolvedValueOnce(stream({ type: "error", message: "Provider unavailable" }));
+    await click("Retry reflection");
+    expect(submit.mock.calls.map(([url]) => url)).toEqual([
+      "/api/journal/entries", "/api/journal/entries", `/api/journal/entries/${body.draftId}/reprocess`,
+    ]);
+    await click("Write Today's Entry");
+    expect(editor().value).toBe("");
+  });
+
+  it("warns on Escape when storage is full and keeps the editor usable", async () => {
+    vi.spyOn(Object.getPrototypeOf(window.sessionStorage), "setItem")
+      .mockImplementation(() => { throw new Error("quota"); });
+    await click("Write Today's Entry");
+    await write();
+    expect(document.body.textContent).toContain("We couldn’t save this draft. Keep this page open.");
+    await escape();
+    await click("Keep editing");
+    expect(editor().disabled).toBe(false);
+    expect(editor().value).toBe(text);
+    await escape();
+    await click("Discard draft");
+    expect(editor()).toBeNull();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each(["disconnect", "retry conflict"])("shows the persisted reflection after a %s", async scenario => {
+    await click("Write Today's Entry");
+    await write();
+    const entry = { id: "confirmed", entryDate: "2026-12-14", entryText: text, tags: [] };
+    const completed = {
+      ...entry, generationStatus: "complete",
+      aiOutput: { call1: { ...journalResponses.title, title: "Confirmed reflection" }, call2: null },
+    };
+    const disconnected = scenario === "disconnect";
+    saved = disconnected ? [completed] : [{ ...entry, generationStatus: "failed" }];
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry }));
+    await click("Save Entry");
+    if (!disconnected) {
+      saved = [];
+      detail = completed;
+      submit.mockResolvedValueOnce(Response.json({ error: "Already complete" }, { status: 409 }));
+      await click("Retry reflection");
+    }
+    expect(container.textContent).not.toContain("Retry reflection");
+    expect(container.textContent).not.toContain("We couldn’t finish the reflection");
+    expect(container.textContent).toContain("Confirmed reflection");
+    expect(submit.mock.calls.filter(([url]) => url === "/api/journal/entries")).toHaveLength(1);
+  });
+
+  it("keeps writing after a missing receipt and recognizes a replayed complete entry", async () => {
+    await click("Write Today's Entry");
+    await write();
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: {} }));
+    await click("Save Entry");
+    expect(editor().value).toBe(text);
+    expect(document.body.textContent).toContain("We couldn’t confirm the save.");
+    const { draftId } = JSON.parse(String(submit.mock.calls[0][1]?.body));
+    submit.mockResolvedValueOnce(stream({
+      type: "entry_created",
+      replayed: true,
+      entry: { id: draftId, entryText: text, entryDate: "2026-12-14", tags: [], generationStatus: "complete" },
+    }));
+    await click("Save Entry");
+    expect(editor()).toBeNull();
+    expect(container.textContent).toContain(text);
+    expect(container.textContent).not.toContain("Retry reflection");
+    expect(container.textContent).not.toContain("Resume draft");
+  });
+
+  it("keeps newer edits after a delayed receipt and sends them with a new ID only on Save", async () => {
+    const pending = Promise.withResolvers<Response>();
+    submit.mockReturnValueOnce(pending.promise);
+    await click("Write Today's Entry");
+    await write();
+    await click("Save Entry");
+    const { draftId } = JSON.parse(String(submit.mock.calls[0][1]?.body));
+    await act(async () => root.render(null));
+    await visit();
+    await click("Resume draft");
+    const revised = text + "An additional sentence.";
+    await write(revised);
+    await act(async () => pending.resolve(stream(
+      { type: "entry_created", entry: { id: draftId, entryText: text, entryDate: "2026-12-14", tags: [] } },
+      { type: "error", message: "Provider unavailable" },
+    )));
+    expect(editor().value).toBe(revised);
+    expect(submit).toHaveBeenCalledTimes(1);
+    submit.mockRejectedValueOnce(new TypeError("Offline"));
+    await click("Save Entry");
+    const second = JSON.parse(String(submit.mock.calls[1][1]?.body));
+    expect(second.entryText).toBe(revised);
+    expect(second.draftId).toEqual(expect.any(String));
+    expect(second.draftId).not.toBe(draftId);
+  });
+});
+
 it("keeps saved safety notices and prayer suggestions when a retry disconnects after the overview", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   const entry = {
     id: "partial", entryDate: "2026-11-20", entryText: "A saved entry.", tags: [],
@@ -46,7 +249,10 @@ it("keeps saved safety notices and prayer suggestions when a retry disconnects a
     await act(async () => root.render(<QueryClientProvider client={client}><JournalPage /></QueryClientProvider>));
     const retry = Array.from(container.querySelectorAll("button")).find(button => button.textContent?.trim() === "Retry");
     expect(retry).toBeDefined();
-    await act(async () => retry!.click());
+    await act(async () => {
+      retry!.click();
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalled(), { interval: 10 });
+    });
     expect(container.textContent).toContain("Generation stopped before it finished");
     expect(container.textContent).toContain("Replayed overview");
     expect(container.textContent).toContain("Possible medical emergency noted");

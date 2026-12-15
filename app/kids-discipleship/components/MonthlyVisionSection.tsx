@@ -3,7 +3,10 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
+import { z } from "zod";
+import { JournalDraftPrompt, JournalDraftStatus, useJournalDraft } from "@/hooks/use-journal-draft";
+import { usePlanSave } from "./usePlanSave";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -18,21 +21,25 @@ import { cn } from "@/lib/utils";
 import { BibleVerse } from "@/components/BibleVerse";
 import { useVerseValidation } from "@/hooks/use-verse-validation";
 
-interface MonthlyVision {
+const visionFields = z.object({
+  memoryVerse: z.string().nullable(),
+  characterFocus: z.string().nullable(),
+  competencyFocus: z.string().nullable(),
+  emphasize: z.string().nullable(),
+  watchFor: z.string().nullable(),
+  encourage: z.string().nullable(),
+  correct: z.string().nullable(),
+});
+const visionDraft = visionFields.partial();
+
+type MonthlyVision = z.infer<typeof visionFields> & {
   id: string;
   yearMonth: string;
-  memoryVerse: string | null;
-  characterFocus: string | null;
-  competencyFocus: string | null;
-  emphasize: string | null;
-  watchFor: string | null;
-  encourage: string | null;
-  correct: string | null;
   reviewNotes: string | null;
   createdAt: string;
   updatedAt: string;
   isEditable: boolean;
-}
+};
 
 interface Props {
   userId: string;
@@ -46,19 +53,6 @@ async function fetchMonthlyVisions(memberId: string) {
     `/api/kids-discipleship/monthly-vision?memberId=${memberId}`
   );
   if (!res.ok) throw new Error("Failed to fetch monthly visions");
-  return res.json();
-}
-
-async function saveMonthlyVision(
-  memberId: string,
-  data: Partial<MonthlyVision>
-) {
-  const res = await fetch("/api/kids-discipleship/monthly-vision", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ memberId, ...data }),
-  });
-  if (!res.ok) throw new Error("Failed to save vision");
   return res.json();
 }
 
@@ -95,45 +89,16 @@ function hasVisionContent(vision: MonthlyVision | undefined): boolean {
   );
 }
 
-export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props) {
-  const queryClient = useQueryClient();
+export function MonthlyVisionSection({ userId, memberId, childName, childBirthdate }: Props) {
   const [showHistory, setShowHistory] = useState(false);
-  const [isEditing, setIsEditing] = useState(false);
-  const [formData, setFormData] = useState<Partial<MonthlyVision>>({});
-
-  // Verse validation
-  const { verseErrors, validateField, clearErrors, hasErrors } = useVerseValidation();
-
-  // Validate memory verse field when form data changes
-  useEffect(() => {
-    if (isEditing) {
-      validateField("memoryVerse", formData.memoryVerse || "");
-    }
-  }, [formData.memoryVerse, isEditing, validateField]);
-
   const { data, isLoading } = useQuery({
     queryKey: ["kids-discipleship", "monthly-vision", memberId],
     queryFn: () => fetchMonthlyVisions(memberId),
     enabled: !!userId && !!memberId,
   });
 
-  const mutation = useMutation({
-    mutationFn: (visionData: Partial<MonthlyVision>) =>
-      saveMonthlyVision(memberId, visionData),
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: ["kids-discipleship", "monthly-vision", memberId],
-      });
-      // Invalidate progression state to show next section
-      queryClient.invalidateQueries({
-        queryKey: ["kids-discipleship", "progression", userId, memberId],
-      });
-      setIsEditing(false);
-    },
-  });
-
   const visions: MonthlyVision[] = data?.visions || [];
-  const currentYearMonth = data?.currentYearMonth || "";
+  const currentYearMonth: string = data?.currentYearMonth || "";
   const currentVision = visions.find((v) => v.yearMonth === currentYearMonth);
   // Limit history to last 12 months
   const pastVisions = visions
@@ -149,27 +114,22 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
   // Check if child is exempt from memory verse (0-3 years)
   const isMemoryVerseExempt = isInfantToddler(childBirthdate);
 
-  const startEditing = () => {
-    // If no current vision content, pre-fill from previous month
-    if (!hasCurrentVisionContent && previousMonthVision) {
-      setFormData({
-        memoryVerse: previousMonthVision.memoryVerse,
-        characterFocus: previousMonthVision.characterFocus,
-        competencyFocus: previousMonthVision.competencyFocus,
-        emphasize: previousMonthVision.emphasize,
-        watchFor: previousMonthVision.watchFor,
-        encourage: previousMonthVision.encourage,
-        correct: previousMonthVision.correct,
-      });
-    } else {
-      setFormData(currentVision || {});
-    }
-    clearErrors();
-    setIsEditing(true);
-  };
+  const draft = useJournalDraft({ userId, memberId, period: currentYearMonth, kind: "monthly", schema: visionDraft });
+  const { editing: isEditing, fields: formData = {}, update: setFormData } = draft;
+  const mutation = usePlanSave(draft, userId, memberId, currentYearMonth, currentVision);
 
-  const handleSave = () => {
-    mutation.mutate(formData);
+  const { verseErrors, validateField, clearErrors, hasErrors } = useVerseValidation();
+  useEffect(() => {
+    if (isEditing) validateField("memoryVerse", formData.memoryVerse || "");
+  }, [formData.memoryVerse, isEditing, validateField]);
+
+  const startEditing = () => {
+    mutation.reset();
+    clearErrors();
+    // A notes-only row is still an existing record. Leave review notes out of the vision.
+    const source = hasCurrentVisionContent ? currentVision : previousMonthVision;
+    draft.start(visionDraft.parse(source ?? {}), currentVision
+      ? { id: currentVision.id, updatedAt: currentVision.updatedAt } : null);
   };
 
   if (isLoading) {
@@ -185,6 +145,10 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
     );
   }
 
+  if (!currentYearMonth) {
+    return <Card className="p-5" role="alert">We couldn’t load this month’s vision. Reload to try again.</Card>;
+  }
+
   return (
     <Card>
       <CardHeader>
@@ -198,7 +162,7 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
               {currentYearMonth ? formatMonthLabel(currentYearMonth) : "Current Month"} — Focus and practice plan
             </CardDescription>
           </div>
-          {!isEditing && (
+          {!isEditing && !draft.available && (
             <Button variant="outline" size="sm" onClick={startEditing}>
               {hasCurrentVisionContent ? "Edit" : "Set Vision"}
             </Button>
@@ -207,9 +171,9 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
       </CardHeader>
 
       <CardContent className="space-y-6">
+        <JournalDraftPrompt draft={draft} title={`Resume ${childName}’s ${formatMonthLabel(currentYearMonth)} vision?`} />
         {isEditing ? (
-          // Edit Form
-          <div className="space-y-6">
+          <fieldset className="min-w-0 space-y-6" disabled={mutation.isPending}>
             {/* Memory verse - hidden for infants/toddlers (0-3 years) */}
             {!isMemoryVerseExempt && (
               <div className="p-5 rounded-xl border border-primary/20 bg-primary/5 shadow-xs space-y-3">
@@ -319,26 +283,21 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
               </div>
             </div>
 
-            {/* Save/Cancel */}
+            {/* Preserve the draft on close. Only explicit discard or confirmed save clears it. */}
             <div className="flex flex-col gap-2 pt-2">
+              <JournalDraftStatus draft={draft} disabled={mutation.isPending} />
+              {mutation.message && <p role="alert" className="text-sm text-destructive">{mutation.message}</p>}
               <div className="flex gap-2">
-                <Button onClick={handleSave} disabled={mutation.isPending || hasErrors} className="w-full sm:w-auto">
+                <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || mutation.conflict || hasErrors} className="w-full sm:w-auto">
                   <Save className="h-4 w-4 mr-2" />
                   {mutation.isPending ? "Saving..." : "Save Vision"}
                 </Button>
-                <Button variant="outline" onClick={() => setIsEditing(false)} className="w-full sm:w-auto">
-                  Cancel
+                <Button variant="outline" onClick={draft.close} className="w-full sm:w-auto">
+                  {draft.dirty ? "Close" : "Cancel"}
                 </Button>
               </div>
-              {mutation.isError && (
-                <p className="text-sm text-destructive">
-                  {mutation.error instanceof Error
-                    ? mutation.error.message
-                    : "Failed to save vision. Please try again."}
-                </p>
-              )}
             </div>
-          </div>
+          </fieldset>
         ) : hasCurrentVisionContent && currentVision ? (
           // Display current vision
           <div className="space-y-6">
@@ -409,9 +368,11 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
                   <p className="text-sm text-muted-foreground">
                     Here&apos;s what you focused on last month. Review and adjust as needed for the new month.
                   </p>
-                  <Button variant="default" className="mt-3" onClick={startEditing}>
-                    Review &amp; Update Vision
-                  </Button>
+                  {!draft.available && (
+                    <Button variant="default" className="mt-3" onClick={startEditing}>
+                      Review &amp; Update Vision
+                    </Button>
+                  )}
                 </div>
 
                 {/* Show previous month's content as reference */}
@@ -486,9 +447,11 @@ export function MonthlyVisionSection({ userId, memberId, childBirthdate }: Props
               <div className="text-center py-8 text-muted-foreground">
                 <Calendar className="h-8 w-8 mx-auto mb-3 opacity-50" />
                 <p>No vision set for this month.</p>
-                <Button variant="outline" className="mt-4" onClick={startEditing}>
-                  Set Monthly Vision
-                </Button>
+                {!draft.available && (
+                  <Button variant="outline" className="mt-4" onClick={startEditing}>
+                    Set Monthly Vision
+                  </Button>
+                )}
               </div>
             )}
           </div>

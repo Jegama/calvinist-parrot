@@ -5,9 +5,13 @@
 import { useEffect, useState, useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
+import { z } from "zod";
 import { useAuth } from "@/hooks/use-auth";
 import { useAutoGrowingTextarea } from "@/hooks/use-auto-growing-textarea";
+import { JournalDraftPrompt, JournalDraftStatus, useJournalDraft } from "@/hooks/use-journal-draft";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { journalHeaders, verifyJournalResponse } from "@/lib/journal-draft";
+import { JournalSession } from "@/components/journal-session";
 import { ProtectedView } from "@/components/ProtectedView";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -74,7 +78,7 @@ interface JournalEntriesResponse {
 
 // Streaming event types - supports parallel call structure
 type StreamEvent =
-  | { type: "entry_created"; entry: JournalEntry }
+  | { type: "entry_created"; entry: JournalEntry; replayed?: boolean }
   | { type: "progress"; stage: "call1a" | "parallel"; message: string }
   | { type: "call1a_complete"; call1a: Call1aOutput }
   | { type: "call1b_complete"; call1b: Call1bOutput }
@@ -132,6 +136,7 @@ async function consumeJournalStream(
   response: Response,
   onEvent: (event: StreamEvent) => void
 ) {
+  verifyJournalResponse(response);
   if (!response.ok || !response.body) {
     throw new Error(await readApiError(response, "Journal request failed"));
   }
@@ -145,7 +150,7 @@ async function consumeJournalStream(
     if (!line.trim()) return;
     const event = JSON.parse(line) as StreamEvent;
     onEvent(event);
-    if (event.type === "done" || event.type === "error") {
+    if (event.type === "done" || event.type === "error" || (event.type === "entry_created" && event.replayed)) {
       receivedTerminalEvent = true;
     }
   };
@@ -168,10 +173,10 @@ async function consumeJournalStream(
   }
 }
 
-async function requestReprocessEntry(entryId: string): Promise<Response> {
+async function requestReprocessEntry(entryId: string, headers: HeadersInit): Promise<Response> {
   return fetch(`/api/journal/entries/${entryId}/reprocess`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({}),
   });
 }
@@ -194,7 +199,7 @@ function hasGenerationFailure(entry: JournalEntry) {
 
 function failedStagesMessage(stages?: JournalGenerationStage[]) {
   if (!stages?.length) {
-    return "The AI reflection did not finish generating. Your journal entry is still saved.";
+    return "Some parts of the reflection are missing.";
   }
 
   const labels: Record<JournalGenerationStage, string> = {
@@ -203,10 +208,16 @@ function failedStagesMessage(stages?: JournalGenerationStage[]) {
     call1c: "biblical guidance",
     call2: "tags and prayer suggestions",
   };
-  return `Some parts did not finish generating: ${stages.map((stage) => labels[stage]).join(", ")}. Your journal entry is still saved.`;
+  return `Some parts did not finish generating: ${stages.map((stage) => labels[stage]).join(", ")}.`;
 }
 
+const personalDraft = z.object({ entryText: z.string() });
+
 export default function JournalPage() {
+  return <JournalSession><JournalContent /></JournalSession>;
+}
+
+function JournalContent() {
   const { user } = useAuth();
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -216,8 +227,8 @@ export default function JournalPage() {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
-  const [isComposerOpen, setIsComposerOpen] = useState(false);
-  const [newEntryText, setNewEntryText] = useState("");
+  const draft = useJournalDraft({ userId: user?.$id ?? "", kind: "personal", schema: personalDraft });
+  const newEntryText = draft.fields?.entryText ?? "";
   const {
     textareaRef: journalEntryTextareaRef,
     handleInput: handleJournalEntryInput,
@@ -225,7 +236,7 @@ export default function JournalPage() {
     minHeight: 200,
     maxHeight: 560,
     maxViewportRatio: 0.42,
-    enabled: isComposerOpen,
+    enabled: draft.editing,
   });
   const [activeEntry, setActiveEntry] = useState<JournalEntry | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
@@ -259,32 +270,61 @@ export default function JournalPage() {
     staleTime: 1000 * 60 * 5, // 5 minutes
   });
 
-  // Streaming submit handler
-  const handleSubmitEntry = useCallback(async () => {
-    if (!newEntryText.trim() || !user?.$id) return;
+  const startEntry = () => {
+    setSubmissionError(null);
+    draft.start({ entryText: "" });
+  };
+
+  const refreshEntries = useCallback(async (id: string, interrupted: boolean) => {
+    const queryKey = ["journal", "entries", user?.$id];
+    await queryClient.invalidateQueries({ queryKey });
+
+    // A lost final event or a retry conflict can mean the reflection is
+    // already complete. Search and pagination may hide it from this list.
+    const lists = queryClient.getQueriesData<JournalEntriesResponse>({ queryKey, type: "active" });
+    let saved = lists.flatMap(([, list]) => list?.entries ?? []).find(entry => entry.id === id);
+    if (!saved && interrupted) {
+      try {
+        const response = verifyJournalResponse(await fetch(`/api/journal/entries/${id}`, { cache: "no-store" }));
+        if (response.ok) saved = await response.json();
+      } catch { /* Keep the visible entry and any partial results while offline. */ }
+    }
+    if (saved?.id === id && saved.generationStatus === "complete") {
+      const complete = saved;
+      setActiveEntry(prev => prev?.id === id && hasGenerationFailure(prev) ? complete : prev);
+    }
+  }, [queryClient, user?.$id]);
+
+  const handleSubmitEntry = async () => {
+    if (!newEntryText.trim() || !user?.$id || isSubmitting) return;
 
     setIsSubmitting(true);
     setStreamProgress({ stage: "call1a", message: "Creating entry..." });
     setSubmissionError(null);
     setGenerationError(null);
-    setIsComposerOpen(false);
     let createdEntryId: string | null = null;
-    let shouldRefreshEntries = false;
+    let interrupted = false;
 
     try {
+      const { headers, draftId, confirm } = await draft.prepare();
       const response = await fetch("/api/journal/entries", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ entryText: newEntryText }),
+        headers,
+        body: JSON.stringify({ entryText: newEntryText, draftId }),
       });
 
       await consumeJournalStream(response, (event) => {
+        if (!createdEntryId && event.type !== "entry_created") {
+          throw new Error(event.type === "error" ? event.message : "Please try saving again.");
+        }
         switch (event.type) {
           case "entry_created":
+            if (typeof event.entry?.id !== "string" || !event.entry.id.trim()) {
+              throw new Error("Please try saving again.");
+            }
             createdEntryId = event.entry.id;
-            shouldRefreshEntries = true;
+            confirm();
             setActiveEntry(event.entry);
-            setNewEntryText("");
             if (isMobile) setMobileDetailOpen(true);
             break;
 
@@ -363,11 +403,10 @@ export default function JournalPage() {
             break;
 
           case "error":
-            shouldRefreshEntries = true;
-            setActiveEntry(prev => prev ? {
+            setActiveEntry(prev => prev?.id === createdEntryId ? {
               ...prev,
               generationStatus: "failed",
-            } : null);
+            } : prev);
             if (createdEntryId) {
               setGenerationError({
                 entryId: createdEntryId,
@@ -378,28 +417,24 @@ export default function JournalPage() {
         }
       });
     } catch (err) {
-      console.error("Failed to create entry:", err);
       const message =
         err instanceof Error ? err.message : "Failed to create journal entry";
       if (createdEntryId) {
-        shouldRefreshEntries = true;
-        setActiveEntry(prev => prev ? {
+        interrupted = true;
+        setActiveEntry(prev => prev?.id === createdEntryId ? {
           ...prev,
           generationStatus: "failed",
-        } : null);
+        } : prev);
         setGenerationError({ entryId: createdEntryId, message });
       } else {
         setSubmissionError(message);
-        setIsComposerOpen(true);
       }
     } finally {
-      if (shouldRefreshEntries) {
-        await queryClient.invalidateQueries({ queryKey: ["journal", "entries"] });
-      }
+      if (createdEntryId) await refreshEntries(createdEntryId, interrupted);
       setIsSubmitting(false);
       setStreamProgress(null);
     }
-  }, [newEntryText, user?.$id, queryClient, isMobile]);
+  };
 
   // Continue in chat handler
   const handleContinueInChat = useCallback(async (entryId: string) => {
@@ -424,9 +459,10 @@ export default function JournalPage() {
     setActiveEntry({ ...entry, generationStatus: "pending" });
     if (isMobile) setMobileDetailOpen(true);
     const previousStatus = entry.generationStatus;
+    let interrupted = false;
 
     try {
-      const response = await requestReprocessEntry(entry.id);
+      const response = await requestReprocessEntry(entry.id, await journalHeaders(user.$id));
       await consumeJournalStream(response, (event) => {
         switch (event.type) {
           case "entry_created":
@@ -514,7 +550,7 @@ export default function JournalPage() {
         }
       });
     } catch (err) {
-      console.error("Failed to reprocess entry:", err);
+      interrupted = true;
       setActiveEntry(prev => prev?.id === entry.id ? {
         ...prev,
         generationStatus: previousStatus,
@@ -527,12 +563,12 @@ export default function JournalPage() {
             : "AI processing failed. Please try again.",
       });
     } finally {
-      await queryClient.invalidateQueries({ queryKey: ["journal", "entries"] });
+      await refreshEntries(entry.id, interrupted);
       setIsSubmitting(false);
       setReprocessingEntryId(null);
       setStreamProgress(null);
     }
-  }, [user?.$id, queryClient, isMobile]);
+  }, [user?.$id, refreshEntries, isMobile]);
 
   const handleDeleteEntry = useCallback(async () => {
     if (!pendingDeleteEntry || deletingEntryId) return;
@@ -602,12 +638,6 @@ export default function JournalPage() {
     }
 
     const activeGenerationFailed = hasGenerationFailure(activeEntry);
-    const activeGenerationMessage =
-      generationError?.entryId === activeEntry.id
-        ? generationError.message
-        : activeEntry.generationStatus === "partial"
-          ? "Some parts of the AI reflection did not finish generating. Your journal entry is still saved."
-          : "The AI reflection did not finish generating. Your journal entry is still saved.";
 
     return (
       <>
@@ -616,14 +646,12 @@ export default function JournalPage() {
             <CardContent className="pt-4">
               <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
                 <div>
-                  <p className="font-medium text-sm mb-1">
-                    {activeEntry.generationStatus === "partial"
-                      ? "AI Reflection Incomplete"
-                      : "AI Reflection Unavailable"}
+                  <p className="font-medium text-sm" role="alert">
+                    Your entry was saved. We couldn’t finish the reflection.
                   </p>
-                  <p className="text-xs opacity-90" role="alert">
-                    {activeGenerationMessage}
-                  </p>
+                  {generationError?.entryId === activeEntry.id && (
+                    <p className="mt-1 text-xs opacity-90">{generationError.message}</p>
+                  )}
                 </div>
                 <Button
                   variant="outline"
@@ -640,7 +668,7 @@ export default function JournalPage() {
                   ) : (
                     <>
                       <RefreshCw className="h-4 w-4" />
-                      Retry AI Reflection
+                      Retry reflection
                     </>
                   )}
                 </Button>
@@ -763,29 +791,23 @@ export default function JournalPage() {
               <h1 className="text-3xl font-serif font-bold text-foreground mb-2">Personal Journal</h1>
               <p className="text-muted-foreground">Daily reflections with pastoral insight</p>
             </div>
-            <Button
-              onClick={() => setIsComposerOpen(true)}
-              disabled={isSubmitting}
-              className="gap-2 w-full sm:w-auto"
-            >
-              <Plus className="h-4 w-4" />
-              Write Today&apos;s Entry
-            </Button>
+            {!draft.available && (
+              <Button
+                onClick={startEntry}
+                disabled={isSubmitting}
+                className="gap-2 w-full sm:w-auto"
+              >
+                <Plus className="h-4 w-4" />
+                Write Today&apos;s Entry
+              </Button>
+            )}
           </div>
-        </header>
-
-        {submissionError && (
-          <div
-            className="status--warning mb-6 flex items-start gap-3 rounded-lg p-4"
-            role="alert"
-          >
-            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
-            <div>
-              <p className="text-sm font-medium">Journal entry was not saved</p>
-              <p className="mt-1 text-xs opacity-90">{submissionError}</p>
+          {draft.available && (
+            <div className="mt-4">
+              <JournalDraftPrompt draft={draft} title="Resume your journal entry?" />
             </div>
-          </div>
-        )}
+          )}
+        </header>
 
         {/* Dashboard Stats */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
@@ -870,9 +892,11 @@ export default function JournalPage() {
                   <p className="text-sm text-muted-foreground mb-4 max-w-sm mx-auto">
                     Write about your day, struggles, or growth—get gentle, pastoral reflection to help you see your heart and grow in grace.
                   </p>
-                  <Button onClick={() => setIsComposerOpen(true)} variant="default">
-                    Start Your First Entry
-                  </Button>
+                  {!draft.available && (
+                    <Button onClick={startEntry} disabled={isSubmitting} variant="default">
+                      Start Your First Entry
+                    </Button>
+                  )}
                 </CardContent>
               </Card>
             ) : (
@@ -1006,14 +1030,15 @@ export default function JournalPage() {
 
         {/* Composer Modal/Dialog */}
         <Dialog
-          open={isComposerOpen}
+          open={draft.editing}
           onOpenChange={(open) => {
-            if (!open && isSubmitting) return;
-            setIsComposerOpen(open);
-            if (!open) setNewEntryText("");
+            if (!open && !isSubmitting) draft.close();
           }}
         >
-          <DialogContent className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-2xl flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-h-[90dvh]">
+          <DialogContent
+            className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-2xl flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-h-[90dvh]"
+            onCloseAutoFocus={draft.focusResume}
+          >
             <DialogHeader className="shrink-0 space-y-4 px-5 pb-0 pt-5 pr-12 text-left sm:px-6 sm:pt-6 sm:pr-12">
               <DialogTitle className="font-serif">
                 New Journal Entry
@@ -1033,7 +1058,7 @@ export default function JournalPage() {
                 >
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                   <div>
-                    <p className="text-sm font-medium">Entry could not be saved</p>
+                    <p className="text-sm font-medium">We couldn’t confirm the save.</p>
                     <p className="mt-1 text-xs opacity-90">{submissionError}</p>
                   </div>
                 </div>
@@ -1043,10 +1068,11 @@ export default function JournalPage() {
                 placeholder="Write your journal entry..."
                 value={newEntryText}
                 onInput={handleJournalEntryInput}
-                onChange={(e) => setNewEntryText(e.target.value)}
+                onChange={(e) => draft.update({ entryText: e.target.value })}
                 className="min-h-[200px] max-h-[42dvh] resize-none overflow-y-hidden"
                 disabled={isSubmitting}
               />
+              <JournalDraftStatus draft={draft} disabled={isSubmitting} />
               <p className="mt-2 text-xs text-muted-foreground">
                 Tip: Reflect on what happened, how you responded, and what God
                 might be teaching you
@@ -1070,13 +1096,10 @@ export default function JournalPage() {
               <Button
                 variant="outline"
                 className="flex-1 sm:flex-none"
-                onClick={() => {
-                  setIsComposerOpen(false);
-                  setNewEntryText("");
-                }}
+                onClick={() => draft.close()}
                 disabled={isSubmitting}
               >
-                Cancel
+                Close
               </Button>
               <Button
                 className="flex-1 sm:flex-none"

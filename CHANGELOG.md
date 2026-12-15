@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.3.2 — December 14, 2026
+
+- Resume unfinished Personal Journal entries, Heritage logs, annual plans and monthly visions after closing an editor or reloading the same tab. Drafts stay private on the device until you save and are cleared on sign-out. [#201](https://github.com/Jegama/calvinist-parrot/pull/201)
+- Keep newer household changes when recovering a plan or vision. If a reflection fails, retry it without creating another entry.
+
 ## 4.3.1 — December 14, 2026
 
 - Recover an unsent question after reloading the tab. If the connection drops, chat checks whether your question was saved before offering to resend it or retry just the reply. [#200](https://github.com/Jegama/calvinist-parrot/pull/200)

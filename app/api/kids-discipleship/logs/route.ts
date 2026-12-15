@@ -3,7 +3,7 @@
 // POST: Create log + stream AI results progressively
 
 import { NextResponse } from "next/server";
-import { recordEngagement } from "@/lib/analytics/engagement-store";
+import { checkJournalScope, createJournalEntry } from "@/lib/journal-write";
 import prisma from "@/lib/prisma";
 import { requireAuthenticatedUser } from "@/lib/auth";
 import { assertHouseholdAccess } from "@/lib/householdService";
@@ -166,6 +166,9 @@ export async function POST(request: Request) {
   const { userId, errorResponse } = await requireAuthenticatedUser();
   if (errorResponse) return errorResponse;
 
+  const mismatch = await checkJournalScope(request, userId);
+  if (mismatch) return mismatch;
+
   // Get user profile
   const profile = await prisma.userProfile.findUnique({
     where: { appwriteUserId: userId },
@@ -202,28 +205,15 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
   }
 
-  // Create the streaming response
+  const entry = await createJournalEntry(body.draftId, {
+    spaceId: child.spaceId, authorProfileId: profile.id, entryText, entryType: "DISCIPLESHIP",
+    category: category as LogCategory, subjectMemberId: memberId, gospelConnection: gospelConnection || null, tags: [],
+  });
+  if (entry instanceof Response) return entry;
+
   const stream = new ReadableStream({
     async start(controller) {
       try {
-        // Create the journal entry
-        const entry = await prisma.$transaction(async (tx) => {
-          const saved = await tx.journalEntry.create({
-            data: {
-              spaceId: child.spaceId,
-              authorProfileId: profile.id,
-              entryText,
-              entryType: "DISCIPLESHIP",
-              category: category as LogCategory,
-              subjectMemberId: memberId,
-              gospelConnection: gospelConnection || null,
-              tags: [],
-            },
-          });
-          await recordEngagement("heritage_journal", "saved", saved.id, "web", tx);
-          return saved;
-        });
-
         streamEvent(controller, {
           type: "entry_created",
           entry: {

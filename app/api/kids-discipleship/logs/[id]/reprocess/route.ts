@@ -2,6 +2,7 @@
 
 import { NextResponse } from "next/server";
 import type { LogCategory } from "@prisma/client";
+import { checkJournalScope } from "@/lib/journal-write";
 import prisma from "@/lib/prisma";
 import { requireAuthenticatedUser } from "@/lib/auth";
 import { assertHouseholdAccess } from "@/lib/householdService";
@@ -28,11 +29,13 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  void request;
   const { id } = await params;
 
   const { userId, errorResponse } = await requireAuthenticatedUser();
   if (errorResponse) return errorResponse;
+
+  const mismatch = await checkJournalScope(request, userId);
+  if (mismatch) return mismatch;
 
   const log = await prisma.journalEntry.findUnique({
     where: { id },

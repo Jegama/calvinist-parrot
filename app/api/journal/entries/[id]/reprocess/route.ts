@@ -2,6 +2,7 @@
 // POST: Reprocess AI analysis for an existing journal entry
 
 import { NextResponse } from "next/server";
+import { checkJournalScope } from "@/lib/journal-write";
 import prisma from "@/lib/prisma";
 import { getRecentEntryContext } from "@/utils/journal/llm";
 import { processJournalEntry } from "@/utils/journal/process-entry";
@@ -17,12 +18,14 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    void request;
     const { id: entryId } = await params;
 
     const { userId: authenticatedUserId, errorResponse } = await requireAuthenticatedUser();
     if (errorResponse || !authenticatedUserId)
       return errorResponse ?? NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+    const mismatch = await checkJournalScope(request, authenticatedUserId);
+    if (mismatch) return mismatch;
 
     // Get user profile
     const profile = await prisma.userProfile.findUnique({

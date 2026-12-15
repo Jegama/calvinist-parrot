@@ -3,7 +3,7 @@
 // POST: Create entry + stream AI results progressively with parallel calls
 
 import { NextResponse } from "next/server";
-import { recordEngagement } from "@/lib/analytics/engagement-store";
+import { checkJournalScope, createJournalEntry } from "@/lib/journal-write";
 import prisma from "@/lib/prisma";
 import { getMembershipForUser } from "@/lib/householdService";
 import { getRecentEntryContext } from "@/utils/journal/llm";
@@ -141,6 +141,9 @@ export async function POST(request: Request) {
       );
     }
 
+    const mismatch = await checkJournalScope(request, authenticatedUserId);
+    if (mismatch) return mismatch;
+
     // Get user profile
     const profile = await prisma.userProfile.findUnique({
       where: { appwriteUserId: authenticatedUserId },
@@ -157,30 +160,11 @@ export async function POST(request: Request) {
     const membership = await getMembershipForUser(authenticatedUserId);
     const spaceId = membership?.spaceId || null;
 
-    // Create the entry and increment the counter atomically
-    const entry = await prisma.$transaction(async (tx) => {
-      const createdEntry = await tx.journalEntry.create({
-        data: {
-          authorProfileId: profile.id,
-          spaceId,
-          entryText,
-          entryDate: entryDate ? new Date(entryDate) : new Date(),
-          entryType: "PERSONAL",
-          tags: [],
-        },
-      });
-
-      await tx.userProfile.update({
-        where: { id: profile.id },
-        data: { journalEntriesCount: { increment: 1 } },
-      });
-
-      await recordEngagement("personal_journal", "saved", createdEntry.id, "web", tx);
-      return createdEntry;
+    const entry = await createJournalEntry(body.draftId, {
+      authorProfileId: profile.id, spaceId, entryText, entryType: "PERSONAL", tags: [],
+      entryDate: entryDate ? new Date(entryDate) : new Date(),
     });
-
-    // Get rich context from recent entries (situation summaries and themes)
-    const recentContext = await getRecentEntryContext(profile.id, 5);
+    if (entry instanceof Response) return entry;
 
     // Stream the response as JSONL with parallel calls
     const encoder = new TextEncoder();
@@ -206,6 +190,7 @@ export async function POST(request: Request) {
         });
 
         try {
+          const recentContext = await getRecentEntryContext(profile.id, 5);
           await processJournalEntry(entry, recentContext, sendEvent);
         } catch (aiError) {
           console.error("AI processing failed:", aiError);

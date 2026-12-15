@@ -2,9 +2,11 @@
 // Heritage Journal - Kids Discipleship main page with child tabs
 "use client";
 
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo, useEffect, useRef, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/use-auth";
+import { JournalSession } from "@/components/journal-session";
+import { confirmJournalNavigation, journalAtRisk, journalScope, readJournalDraft, subscribeJournalDraft } from "@/lib/journal-draft";
 import { ProtectedView } from "@/components/ProtectedView";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -63,9 +65,16 @@ async function fetchProgressionState(memberId: string) {
 }
 
 export default function KidsDiscipleshipPage() {
-  const { user } = useAuth();
+  return <JournalSession><HeritageJournal /></JournalSession>;
+}
+
+function HeritageJournal() {
+  const { user, draftGeneration } = useAuth();
   const [activeChildId, setActiveChildId] = useState<string | null>(null);
+  const [nextPlan, setNextPlan] = useState<string | null>(null);
   const [scrollToAnnualPlan, setScrollToAnnualPlan] = useState(false);
+  const nextYear = new Date().getFullYear() + 1;
+  const atRisk = useSyncExternalStore(subscribeJournalDraft, journalAtRisk, () => false);
   const logsRef = useRef<HTMLDivElement>(null);
   const hasScrolledRef = useRef(false);
 
@@ -85,11 +94,24 @@ export default function KidsDiscipleshipPage() {
 
   // Handle child selection
   const handleChildSelect = (childId: string) => {
-    setActiveChildId(childId);
+    if (confirmJournalNavigation()) setActiveChildId(childId);
   };
 
   // Get the active child or default to first
   const currentChildId = activeChildId || children[0]?.id;
+
+  // The new month can hide Logs during setup. A log in progress belongs
+  // to the child and stays recoverable independently of the new vision.
+  const hasLogDraft = !!user && !!currentChildId && !!readJournalDraft(journalScope({
+    userId: user.$id, kind: "log", memberId: currentChildId,
+  }, draftGeneration));
+
+  const nextYearDraft = !!user && !!currentChildId && !!readJournalDraft(journalScope({
+    userId: user.$id, kind: "annual", memberId: currentChildId, period: nextYear,
+  }, draftGeneration));
+  const hasPlanDraft = !!user && !!currentChildId && !!readJournalDraft(journalScope({
+    userId: user.$id, kind: "annual", memberId: currentChildId, period: nextYear - 1,
+  }, draftGeneration));
 
   // Fetch progression state for the active child
   const { data: progressionState } = useQuery({
@@ -105,7 +127,7 @@ export default function KidsDiscipleshipPage() {
       progressionState?.hasLogs &&
       logsRef.current &&
       !hasScrolledRef.current &&
-      !scrollToAnnualPlan
+      !scrollToAnnualPlan && !hasPlanDraft && !nextYearDraft
     ) {
       // Delay scroll to ensure all cards above are fully rendered
       const timer = setTimeout(() => {
@@ -126,7 +148,7 @@ export default function KidsDiscipleshipPage() {
       }, 800);
       return () => clearTimeout(timer);
     }
-  }, [progressionState?.hasLogs, scrollToAnnualPlan]);
+  }, [progressionState?.hasLogs, scrollToAnnualPlan, hasPlanDraft, nextYearDraft]);
 
   // Get age bracket info for active child
   const getChildBracketInfo = (child: ChildMember) => {
@@ -138,13 +160,16 @@ export default function KidsDiscipleshipPage() {
 
   // Handler for "Create Next Year Plan" from PrayerFocusSection
   const handleCreateNextYearPlan = () => {
+    setNextPlan(currentChildId);
     setScrollToAnnualPlan(true);
     // The AnnualPlanSection will handle scrolling and opening edit mode
     // when it detects the scrollToAnnualPlan prop
   };
 
+  if (!user) return <ProtectedView />;
+
   return (
-    <ProtectedView>
+    <>
       <div className="container mx-auto px-4 sm:px-6 py-8 min-h-[calc(100vh-var(--app-header-height))]">
         {/* Header */}
         <header className="mb-8">
@@ -210,6 +235,7 @@ export default function KidsDiscipleshipPage() {
           <Tabs
             value={currentChildId || undefined}
             onValueChange={handleChildSelect}
+            activationMode={atRisk ? "manual" : "automatic"}
             className="following-child:mt-6"
           >
             {/* Child tabs */}
@@ -262,19 +288,27 @@ export default function KidsDiscipleshipPage() {
                 {/* Section A: Annual Plan */}
                 <SectionErrorBoundary fallbackTitle="Error loading Annual Plan">
                   <AnnualPlanSection
-                    userId={user!.$id}
+                    userId={user.$id}
                     memberId={child.id}
                     childName={child.displayName}
-                    scrollToAndEdit={scrollToAnnualPlan}
-                    onScrollHandled={() => setScrollToAnnualPlan(false)}
                   />
+                  {(nextPlan === child.id || (child.id === currentChildId && nextYearDraft)) && (
+                    <AnnualPlanSection
+                      year={nextYear}
+                      userId={user.$id}
+                      memberId={child.id}
+                      childName={child.displayName}
+                      scrollToAndEdit={scrollToAnnualPlan}
+                      onScrollHandled={() => setScrollToAnnualPlan(false)}
+                    />
+                  )}
                 </SectionErrorBoundary>
 
                 {/* Section B: Monthly Vision - Show after Annual Plan exists */}
                 {progressionState?.hasAnnualPlan && (
                   <SectionErrorBoundary fallbackTitle="Error loading Monthly Vision">
                     <MonthlyVisionSection
-                      userId={user!.$id}
+                      userId={user.$id}
                       memberId={child.id}
                       childName={child.displayName}
                       childBirthdate={child.birthdate}
@@ -283,11 +317,11 @@ export default function KidsDiscipleshipPage() {
                 )}
 
                 {/* Section C: Nurture & Admonition Log - Show after Monthly Vision exists */}
-                {progressionState?.hasMonthlyVision && (
+                {(progressionState?.hasMonthlyVision || (child.id === currentChildId && hasLogDraft)) && (
                   <div ref={logsRef}>
                     <SectionErrorBoundary fallbackTitle="Error loading Logs">
                       <LogsSection
-                        userId={user!.$id}
+                        userId={user.$id}
                         memberId={child.id}
                         childName={child.displayName}
                       />
@@ -299,7 +333,7 @@ export default function KidsDiscipleshipPage() {
                 {progressionState?.hasLogs && (
                   <SectionErrorBoundary fallbackTitle="Error loading Monthly Review">
                     <MonthlyReviewSection
-                      userId={user!.$id}
+                      userId={user.$id}
                       memberId={child.id}
                       childName={child.displayName}
                     />
@@ -310,7 +344,7 @@ export default function KidsDiscipleshipPage() {
                 {progressionState?.hasLogs && (
                   <SectionErrorBoundary fallbackTitle="Error loading Prayer Focus">
                     <PrayerFocusSection
-                      userId={user!.$id}
+                      userId={user.$id}
                       memberId={child.id}
                       childName={child.displayName}
                       childBirthdate={child.birthdate}
@@ -323,6 +357,6 @@ export default function KidsDiscipleshipPage() {
           </Tabs>
         )}
       </div>
-    </ProtectedView>
+    </>
   );
 }

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { webcrypto } from "node:crypto";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
@@ -9,6 +10,13 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LogsSection } from "./LogsSection";
+
+vi.mock("@/hooks/use-auth", () => ({
+  useAuth: () => ({ user: { $id: "user-1" }, refresh: async () => true, draftGeneration: null }),
+}));
+
+const longEntry = "  We had a long talk.\n".repeat(80);
+const connection = "  We talked about grace.\n ";
 
 const partialCall1 = {
   summary: "A shepherding summary.",
@@ -50,12 +58,13 @@ const partialLog = {
   },
 };
 
-describe("LogsSection retry recovery", () => {
+describe("LogsSection recovery", () => {
   let container: HTMLDivElement;
   let root: Root;
   let queryClient: QueryClient;
 
   beforeEach(async () => {
+    vi.stubGlobal("crypto", webcrypto);
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.stubGlobal(
       "fetch",
@@ -66,11 +75,7 @@ describe("LogsSection retry recovery", () => {
         })
       )
     );
-    (
-      globalThis as typeof globalThis & {
-        IS_REACT_ACT_ENVIRONMENT: boolean;
-      }
-    ).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -91,45 +96,162 @@ describe("LogsSection retry recovery", () => {
       }
     );
 
+    await showChild("child-1");
+  });
+
+  async function showChild(memberId: string) {
     await act(async () => {
       root.render(
         <QueryClientProvider client={queryClient}>
           <LogsSection
+            key={memberId}
             userId="user-1"
-            memberId="child-1"
-            childName="Sam"
+            memberId={memberId}
+            childName={memberId === "child-1" ? "Sam" : "Morgan"}
           />
         </QueryClientProvider>
       );
     });
-  });
+  }
 
   afterEach(async () => {
     await act(async () => root.unmount());
     queryClient.clear();
+    window.sessionStorage.clear();
     container.remove();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
-  async function retryReflection() {
-    const retryButton = Array.from(container.querySelectorAll("button")).find(
-      (button) => button.textContent?.includes("Retry Reflection")
-    );
-    expect(retryButton).toBeDefined();
-
+  async function click(label: string) {
+    const scope = Array.from(document.querySelectorAll('[role="dialog"]')).at(-1) ?? container;
+    const button = Array.from(scope.querySelectorAll("button")).find(node => node.textContent?.trim() === label);
+    expect(button, label).toBeDefined();
     await act(async () => {
-      retryButton?.dispatchEvent(
-        new MouseEvent("click", { bubbles: true, cancelable: true })
-      );
+      button!.click();
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
   }
 
-  it("keeps the saved partial reflection when retry fails", async () => {
-    await retryReflection();
+  const editor = (id: string) => document.querySelector<HTMLTextAreaElement>(`#${id}`)!;
 
-    expect(container.textContent).toContain("Provider unavailable");
+  async function write(id: string, text: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor(id), text);
+      editor(id).dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  it("offers the right child’s log after Escape and remount without publishing any fields", { timeout: 10_000 }, async () => {
+    queryClient.setQueryData(["kids-discipleship", "logs", "child-2"], { logs: [] });
+    await click("New Log");
+    await click("Admonition");
+    await write("entryText", longEntry);
+    await write("gospelConnection", connection);
+    expect(document.body.textContent).toContain("Draft saved on this device");
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(editor("entryText")).toBeNull();
+    expect(container.textContent).toContain("Resume Sam’s log?");
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Resume draft"));
+    await showChild("child-2");
+    expect(container.textContent).not.toContain("Resume draft");
+    await click("New Log");
+    expect(editor("entryText").value).toBe("");
+    expect(editor("gospelConnection").value).toBe("");
+    await showChild("child-1");
+    await click("Resume draft");
+    expect(document.activeElement).toBe(editor("entryText"));
+    expect(editor("entryText").value).toBe(longEntry);
+    expect(editor("gospelConnection").value).toBe(connection);
+    expect(document.querySelector('[role="dialog"] [aria-pressed="true"]')?.textContent).toBe("Admonition");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps unconfirmed saves editable and reuses the draft ID to recover the stored reflection", async () => {
+    const entry = { ...partialLog, entryText: longEntry, aiOutput: { call1: partialCall1, call2: {} } };
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ type: "entry_created", entry: {} })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ type: "entry_created", entry, replayed: true })));
+    await click("New Log");
+    await write("entryText", longEntry);
+    await click("Save Log");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("We couldn’t confirm"));
+    expect(editor("entryText").disabled).toBe(false);
+    expect(editor("entryText").value).toBe(longEntry);
+    await click("Close log");
+    await click("Resume draft");
+    await click("Nurture");
+    await click("Save Log");
+    await vi.waitFor(() => expect(container.textContent).toContain(partialCall1.summary));
+    expect(container.textContent).not.toContain("Resume draft");
+    const [first, retry] = vi.mocked(fetch).mock.calls;
+    expect(JSON.parse(String(first[1]?.body))).toMatchObject({
+      draftId: expect.any(String), memberId: "child-1", entryText: longEntry,
+    });
+    expect(retry[1]?.body).toBe(first[1]?.body);
+  });
+
+  it("warns before closing with blocked storage and discards only after confirmation", async () => {
+    vi.spyOn(Object.getPrototypeOf(window.sessionStorage), "setItem").mockImplementation(() => {
+      throw new Error("quota");
+    });
+    await click("New Log");
+    await write("entryText", longEntry);
+    expect(document.body.textContent).toContain("We couldn’t save this draft. Keep this page open.");
+    await click("Close log");
+    await click("Keep editing");
+    expect(editor("entryText").value).toBe(longEntry);
+    await write("gospelConnection", connection);
+    expect(editor("gospelConnection").value).toBe(connection);
+    await click("Close log");
+    await click("Discard draft");
+    expect(editor("entryText")).toBeNull();
+    expect(container.textContent).not.toContain("Resume draft");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("clears the acknowledged draft when generation breaks and retries just the reflection", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response([
+      JSON.stringify({ type: "entry_created", entry: { id: "confirmed" } }),
+      JSON.stringify({ type: "error", message: "Reflection interrupted" }),
+    ].join("\n")));
+    await click("New Log");
+    await write("entryText", longEntry);
+    await click("Save Log");
+    await vi.waitFor(() => expect(container.textContent).toContain("Reflection interrupted"));
+    expect(container.textContent).toContain("Your entry was saved. We couldn’t finish the reflection.");
+    expect(container.textContent).not.toContain("Resume draft");
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({
+      type: "done", entry: { id: "confirmed" }, call1: partialCall1, call2: {},
+    })));
+    await click("Retry reflection");
+    await vi.waitFor(() => expect(container.textContent).toContain(partialCall1.summary));
+    const posts = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(posts.map(([url]) => url)).toEqual([
+      "/api/kids-discipleship/logs", "/api/kids-discipleship/logs/confirmed/reprocess",
+    ]);
+    await click("New Log");
+    expect(editor("entryText").value).toBe("");
+  });
+
+  it("shows the stored reflection if the final stream event was lost", async () => {
+    const entry = { ...partialLog, id: "confirmed", entryText: longEntry, aiOutput: { call1: partialCall1, call2: {} } };
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ type: "entry_created", entry: { id: entry.id } })))
+      .mockResolvedValueOnce(Response.json({ logs: [entry] }));
+    await click("New Log");
+    await write("entryText", longEntry);
+    await click("Save Log");
+    await vi.waitFor(() => expect(container.textContent).toContain(partialCall1.summary));
+    expect(container.textContent).not.toContain("Retry reflection");
+  });
+
+  it("keeps the saved partial reflection when retry fails", async () => {
+    await click("Retry reflection");
+
+    await vi.waitFor(() => expect(container.textContent).toContain("Provider unavailable"));
     expect(container.textContent).toContain("Shepherding Reflection");
     expect(container.textContent).toContain("Shepherding reflection incomplete");
   });
@@ -147,12 +269,12 @@ describe("LogsSection retry recovery", () => {
       JSON.stringify({ type: "error", message: "Suggestions unavailable" }),
     ].join("\n")));
 
-    await retryReflection();
+    await click("Retry reflection");
 
+    await vi.waitFor(() => expect(container.textContent).toContain("Suggestions unavailable"));
     expect(queryClient.getQueryData(logsKey)).toMatchObject({
       logs: [{ aiOutput: { call1: partialCall1, call2: null } }],
     });
-    expect(container.textContent).toContain("Suggestions unavailable");
-    expect(container.textContent).toContain("Retry Reflection");
+    expect(container.textContent).toContain("Retry reflection");
   });
 });

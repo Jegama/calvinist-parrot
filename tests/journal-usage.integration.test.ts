@@ -9,6 +9,9 @@ import { POST as addPrayer } from "@/app/api/prayer-tracker/requests/route";
 import { POST as continueChat } from "@/app/api/journal/entries/[id]/continue-chat/route";
 import { POST as createPersonal } from "@/app/api/journal/entries/route";
 import { POST as retryPersonal } from "@/app/api/journal/entries/[id]/reprocess/route";
+import { POST as createPlan, PATCH as updatePlan } from "@/app/api/kids-discipleship/annual-plan/route";
+import { POST as createVision, PATCH as updateVision } from "@/app/api/kids-discipleship/monthly-vision/route";
+import { journalHeaders } from "@/lib/journal-draft";
 import { POST as createHeritage } from "@/app/api/kids-discipleship/logs/route";
 import { PATCH as editHeritage } from "@/app/api/kids-discipleship/logs/[id]/route";
 import { POST as retryHeritage } from "@/app/api/kids-discipleship/logs/[id]/reprocess/route";
@@ -131,6 +134,69 @@ describe.skipIf(!databaseUrl)("structured generation through the HTTP handlers a
     await db.userProfile.deleteMany({ where: { appwriteUserId: userId } });
     await db.$disconnect();
     await pool.end();
+  });
+
+  function submit(body: object, headers?: HeadersInit) {
+    return new Request("http://localhost/api", { method: "POST", headers, body: JSON.stringify(body) });
+  }
+
+  it.each(features)("acknowledges a replayed $feature draft once without regenerating", async ({ create, stages }) => {
+    invalidStage = undefined;
+    const draftId = randomUUID();
+    operationIds.push(draftId);
+    const input = { draftId, entryText: text, memberId, category: "NURTURE" };
+    const headers = await journalHeaders(userId);
+    const attempts = transport.mock.calls.length;
+    const count = await db.userProfile.findUniqueOrThrow({ where: { id: profileId } });
+    const entries = await Promise.all([1, 2].map(async () => readEvents(await create(submit(input, headers)))));
+    expect(entries.flatMap(events => events.filter(event => event.replayed))).toHaveLength(1);
+    expect(entries.map(events => events[0].entry.id)).toEqual([draftId, draftId]);
+    const receipt = await readEvents(await create(submit(input, headers)));
+    expect(receipt).toHaveLength(1);
+    expect(receipt[0]).toMatchObject({
+      type: "entry_created", replayed: true,
+      entry: { id: draftId, entryText: text, aiOutput: { call1: expect.any(Object), call2: expect.any(Object) } },
+    });
+    expect((await create(submit({ ...input, entryText: text + " Another thought." }, headers))).status).toBe(409);
+    expect(transport).toHaveBeenCalledTimes(attempts + stages.length);
+    const after = await db.userProfile.findUniqueOrThrow({ where: { id: profileId } });
+    expect(after.journalEntriesCount - count.journalEntriesCount).toBe(create === createPersonal ? 1 : 0);
+  });
+
+  it("rejects a changed account on each draft save and reflection retry", async () => {
+    const headers = await journalHeaders("another-member");
+    const write = () => submit({
+      entryText: text, category: "NURTURE", memberId, planId: "plan", visionId: "vision",
+      characterGoal: "Kindness", competencyGoal: "Piano", year: 2032,
+    }, headers);
+    for (const save of [createPersonal, createHeritage, createPlan, updatePlan, createVision, updateVision]) {
+      expect((await save(write())).status).toBe(412);
+    }
+    for (const retry of [retryPersonal, retryHeritage]) {
+      expect((await retry(write(), { params: Promise.resolve({ id: "existing" }) })).status).toBe(412);
+    }
+  });
+
+  it("guards plan and vision edits atomically and preserves separate review notes", async () => {
+    const year = new Date().getFullYear() + 1;
+    const yearMonth = year + "-03";
+    const plan = { memberId, year, draftId: randomUUID(), characterGoal: "Patience", competencyGoal: "Cooking" };
+    const vision = { memberId, yearMonth, draftId: randomUUID(), characterFocus: "Patience" };
+    const created = await (await createPlan(submit(plan))).json();
+    const recorded = await (await createVision(submit(vision))).json();
+    expect((await createPlan(submit({ ...plan, draftId: randomUUID() }))).status).toBe(409);
+    expect((await createVision(submit({ ...vision, draftId: randomUUID() }))).status).toBe(409);
+    const planTarget = { planId: created.plan.id, expectedUpdatedAt: created.plan.updatedAt };
+    const saves = await Promise.all(["Prayer", "Reading"].map(competencyGoal =>
+      updatePlan(submit({ ...planTarget, competencyGoal }))));
+    expect(saves.map(r => r.status).sort()).toEqual([200, 409]);
+    const review = await createVision(submit({ memberId, yearMonth, reviewNotes: "Important notes" }));
+    const { vision: reviewed } = await review.json();
+    expect(reviewed.characterFocus).toBe("Patience");
+    const patch = { visionId: reviewed.id, correct: "Keep trying" };
+    expect((await updateVision(submit({ ...patch, expectedUpdatedAt: recorded.vision.updatedAt }))).status).toBe(409);
+    const updated = await updateVision(submit({ ...patch, expectedUpdatedAt: reviewed.updatedAt }));
+    expect((await updated.json()).vision).toMatchObject({ correct: "Keep trying", reviewNotes: "Important notes" });
   });
 
   it.each(features)("creates a complete $feature entry with one measured call per stage", async ({ feature, create, retry, stages }) => {
