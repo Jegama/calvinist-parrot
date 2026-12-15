@@ -11,17 +11,11 @@ type NavigationProps = {
   responses: ChatMessageRecord[];
   current?: string;
   transcript: RefObject<HTMLDivElement | null>;
+  showResponse: (heading: HTMLElement | null) => boolean;
 };
 
 function responseKey(message: ChatMessageRecord) {
   return message.requestId ? "request:" + message.requestId : "message:" + message.id;
-}
-
-function showResponse(container: HTMLDivElement | null, heading: HTMLElement | null) {
-  if (!container || !heading || !container.contains(heading)) return false;
-  container.scrollTop += heading.getBoundingClientRect().top - container.getBoundingClientRect().top - 16;
-  heading.focus({ preventScroll: true });
-  return true;
 }
 
 // Read the words already rendered by Markdown. This excludes link destinations,
@@ -39,7 +33,7 @@ const Preview = memo(function Preview({ message, number }: { message: ChatMessag
   return <>Response {number}<bdi ref={text} /></>;
 });
 
-export const ResponseList = memo(function ResponseList({ responses, current, transcript }: NavigationProps) {
+export const ResponseList = memo(function ResponseList({ responses, current, transcript, showResponse }: NavigationProps) {
   const [open, setOpen] = useState(false);
   const destination = useRef<HTMLElement | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -63,7 +57,7 @@ export const ResponseList = memo(function ResponseList({ responses, current, tra
           }
         }}
         onCloseAutoFocus={event => {
-          if (showResponse(transcript.current, destination.current)) event.preventDefault();
+          if (showResponse(destination.current)) event.preventDefault();
           else if (!trigger.current && document.activeElement === document.body) {
             // A failed first stream can remove both the response and the list.
             transcript.current?.focus({ preventScroll: true });
@@ -95,7 +89,9 @@ export const ResponseList = memo(function ResponseList({ responses, current, tra
   );
 });
 
-export const ResponseRail = memo(function ResponseRail({ responses, current, transcript }: NavigationProps) {
+const railMedia = "(min-width: 48rem) and (pointer: fine)";
+
+export const ResponseRail = memo(function ResponseRail({ responses, current, transcript, showResponse }: NavigationProps) {
   const [focused, setFocused] = useState<string>();
   const [preview, setPreview] = useState<string>();
   const restoreFocus = useCallback((node: HTMLButtonElement | null) => {
@@ -104,6 +100,19 @@ export const ResponseRail = memo(function ResponseRail({ responses, current, tra
       if (node === document.activeElement) transcript.current?.focus({ preventScroll: true });
     };
   }, [transcript]);
+
+  useLayoutEffect(() => {
+    if (!focused && !preview) return;
+    const media = window.matchMedia?.(railMedia);
+    if (!media) return;
+    function onChange() {
+      if (media.matches) return;
+      if (focused) transcript.current?.focus({ preventScroll: true });
+      setPreview(undefined);
+    }
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, [focused, preview, transcript]);
 
   // A pointer can open a preview while keyboard focus is outside the rail.
   useEffect(() => {
@@ -119,6 +128,7 @@ export const ResponseRail = memo(function ResponseRail({ responses, current, tra
     || responses.find(message => message.id === current) || responses[0];
 
   function browse(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     let next: number;
     switch (event.key) {
       case "ArrowUp": case "ArrowLeft": next = Math.max(0, index - 1); break;
@@ -148,12 +158,16 @@ export const ResponseRail = memo(function ResponseRail({ responses, current, tra
             setFocused(responseKey(message));
             setPreview(responseKey(message));
           }}
-          onBlur={() => {
+          onBlur={event => {
+            // Some browsers blur the hidden button before the media event.
+            if (!event.relatedTarget && window.matchMedia?.(railMedia).matches === false) {
+              transcript.current?.focus({ preventScroll: true });
+            }
             setFocused(undefined);
             setPreview(shown => shown === responseKey(message) ? undefined : shown);
           }}
           onKeyDown={event => browse(event, index)}
-          onClick={() => showResponse(transcript.current, document.getElementById("response-" + message.id))}
+          onClick={() => showResponse(document.getElementById("response-" + message.id))}
         >
           <span aria-hidden="true" className="pointer-events-none absolute start-1/2 top-1/2 h-px w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-muted-foreground group-hover:h-1 group-hover:w-6 group-focus-visible:h-1 group-focus-visible:w-6 group-aria-current:h-1 group-aria-current:w-5 group-aria-current:bg-primary" />
           <span id={"marker-" + message.id} hidden={preview !== responseKey(message)} className={cn("absolute end-full min-h-11 w-max max-w-[min(18rem,50vw)] rounded-lg border bg-popover px-3 py-2 text-start text-sm wrap-anywhere text-popover-foreground shadow-lg",

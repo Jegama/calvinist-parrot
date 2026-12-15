@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ChatTurn } from "@/lib/chat-turns";
 
 function visibleSelection(container: HTMLElement) {
@@ -15,12 +15,10 @@ function visibleSelection(container: HTMLElement) {
 
 // A single paragraph can span several screens. Keep the character at the
 // start of the first visible line, or the reader's selection when visible.
-function passageAt(container: HTMLElement, turn: HTMLElement) {
-  const top = container.getBoundingClientRect().top;
+function passageAt(turn: HTMLElement, line: number) {
   const walker = document.createTreeWalker(turn, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
   if (!range.getBoundingClientRect) return null;
-  const line = top + 12;
   for (let text = walker.nextNode(); text; text = walker.nextNode()) {
     if (!text.textContent?.trim()) continue;
     range.selectNodeContents(text);
@@ -62,15 +60,19 @@ function capture(container: HTMLElement, selection = visibleSelection(container)
   const top = container.getBoundingClientRect().top;
   const turns = container.firstElementChild?.children;
   if (!turns?.length) return null;
+  // A selection may span several screens. If its beginning is out of view,
+  // preserve the first visible character without changing the selection.
+  const start = selection && selection.getClientRects()[0]?.bottom > top ? selection : null;
+  const line = selection ? top : top + 12;
   let low = 0;
   let high = turns.length - 1;
   while (low < high) {
     const mid = (low + high) >>> 1;
-    if (turns[mid].getBoundingClientRect().bottom <= top + 12) low = mid + 1;
+    if (turns[mid].getBoundingClientRect().bottom <= line) low = mid + 1;
     else high = mid;
   }
-  const turn = selection?.startContainer.parentElement?.closest("article") ?? turns[low] as HTMLElement;
-  const range = selection ?? passageAt(container, turn);
+  const turn = start?.startContainer.parentElement?.closest("article") ?? turns[low] as HTMLElement;
+  const range = start ?? passageAt(turn, line);
   return {
     turn,
     turnOffset: turn.getBoundingClientRect().top - top,
@@ -126,6 +128,24 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
   const hasTurns = showingChat && turns.length > 0;
   if (!hasTurns && saved) setSaved(null);
 
+  const update = useCallback((container: HTMLElement, selected = visibleSelection(container)) => {
+    const pinned = atEnd(container);
+    position.current = pinned && !selected ? null : capture(container, selected);
+    setAway(!pinned);
+    setCurrentTurn(position.current?.turn.dataset.turnKey);
+  }, []);
+
+  // A token may render before the browser dispatches a scroll event.
+  const showResponse = useCallback((heading: HTMLElement | null) => {
+    const container = ref.current;
+    if (!container || !heading || !container.contains(heading)) return false;
+    container.scrollTop += heading.getBoundingClientRect().top - container.getBoundingClientRect().top - 16;
+    heading.focus({ preventScroll: true });
+    update(container, null);
+    restoredTop.current = container.scrollTop;
+    return true;
+  }, [ref, update]);
+
   useLayoutEffect(() => {
     const container = ref.current;
     if (!container || !hasTurns) return;
@@ -134,22 +154,13 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
     let height = container.clientHeight;
     restoredTop.current = undefined;
 
-    function update() {
-      if (!container) return;
-      const selected = visibleSelection(container);
-      const pinned = atEnd(container);
-      position.current = pinned && !selected ? null : capture(container, selected);
-      setAway(!pinned);
-      setCurrentTurn(position.current?.turn.dataset.turnKey);
-    }
-
     function onScroll() {
       if (!container || container.scrollTop === restoredTop.current) return;
       // Layout can clamp scrollTop before ResizeObserver runs. Don't replace
       // the saved passage with a measurement from the new width.
       if (container.clientWidth !== width || container.clientHeight !== height) return;
       restoredTop.current = undefined;
-      update();
+      update(container);
     }
 
     function reflow() {
@@ -163,11 +174,12 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
     }
 
     container.scrollTop = container.scrollHeight;
-    update();
+    update(container);
     container.addEventListener("scroll", onScroll, { passive: true });
     function onSelection() {
       if (!container || container.clientWidth !== width || container.clientHeight !== height) return;
-      if (position.current?.selected || visibleSelection(container)) update();
+      const selected = visibleSelection(container);
+      if (position.current?.selected || selected) update(container, selected);
     }
     document.addEventListener("selectionchange", onSelection);
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(reflow) : null;
@@ -180,7 +192,7 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
       document.removeEventListener("selectionchange", onSelection);
       position.current = null;
     };
-  }, [ref, hasTurns]);
+  }, [ref, hasTurns, update]);
 
   useLayoutEffect(() => {
     const container = ref.current;
@@ -209,6 +221,8 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
     restore(container, anchor);
     const target = focus.isConnected && !focus.matches(":disabled") ? focus : container;
     target.focus({ preventScroll: true });
+    update(container);
+    restoredTop.current = container.scrollTop;
     setSaved(null);
   }
 
@@ -218,6 +232,6 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
     ?? turns.find(turn => turn.assistant);
   return {
     current: current?.assistant?.id,
-    away, latest, save, back, canReturn: Boolean(saved),
+    away, latest, save, back, showResponse, canReturn: Boolean(saved),
   };
 }

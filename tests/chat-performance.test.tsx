@@ -139,6 +139,12 @@ describe("chat interaction rendering", () => {
     expect(buttons.map(button => button.tabIndex)).toEqual([-1, -1, 0]);
     transcriptNode.scrollTop = 350;
     await act(async () => buttons[2].focus());
+    for (const modifier of ["altKey", "ctrlKey", "metaKey", "shiftKey"]) {
+      const shortcut = new KeyboardEvent("keydown", { key: "ArrowLeft", [modifier]: true, bubbles: true, cancelable: true });
+      await act(async () => { buttons[2].dispatchEvent(shortcut); });
+      expect(shortcut.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(buttons[2]);
+    }
     for (const [key, index] of [["Home", 0], ["ArrowDown", 1], ["End", 2], ["ArrowUp", 1]] as const) {
       await act(async () => {
         document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
@@ -150,6 +156,26 @@ describe("chat interaction rendering", () => {
     await act(async () => buttons[1].click());
     expect(document.activeElement?.id).toBe("response-stable:1");
     expect(transcriptNode.scrollTop).not.toBe(350);
+  });
+
+  it("moves focus to the transcript only when the rail hides a focused marker", async () => {
+    const media = Object.assign(new EventTarget(), { matches: true });
+    vi.stubGlobal("matchMedia", () => media);
+    await act(async () => { root.render(<ChatPageWithHeader />); });
+    const reader = container.querySelector<HTMLElement>('[aria-label="Conversation messages"]')!;
+    const marker = container.querySelector<HTMLButtonElement>('[aria-label="Parrot responses"] button')!;
+    const resize = (matches: boolean) => act(async () => {
+      media.matches = matches;
+      media.dispatchEvent(new Event("change"));
+    });
+    await act(async () => marker.focus());
+    await resize(false);
+    expect(document.activeElement).toBe(reader);
+    await resize(true);
+    const editor = container.querySelector("textarea")!;
+    await act(async () => editor.focus());
+    await resize(false);
+    expect(document.activeElement).toBe(editor);
   });
 
   it("bounds long previews and dismisses both focused and hovered previews without moving focus", async () => {
@@ -286,6 +312,43 @@ describe("chat interaction rendering", () => {
     expect(action("Jump to latest")).toBeUndefined();
   });
 
+  it.each(["rail", "picker", "Back to reading"])("keeps a %s jump when the next token arrives before the scroll event", async route => {
+    await act(async () => { root.render(<ChatPageWithHeader />); });
+    await act(async () => { context.onChange!("Tell me a story"); });
+    await act(async () => { container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    const reader = container.querySelector<HTMLElement>('[aria-label="Conversation messages"]')!;
+    const heading = reader.querySelector<HTMLElement>("#response-a2")!;
+    const action = (name: string) => [...container.querySelectorAll("button")].find(button => button.textContent === name)!;
+    Object.defineProperty(reader, "scrollHeight", { value: 5000 });
+    for (const [index, article] of Array.from(reader.querySelectorAll("article")).entries()) {
+      article.getBoundingClientRect = () => new DOMRect(0, index * 450 - reader.scrollTop, 400, 450);
+    }
+    heading.getBoundingClientRect = () => new DOMRect(0, 1016 - reader.scrollTop, 400, 20);
+    reader.scrollTop = 5000;
+    if (route === "Back to reading") {
+      await act(async () => {
+        reader.scrollTop = 1000;
+        reader.dispatchEvent(new Event("scroll"));
+      });
+      await act(async () => action("Jump to reply").click());
+      await act(async () => action("Jump to latest").click());
+      expect(reader.scrollTop).toBe(5000);
+      await act(async () => action(route).click());
+    } else if (route === "picker") {
+      await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Jump to response"]')!.click());
+      await act(async () => document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')[2].click());
+      await vi.waitFor(() => expect(document.activeElement).toBe(heading));
+    } else {
+      await act(async () => container.querySelectorAll<HTMLButtonElement>('[aria-label="Parrot responses"] button')[2].click());
+    }
+    expect(reader.scrollTop).toBe(1000);
+    await act(async () => {
+      stream!.enqueue(new TextEncoder().encode(JSON.stringify({ type: "parrot", requestId: activeRequestId, content: "Another line." }) + "\n"));
+    });
+    expect(reader.scrollTop).toBe(1000);
+    expect(action("Jump to latest")).toBeTruthy();
+  });
+
   it("keeps the same character in view when a streaming paragraph grows before a resize", async () => {
     let resize!: () => void;
     vi.stubGlobal("ResizeObserver", class {
@@ -318,7 +381,7 @@ describe("chat interaction rendering", () => {
         return new DOMRect(0, row * 20 - reader.scrollTop, 200, rows * 20);
       };
       range.getBoundingClientRect = rect;
-      range.getClientRects = () => [rect()] as unknown as DOMRectList;
+      range.getClientRects = () => [new DOMRect(0, rect().top, 200, 20)] as unknown as DOMRectList;
       return range;
     });
     try {
@@ -340,7 +403,20 @@ describe("chat interaction rendering", () => {
       columns = 20;
       await act(async () => resize());
       expect(reader.scrollTop).toBe(1000);
+      const selection = window.getSelection()!;
+      await act(async () => {
+        const passage = document.createRange();
+        passage.selectNodeContents(paragraph);
+        selection.removeAllRanges();
+        selection.addRange(passage);
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      columns = 40;
+      await act(async () => resize());
+      expect(reader.scrollTop).toBe(500);
+      expect(selection.toString()).toBe(paragraph.textContent);
     } finally {
+      window.getSelection()!.removeAllRanges();
       ranges.mockRestore();
     }
   });

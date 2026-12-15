@@ -169,7 +169,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
   const showingChat = !suspended && !ownerChanged && !closing;
   const reading = useTranscriptPosition(messagesContainerRef, turns, showingChat);
   const responses = useMemo(() => turns.flatMap(turn => turn.assistant ?? []), [turns]);
-  const navigation = { responses, current: reading.current, transcript: messagesContainerRef };
+  const navigation = { responses, current: reading.current, transcript: messagesContainerRef, showResponse: reading.showResponse };
 
   const fetchChat = useCallback(
     async (attempt = 0, background = false) => {
