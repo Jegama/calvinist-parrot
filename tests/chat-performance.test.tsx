@@ -15,7 +15,6 @@ const context = vi.hoisted(() => ({
 vi.mock("next/navigation", () => ({ useParams: () => context.params, useRouter: () => context.router, useSearchParams: () => context.search }));
 vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: null }) }));
 vi.mock("@/hooks/use-chat-list", () => ({
-  useChatDeleted: () => false,
   useChatList: () => context.chats,
   useChatSession: () => ({ suspended: false }),
 }));

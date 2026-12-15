@@ -252,8 +252,9 @@ export function AppSidebar({
           </div>
           <div role="status" aria-atomic="true" className="text-sm">
             {notice}
+            {notice && chats.length > 0 && " "}
             {chats.length > 0 && visibleChats.length === 0 && <p>No titles match your search.</p>}
-            {!notice && visibleChats.length > 0 && (
+            {visibleChats.length > 0 && (
               <span className="sr-only">
                 {visibleChats.length} {query.trim()
                   ? visibleChats.length === 1 ? "matching title." : "matching titles."

@@ -25,7 +25,8 @@ let list: ReturnType<typeof useChatList>;
 type Transcript = Parameters<typeof useChatList>[3];
 
 function History({ user, transcript, authLoading }: { user?: string; transcript?: Transcript; authLoading: boolean }) {
-  const current = useChatList(user, authLoading, reverify, transcript);
+  // A null transcript is the open chat "0" with its first read still pending.
+  const current = useChatList(user, authLoading, reverify, transcript, transcript === null ? "0" : transcript?.id);
   useEffect(() => { list = current; }, [current]);
   return (
     <ChatShell
@@ -87,6 +88,7 @@ it("names the title search, distinguishes first load from an outage and retries 
   await search("PSALM 23");
   await act(async () => { first.resolve(error()); });
   await wait(() => expect(text()).toContain("We couldn’t load your conversations."));
+  expect(status.textContent).toBe("We couldn’t load your conversations.");
   expect(text()).not.toMatch(/No (titles|conversations)/);
   await click(button("Retry"));
   await wait(() => expect(links()).toHaveLength(2));
@@ -131,9 +133,35 @@ it("uses the empty state only for a valid list and distinguishes a failed refres
   expect(text()).not.toMatch(/No (titles|conversations)/);
 });
 
+it("announces title matches alongside the warning while a saved list refreshes or fails", async () => {
+  const refresh = Promise.withResolvers<Response>();
+  fetchHistory.mockResolvedValueOnce(Response.json({ chats })).mockReturnValueOnce(refresh.promise);
+  await render();
+  await wait(() => expect(links()).toHaveLength(50));
+  const status = container.querySelector('[role="status"]')!;
+  await act(async () => { void list.refetch(); });
+  await wait(() => expect(list.history.status).toBe("refreshing"));
+  await search("psalm");
+  expect(status.textContent).toBe("Refreshing saved results… 2 matching titles.");
+  await search("part 1");
+  expect(status.textContent).toBe("Refreshing saved results… 1 matching title.");
+  await act(async () => { refresh.resolve(error()); });
+  await wait(() => expect(list.history.status).toBe("stale"));
+  const warning = "Showing saved results. We couldn’t refresh your conversations. ";
+  expect(status.textContent).toBe(warning + "1 matching title.");
+  await search("psalm");
+  expect(status.textContent).toBe(warning + "2 matching titles.");
+  await search("no matches");
+  expect(status.textContent).toBe(warning + "No titles match your search.");
+  await click(button("Clear search"));
+  expect(status.textContent).toBe(warning + "50 conversations.");
+  expect(button("Retry")).toBeTruthy();
+});
+
 it("marks the last good signed-in list after a failed refresh, including after transcript and delete updates", async () => {
+  const refresh = Promise.withResolvers<Response>();
   fetchHistory.mockResolvedValueOnce(Response.json({ chats })).mockResolvedValueOnce(error())
-    .mockResolvedValueOnce(Response.json({ success: true, chatId: "0" })).mockResolvedValueOnce(error())
+    .mockResolvedValueOnce(Response.json({ success: true, chatId: "0" })).mockReturnValueOnce(refresh.promise)
     .mockResolvedValueOnce(Response.json({ chats: chats.slice(1) }));
   await render();
   await wait(() => expect(links()).toHaveLength(50));
@@ -152,10 +180,15 @@ it("marks the last good signed-in list after a failed refresh, including after t
     list.upsertChat(chats[1]);
     await list.deleteChat.mutateAsync("0");
   });
-  await wait(() => expect(links()).toHaveLength(1));
-  expect(text()).toContain("Showing saved results.");
+  // The receipt removes the row before the next history read settles.
+  await wait(() => expect(text()).toContain("Refreshing saved results…"));
+  expect(links()).toHaveLength(1);
+  await act(async () => { refresh.resolve(error()); });
+  await wait(() => expect(text()).toContain("Showing saved results. We couldn’t refresh your conversations."));
+  expect(links()).toHaveLength(1);
   await click(button("Retry"));
-  await wait(() => expect(text()).not.toContain("Showing saved results."));
+  await wait(() => expect(list.history.status).toBe("ready"));
+  expect(text()).not.toContain("Showing saved results.");
   expect(links()).toHaveLength(1);
   expect(input().value).toBe("psalm");
 });
@@ -370,6 +403,68 @@ it.each(["PATCH", "DELETE"].flatMap(method => ["one", "two"].flatMap(owner =>
     expect(list.chats).toEqual(owner === "one" ? rows : previous);
   });
   expect(deleted).not.toHaveBeenCalled();
+});
+
+it.each(["open", "held", "newer transcript", "other chat", "other guest", "newer rename"])(
+  "uses a confirmed guest rename only for its open transcript after Back with History down (%s)", async scenario => {
+    const write = Promise.withResolvers<Response>();
+    const renamed = { ...chats[0], conversationName: "Updated", modifiedAt: "2026-12-14T00:00:00Z" };
+    const newest = { ...chats[0], conversationName: "Latest", modifiedAt: "2026-12-15T00:00:00Z" };
+    const scope = scenario === "other guest" ? "two" : "one";
+    const row = scenario === "other chat" ? chats[1] : scenario === "newer transcript" ? newest : chats[0];
+    const transcript = { ...row, guestScope: scope };
+    fetchHistory.mockResolvedValueOnce(guest("one")).mockReturnValueOnce(write.promise).mockResolvedValueOnce(guest(scope));
+    await render("");
+    await wait(() => expect(list.history.status).toBe("ready"));
+    await act(async () => { list.renameChat.mutate({ chatId: "0", conversationName: renamed.conversationName }); });
+    await wait(() => expect(fetchHistory).toHaveBeenCalledTimes(2));
+    await act(async () => { root.render(null); });
+    await render("", scenario === "held" ? null : transcript);
+    await wait(() => expect(list.history.status).toBe("ready"));
+    if (scenario === "newer rename") {
+      fetchHistory.mockResolvedValueOnce(Response.json({ chat: newest })).mockResolvedValueOnce(error());
+      await act(async () => { await list.renameChat.mutateAsync({ chatId: "0", conversationName: newest.conversationName }); });
+      await wait(() => expect(list.history.status).toBe("error"));
+    }
+    fetchHistory.mockResolvedValueOnce(error());
+    await act(async () => { write.resolve(Response.json({ chat: renamed })); });
+    await wait(() => expect(client.isMutating()).toBe(0));
+    if (scope === "one") {
+      await wait(() => expect(list.history.status).toBe("error"));
+      expect(links()).toHaveLength(0);
+    } else {
+      expect(list.history.status).toBe("ready");
+    }
+    if (scenario === "held") {
+      expect(list.title).toBeUndefined();
+      await render("", transcript);
+    }
+    const expected = scenario === "open" || scenario === "held" ? renamed : scenario === "newer rename" ? newest : row;
+    expect(container.querySelector("h1")?.textContent).toBe(expected.conversationName);
+  },
+);
+
+it("retains a confirmed deletion when an older rename arrives before the guest transcript", async () => {
+  const rename = Promise.withResolvers<Response>();
+  const previous = { ...chats[0], conversationName: "Previous", modifiedAt: "2026-12-14T00:00:00Z" };
+  fetchHistory.mockResolvedValueOnce(guest("one")).mockReturnValueOnce(rename.promise)
+    .mockResolvedValueOnce(guest("one")).mockResolvedValueOnce(Response.json({ success: true, chatId: "0" }))
+    .mockResolvedValueOnce(error()).mockResolvedValueOnce(error());
+  await render("");
+  await wait(() => expect(list.history.status).toBe("ready"));
+  await act(async () => { list.renameChat.mutate({ chatId: "0", conversationName: previous.conversationName }); });
+  await wait(() => expect(fetchHistory).toHaveBeenCalledTimes(2));
+  await act(async () => { root.render(null); });
+  await render("", null);
+  await wait(() => expect(list.history.status).toBe("ready"));
+  await act(async () => { await list.deleteChat.mutateAsync("0"); });
+  await wait(() => expect(list.history.status).toBe("error"));
+  await act(async () => { rename.resolve(Response.json({ chat: previous })); });
+  await wait(() => expect(client.isMutating()).toBe(0));
+  await render("", { ...chats[0], guestScope: "one" });
+  expect(list.deleted).toBe(true);
+  expect(list.title).not.toBe(previous.conversationName);
+  expect(links()).toHaveLength(0);
 });
 
 it.each(["PATCH", "DELETE"].flatMap(method => ["", "reader"].map(user => ({ method, user }))))(

@@ -41,15 +41,11 @@ export type ChatHistory = {
 
 type ChatList = { chats: ChatSummary[]; guestScope: string | null };
 
-const deletionKey = (id: string) => ["chat-deletion", id];
-
-// A reader can return to a chat while Delete is in flight. Keep the receipt
-// only for the open page, even if its own transcript is still loading.
-export function useChatDeleted(id: string, userId?: string, guestScope?: string | null) {
-  const { data } = useQuery<string>({ queryKey: deletionKey(id), queryFn: skipToken, gcTime: 0 });
-  const owner = userId ? `account:${userId}` : guestScope ? `guest:${guestScope}` : null;
-  return owner !== null && owner === data;
-}
+// Back can return to a chat while an action is in flight. Keep confirmations
+// only for the open chat, by reader, even while its transcript is loading.
+// A deletion (null) supersedes any rename for that reader.
+type ChatReceipts = Record<string, SavedChat | null>;
+const receiptKey = (id?: string) => ["chat-receipts", id];
 
 async function loadChats(userId: string | undefined, signal: AbortSignal): Promise<ChatList> {
   const response = await fetch("/api/user-chats", {
@@ -131,6 +127,7 @@ export function useChatList(
   authLoading: boolean,
   reverify: () => void,
   transcript?: (SavedChat & { guestScope: string | null }) | null,
+  openChatId = transcript?.id,
 ) {
   // A new mount cannot know whether the opaque guest cookie has changed.
   // Never seed its sidebar from another mount's anonymous cache.
@@ -139,6 +136,9 @@ export function useChatList(
   const queryClient = useQueryClient();
   const queryKey = useMemo(() => ["chat-list", actorKey], [actorKey]);
   const checkingOwner = useRef(false);
+  const { data: receipts } = useQuery<ChatReceipts>({
+    queryKey: receiptKey(openChatId), queryFn: skipToken, gcTime: 0,
+  });
 
   const query = useQuery<ChatList>({
     queryKey,
@@ -237,6 +237,16 @@ export function useChatList(
   // write receipt to update that row even if the next list read fails.
   const guest = query.data?.guestScope;
   const captureGuest = () => guest;
+  const confirmAction = (id: string, guestScope: string | null | undefined, rename: SavedChat | null) => {
+    const owner = userId ? actorKey : guestScope ? `guest:${guestScope}` : null;
+    const key = receiptKey(id);
+    if (!owner || !queryClient.getQueryCache().find({ queryKey: key })?.getObserversCount()) return;
+    queryClient.setQueryData<ChatReceipts>(key, receipts => {
+      const previous = receipts?.[owner];
+      if (rename && (previous === null || (previous && !newer(rename, previous)))) return receipts;
+      return { ...receipts, [owner]: rename };
+    });
+  };
   // The submitting page can unmount before a 412 arrives. Let the active
   // page receive the rejection, even while its first guest read is pending.
   const [rejectedOwner, setRejectedOwner] = useState<string | null>(null);
@@ -262,7 +272,7 @@ export function useChatList(
     if (error instanceof ChatSessionChanged) return;
     if (!guestScope) return invalidate();
     // Back may have opened a fresh guest page while the write was in flight.
-    // Recheck through that page's own GET, never copy a receipt between pages.
+    // Recheck the list through that page's own GET, never seed it from a receipt.
     for (const active of queryClient.getQueryCache().findAll({ queryKey: ["chat-list"], type: "active" })) {
       if (!String(active.queryKey[1]).startsWith("guest:")) continue;
       const list = queryClient.getQueryData<ChatList>(active.queryKey);
@@ -295,9 +305,12 @@ export function useChatList(
       if (chat.id !== chatId) throw new Error("Could not confirm rename");
       return { chat };
     },
-    onSuccess: ({ chat }, _, guestScope) => updateChats(current =>
-      current.map(item => item.id === chat.id && !newer(item, chat) ? { ...item, ...chat } : item),
-      guestScope),
+    onSuccess: ({ chat }, _, guestScope) => {
+      confirmAction(chat.id, guestScope, chat);
+      updateChats(current =>
+        current.map(item => item.id === chat.id && !newer(item, chat) ? { ...item, ...chat } : item),
+        guestScope);
+    },
     onSettled: (_data, error, _variables, guestScope) => refreshAfterWrite(error, guestScope),
   });
 
@@ -315,11 +328,7 @@ export function useChatList(
       return chatId;
     },
     onSuccess: (id, _, guestScope) => {
-      const owner = userId ? actorKey : guestScope ? `guest:${guestScope}` : null;
-      const key = deletionKey(id);
-      if (owner && queryClient.getQueryCache().find({ queryKey: key })?.getObserversCount()) {
-        queryClient.setQueryData(key, owner);
-      }
+      confirmAction(id, guestScope, null);
       takeChatContinuation(queryClient, id);
       updateChats(current => current.filter(item => item.id !== id), guestScope);
     },
@@ -353,30 +362,34 @@ export function useChatList(
   }, [authLoading, changed, query.isSuccess, query.isFetching, transcript, reverify]);
   const verified = !authLoading && !changed && (userId || (query.data?.guestScope && !query.failureCount && query.isSuccess && query.fetchStatus === "idle"));
   const saved = verified && query.data;
+  const receipt = pageOwner && !authLoading && !changed && (transcript?.guestScope || verified)
+    ? receipts?.[pageOwner] : undefined;
   // The transcript verifies its own guest scope. A newer confirmed title
   // for that exact chat remains usable even while the guest list is hidden.
+  const active = transcript && receipt?.id === transcript.id && newer(receipt, transcript) ? receipt : transcript;
   const summary = transcript && !changed && !authLoading && query.data?.guestScope === transcript.guestScope
     ? query.data.chats.find(item => item.id === transcript.id) : undefined;
   // Reconcile before filtering or announcing a count. Waiting for the cache
   // update below could briefly report no matches for the newer title.
-  const current = summary && transcript && newer(transcript, summary)
-    ? { ...summary, conversationName: transcript.conversationName, modifiedAt: transcript.modifiedAt }
+  const current = summary && active && newer(active, summary)
+    ? { ...summary, conversationName: active.conversationName, modifiedAt: active.modifiedAt }
     : summary;
-  const title = (current ?? transcript)?.conversationName;
+  const title = (current ?? active)?.conversationName;
   const chats = !saved ? [] : current && current !== summary
     ? saved.chats.map(item => item === summary ? current : item)
     : saved.chats;
   // Either read can finish first. Only add an absent row to an existing
   // stale list for the continuation that opened this exact transcript.
   useEffect(() => {
-    if (!transcript || changed || authLoading) return;
-    const { id, startedViaMcp, conversationName, modifiedAt } = transcript;
+    if (!transcript || !active || changed || authLoading) return;
+    const { id, conversationName, modifiedAt } = active;
+    const { startedViaMcp } = transcript;
     const row = { id, startedViaMcp, conversationName, modifiedAt };
-    if (summary && newer(transcript, summary)) upsertChat(row, transcript.guestScope);
+    if (saved && summary && newer(active, summary)) upsertChat(row, transcript.guestScope);
     if (userId && !query.isPending && !query.isFetching && takeChatContinuation(queryClient, id) && !summary && query.failureCount) {
       updateChats(current => current.some(item => item.id === id) ? current : [row, ...current]);
     }
-  }, [transcript, summary, upsertChat, authLoading, changed, userId, query.isPending, query.isFetching, query.failureCount, queryClient, updateChats]);
+  }, [transcript, active, saved, summary, upsertChat, authLoading, changed, userId, query.isPending, query.isFetching, query.failureCount, queryClient, updateChats]);
 
   // Keep filters typed during the first lookup. A later guest change
   // remounts the sidebar so old dialogs and late notices stay behind.
@@ -402,6 +415,7 @@ export function useChatList(
   };
   return {
     history,
+    deleted: receipt === null,
     checkingOwner,
     ownerChanged: changed,
     chats,

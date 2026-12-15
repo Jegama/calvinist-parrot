@@ -22,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useHeaderConfig } from "@/components/providers/header-config-provider";
 import { useAuth } from "@/hooks/use-auth";
-import { useChatDeleted, useChatList, useChatSession } from "@/hooks/use-chat-list";
+import { useChatList, useChatSession } from "@/hooks/use-chat-list";
 import { useQuestionDraft } from "@/hooks/use-question-draft";
 import { accountDraftScope, canAutoSend, questionDraftKey, savedQuestion } from "@/lib/question-draft";
 import {
@@ -97,16 +97,15 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
     history,
     checkingOwner,
     ownerChanged,
-    guestScope: historyGuest,
+    deleted,
     title,
     invalidate: invalidateChatList,
     upsertChat,
     renameChat,
     deleteChat,
-  } = useChatList(accountId, authLoading, reverify, chat);
+  } = useChatList(accountId, authLoading, reverify, chat, params.chatId);
   const { restore, settle, begin, composer, setStatus, status, attempt: pending } = useQuestionDraft(suspended);
 
-  const deleted = useChatDeleted(params.chatId, accountId, chat?.guestScope ?? historyGuest);
   const closing = deleted && !authLoading && !ownerChanged;
   useEffect(() => {
     if (closing) router.push("/");
