@@ -23,7 +23,8 @@ export type AnnualPlan = z.infer<typeof annualFields> & {
 };
 
 export type AnnualPlans = {
-  children: { memberId: string; plans: AnnualPlan[] }[];
+  // A save confirms that year only. A successful GET supplies the full list.
+  children: { memberId: string; plans: AnnualPlan[]; receiptOnly?: true }[];
 };
 
 export function useMonthlyVisions(userId: string, memberId: string) {

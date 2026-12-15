@@ -50,15 +50,15 @@ export function usePlanSave(
         // Both the editor and the review shortcut need the confirmed record
         // before the follow-up read, without replacing a newer household edit.
         await queryClient.cancelQueries({ queryKey });
-        queryClient.setQueryData<AnnualPlans>(queryKey, previous => previous && ({
-          ...previous,
-          children: previous.children.map(child => {
-            if (child.memberId !== memberId) return child;
-            const latest = child.plans.find(plan => plan.year === period);
-            if (latest && (latest.id !== saved.id || latest.updatedAt > saved.updatedAt)) return child;
-            return { ...child, plans: [saved, ...child.plans.filter(plan => plan.year !== period)] };
-          }),
-        }));
+        queryClient.setQueryData<AnnualPlans>(queryKey, previous => {
+          const children = previous?.children ?? [];
+          const child = children.find(item => item.memberId === memberId);
+          if (!child) return { children: [...children, { memberId, plans: [saved], receiptOnly: true }] };
+          const latest = child.plans.find(plan => plan.year === period);
+          if (latest && (latest.id !== saved.id || latest.updatedAt > saved.updatedAt)) return previous;
+          const plans = [saved, ...child.plans.filter(plan => plan.year !== period)];
+          return { children: children.map(item => item === child ? { ...child, plans } : item) };
+        });
       }
       confirm();
     },

@@ -52,7 +52,7 @@ export function AnnualPlanSection({
   const { editing: isEditing, fields: formData = {}, update: setFormData } = draft;
   const mutation = usePlanSave(draft, userId, memberId, year, currentPlan);
   const waitingForTarget = scrollToAndEdit && isFetching && !currentPlan && !draft.available && !isEditing;
-  const canOpen = childData && (currentPlan || !isError);
+  const canOpen = currentPlan || (childData && !childData.receiptOnly && !isError);
 
   // Verse validation
   const { verseErrors, validateField, clearErrors, hasErrors } = useVerseValidation();
@@ -358,7 +358,7 @@ export function AnnualPlanSection({
           </fieldset>
         ) : !canOpen ? (
           <div role="alert" className="space-y-3">
-            <p>We couldn’t load this plan.</p>
+            <p>{isFetching ? "Loading this plan…" : "We couldn’t load this plan."}</p>
             {isError && <Button variant="outline" onClick={() => void refetch()}>Try again</Button>}
           </div>
         ) : currentPlan ? (

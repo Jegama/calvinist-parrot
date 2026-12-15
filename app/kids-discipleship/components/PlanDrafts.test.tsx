@@ -757,6 +757,80 @@ it("keeps the copied plan selected through sibling switches, save and reload bef
   expect(button("Resume draft")).toBeUndefined();
 });
 
+async function saveRecoveredPlan(plan: typeof savedPlan, initial: Response, followUp: Response | Promise<Response>) {
+  await render(null);
+  client.removeQueries({ queryKey: annualKey });
+  const saved = { ...plan };
+  let reads = 0;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (String(url).includes("/spaces")) return Response.json({ space: { members: family } });
+    if (String(url).includes("/progression-state")) return Response.json({ hasLogs: true });
+    if (!String(url).includes("/annual-plan")) throw new Error(`Unexpected request to ${url}`);
+    if (init?.method === "POST") {
+      saved.id = JSON.parse(String(init.body)).draftId;
+      return Response.json({ plan: saved }, { status: 201 });
+    }
+    return ++reads === 1 ? initial : followUp;
+  });
+  await visitPage();
+  await waitForUI(() => expect(button("Resume draft")).toBeDefined());
+  await click("Resume draft");
+  await click(`Save ${saved.year} plan for Sam`);
+  await waitForUI(() => expect(reads).toBe(2));
+  return saved;
+}
+
+it.each(["failed read", "missing child"])("shows the confirmed plan after resuming with a %s", async initial => {
+  seedFamily();
+  await visitPage();
+  await act(async () => button("Sam").focus());
+  await createNextYear();
+  await fill({ "characterGoal-2027": "Kindness", "competencyGoal-2027": "Reading" });
+
+  const sibling = { memberId: "sammy", plans: [{ ...savedPlan, memberId: "sammy", id: "sibling-plan" }] };
+  const followUp = Promise.withResolvers<Response>();
+  const saved = await saveRecoveredPlan(
+    { ...savedPlan, year: 2027, characterGoal: "Kindness", competencyGoal: "Reading" },
+    initial === "failed read" ? new Response(null, { status: 503 }) : Response.json({ children: [sibling] }),
+    followUp.promise,
+  );
+  await waitForUI(() => {
+    expect(button("Open 2027 plan for Sam")).toBeDefined();
+    expect(host.textContent).toContain("Kindness");
+  });
+  expect(button("Create Plan")).toBeUndefined();
+  if (initial === "missing child") expect(client.getQueryData(annualKey)).toMatchObject({
+    children: expect.arrayContaining([sibling]),
+  });
+
+  followUp.resolve(new Response(null, { status: 503 }));
+  await waitForUI(() => expect(button("Try again")).toBeDefined());
+  expect(button("Resume draft")).toBeUndefined();
+  await click("Open 2027 plan for Sam");
+  expect(field("characterGoal-2027").value).toBe("Kindness");
+  expect(button("Save 2027 plan for Sam").disabled).toBe(false);
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ children: [{ memberId: "sam", plans: [saved, savedPlan] }] }));
+  await click("Try again");
+  await waitForUI(() => expect(host.textContent).toContain("Patience"));
+  expect(field("characterGoal-2027").value).toBe("Kindness");
+});
+
+it("checks the unknown next year after saving only this year's plan during an outage", async () => {
+  seedFamily([]);
+  await visitPage();
+  await act(async () => button("Sam").focus());
+  await click("Create Plan");
+  await fill({ characterGoal: "Patience", competencyGoal: "Carpentry" });
+  const current = await saveRecoveredPlan(savedPlan, new Response(null, { status: 503 }), new Response(null, { status: 503 }));
+  await waitForUI(() => expect(button("Check 2027 plan for Sam")?.disabled).toBe(false));
+  expect(button("Create 2027 plan for Sam")).toBeUndefined();
+  const next = { ...savedPlan, id: "other", year: 2027, characterGoal: "Partner’s goal" };
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ children: [{ memberId: "sam", plans: [next, current] }] }));
+  await click("Check 2027 plan for Sam");
+  await waitForUI(() => expect(field("characterGoal-2027")?.value).toBe("Partner’s goal"));
+  expect(button("Open 2027 plan for Sam")).toBeDefined();
+});
+
 it("preserves an open review through a temporary household refresh failure", async () => {
   seedFamily();
   const key = ["kids-discipleship", "household", "parent"];

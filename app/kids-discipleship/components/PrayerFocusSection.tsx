@@ -105,6 +105,7 @@ export function PrayerFocusSection({
   const targetYear = currentYear + 1;
   const hasCurrentYearPlan = annualPlans?.plans.some(plan => plan.year === currentYear);
   const hasTargetPlan = annualPlans?.plans.some(plan => plan.year === targetYear);
+  const planAction = hasTargetPlan ? "Open" : annualPlans?.receiptOnly ? "Check" : "Create";
 
   function openPlan() {
     // A partner may have created this plan since we loaded the review.
@@ -165,7 +166,8 @@ export function PrayerFocusSection({
     }
   }
 
-  const showAnnualReview = (isYearEnd || isBirthdayMonth) && hasCurrentYearPlan;
+  const showAnnualReview = (isYearEnd || isBirthdayMonth)
+    && (hasCurrentYearPlan || (annualPlans?.receiptOnly && hasTargetPlan));
 
   if (isLoading) {
     return (
@@ -229,8 +231,8 @@ export function PrayerFocusSection({
 
             <Button onClick={openPlan} disabled={!hasTargetPlan && checkingPlans}
               className="mt-2 h-auto min-h-11 max-w-full whitespace-normal [overflow-wrap:anywhere]">
-              {hasTargetPlan ? <BookOpen /> : <Plus />}
-              {hasTargetPlan ? "Open" : "Create"} {targetYear} plan for {childName}
+              {planAction === "Create" ? <Plus /> : <BookOpen />}
+              {planAction} {targetYear} plan for {childName}
             </Button>
           </AlertDescription>
         </Alert>
