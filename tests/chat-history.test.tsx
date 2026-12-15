@@ -468,11 +468,13 @@ it("retains a confirmed deletion when an older rename arrives before the guest t
   expect(links()).toHaveLength(0);
 });
 
-it.each(["PATCH", "DELETE"].flatMap(method => ["", "reader"].map(user => ({ method, user }))))(
-  "uses the displayed reader for $method and rechecks once on an owner mismatch (account $user)",
-  async ({ method, user }) => {
+it.each(["PATCH", "DELETE"].flatMap(method => [
+  { method, user: "", status: 403 }, { method, user: "", status: 412 }, { method, user: "reader", status: 412 },
+]))(
+  "uses the displayed reader for $method and rechecks once on an owner mismatch ($status, account $user)",
+  async ({ method, user, status }) => {
     fetchHistory.mockResolvedValueOnce(user ? Response.json({ chats }) : guest("one"))
-      .mockResolvedValueOnce(new Response(null, { status: 412 }));
+      .mockResolvedValueOnce(new Response(null, { status }));
     await render(user);
     await wait(() => expect(list.history.status).toBe("ready"));
     await act(async () => {
@@ -489,6 +491,21 @@ it.each(["PATCH", "DELETE"].flatMap(method => ["", "reader"].map(user => ({ meth
     expect(fetchHistory).toHaveBeenCalledTimes(2);
   },
 );
+
+it("keeps a signed-in read-only refusal local to the failed rename", async () => {
+  const chat = chats[0];
+  fetchHistory.mockResolvedValueOnce(Response.json({ chats: [chat] }))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ chats: [{ ...chat, startedViaMcp: true }] }));
+  await render();
+  await wait(() => expect(links()).toHaveLength(1));
+  await act(async () => { list.renameChat.mutate({ chatId: chat.id, version: date, conversationName: "New title" }); });
+  await wait(() => expect(text()).toContain("Read-only"));
+  expect(reverify).not.toHaveBeenCalled();
+  expect(list.ownerChanged).toBe(false);
+  expect(list.renameChat.isError).toBe(true);
+  expect(fetchHistory.mock.calls.filter(([, request]) => request?.method)).toHaveLength(1);
+});
 
 it.each(["PATCH", "DELETE"].flatMap(method => [
   { method, user: "", next: "", scope: "one", pending: true },

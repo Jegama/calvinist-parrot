@@ -897,6 +897,46 @@ it.each([null, "account-one"].flatMap(account =>
   }
 });
 
+it("masks the transferred guest transcript and draft on a 403 even when History is down", async () => {
+  params.chatId = "private";
+  rows = [{ id: "initial", sender: "user", content: "Guest question", requestId: "prior" }];
+  history = () => Response.json({
+    chats: [{ id: "private", conversationName: "Guest title", modifiedAt: timestamp }],
+  }, { headers: { "x-parrot-guest-scope": guest } });
+  await visit();
+  await write("Unsaved guest draft");
+  expect(container.textContent).toContain("Guest question");
+  const session = Promise.withResolvers<Response>();
+  const original = transport.getMockImplementation()!;
+  transport.mockClear();
+  transport.mockImplementation(async (url, options) => {
+    if (options?.method === "DELETE") return Response.json({ error: "Forbidden" }, { status: 403 });
+    if (url === "/api/auth/me") return session.promise;
+    return original(url, options);
+  });
+  user = "signed-in";
+  rows = [];
+  history = () => new Response(null, { status: 503 });
+  await act(async () => { button("Delete test chat")!.click(); });
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(transport.mock.calls.length).toBeGreaterThan(1);
+  });
+  expect(transport.mock.calls[1][0]).toBe("/api/auth/me");
+  expect(container.querySelector("textarea")).toBeNull();
+  expect(container.textContent).not.toMatch(/Guest question|Guest title/);
+  await act(async () => { session.resolve(Response.json({ authenticated: true, user: { $id: user } })); });
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(button("Retry history")).toBeDefined();
+    expect(editor().disabled).toBe(false);
+  });
+  expect(editor().value).toBe("");
+  expect(container.textContent).not.toMatch(/Guest question|Guest title/);
+  expect(transport.mock.calls.filter(([url]) => url === "/api/auth/me")).toHaveLength(1);
+  expect(transport.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(1);
+});
+
 it("ignores an old guest’s late deletion failure after returning under a new cookie", async () => {
   const client = newClient();
   history = () => Response.json({
