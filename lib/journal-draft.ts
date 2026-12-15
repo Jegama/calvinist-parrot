@@ -80,6 +80,21 @@ export function readJournalDraft(scope: string, valid?: (value: string, key: str
   return null;
 }
 
+// Some browsers block removal but still allow replacing the private text.
+function eraseStoredDraft(key: string) {
+  try {
+    window.sessionStorage.removeItem(key);
+    return "removed";
+  } catch {
+    try {
+      window.sessionStorage.setItem(key, "");
+      return "blank";
+    } catch {
+      return "blocked";
+    }
+  }
+}
+
 // A failed removal must remain distinguishable from a successful discard.
 // Only erase the exact durable bytes we saw, even after a cached Back.
 function removeDraft(key: string, expected: string | null | undefined) {
@@ -92,18 +107,9 @@ function removeDraft(key: string, expected: string | null | undefined) {
     memory.delete(key);
     return;
   }
-  try {
-    window.sessionStorage.removeItem(key);
-    memory.delete(key);
-  } catch {
-    // Some browsers still allow replacing the text with an empty value.
-    try {
-      window.sessionStorage.setItem(key, "");
-      memory.set(key, { value: null, previous: "" });
-    } catch {
-      memory.set(key, { value: null, previous: stored });
-    }
-  }
+  const result = eraseStoredDraft(key);
+  if (result === "removed") memory.delete(key);
+  else memory.set(key, { value: null, previous: result === "blank" ? "" : stored });
 }
 
 export function writeJournalDraft(key: string, value: string | null) {
@@ -176,7 +182,7 @@ export function clearJournalDrafts(keepGeneration: string | null) {
   for (const key of new Set([...memory.keys(), ...keys()])) {
     if (!key.startsWith(prefix) || (keepGeneration && key.startsWith(prefix + keepGeneration + ":"))) continue;
     memory.delete(key);
-    try { window.sessionStorage.removeItem(key); } catch { /* Sign-out still retires the entire generation. */ }
+    eraseStoredDraft(key); // If both operations fail, sign-out still retires this generation.
   }
 }
 

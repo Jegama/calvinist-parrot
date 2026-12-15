@@ -4,7 +4,7 @@ import { recordEngagement } from "@/lib/analytics/engagement-store";
 import prisma from "@/lib/prisma";
 import { samePlanFields } from "@/lib/plan-fields";
 import { accountDraftScope } from "@/lib/question-draft";
-import { claimReflection, leaseExpiry, reflectionStatus } from "@/lib/journal-reflection";
+import { claimReflection, journalReceipt, leaseExpiry } from "@/lib/journal-reflection";
 
 // The auth cookie, never this optional precondition, establishes identity.
 export async function checkJournalScope(request: Request, userId: string) {
@@ -66,20 +66,14 @@ export async function createJournalEntry(
       include: { aiOutput: true, reflectionLease: leaseExpiry },
     });
     if (!saved || saved.entryText !== data.entryText || saved.subjectMemberId !== (data.subjectMemberId ?? null) ||
+      (data.entryDate !== undefined && saved.entryDate.getTime() !== new Date(data.entryDate).getTime()) ||
       saved.category !== (data.category ?? null) || saved.gospelConnection !== (data.gospelConnection ?? null) ||
       (!personal && saved.spaceId !== data.spaceId)) {
       return Response.json({
         error: "An earlier version was already saved. Copy your changes to a new draft.",
       }, { status: 409 });
     }
-    const entry = {
-      id: saved.id, entryDate: saved.entryDate, entryText: saved.entryText, tags: saved.tags,
-      revision: personal ? undefined : saved.heritageOperationId ?? saved.id,
-      category: saved.category, gospelConnection: saved.gospelConnection,
-      createdAt: saved.createdAt, updatedAt: saved.updatedAt,
-      aiOutput: saved.aiOutput ? { call1: saved.aiOutput.call1, call2: saved.aiOutput.call2 } : null,
-      generationStatus: reflectionStatus(saved),
-    };
+    const entry = journalReceipt(saved);
     return new Response(JSON.stringify({ type: "entry_created", replayed: true, entry }) + "\n", {
       headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" },
     });

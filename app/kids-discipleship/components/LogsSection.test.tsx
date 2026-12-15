@@ -10,8 +10,14 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { journalHeaders } from "@/lib/journal-draft";
 
+import KidsDiscipleshipPage from "../page";
 import { LogsSection } from "./LogsSection";
 
+vi.mock("./AnnualPlanSection", () => ({ AnnualPlanSection: () => null }));
+vi.mock("./MonthlyVisionSection", () => ({ MonthlyVisionSection: () => null }));
+vi.mock("./MonthlyReviewSection", () => ({ MonthlyReviewSection: () => null }));
+vi.mock("./PrayerFocusSection", () => ({ PrayerFocusSection: () => null }));
+vi.mock("@/hooks/use-chat-list", () => ({ useChatSession: () => ({ suspended: false }) }));
 vi.mock("@/components/BibleVerse", () => ({ BibleVerse: () => null }));
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({ user: { $id: "user-1" }, refresh: async () => true, draftGeneration: null }),
@@ -153,6 +159,123 @@ describe("LogsSection recovery", () => {
       await new Promise(resolve => setTimeout(resolve, 0));
     });
   }
+
+  async function visitHeritage(hasLogs: boolean | undefined, hasMonthlyVision = false) {
+    await act(async () => root.render(null));
+    queryClient.clear();
+    vi.stubGlobal("scrollTo", vi.fn());
+    queryClient.setQueryData(["kids-discipleship", "household", "user-1"], {
+      space: { members: [{ id: "child-1", displayName: "Sam", isChild: true }] },
+    });
+    if (hasLogs !== undefined) {
+      queryClient.setQueryData(["kids-discipleship", "progression", "user-1", "child-1"], {
+        hasAnnualPlan: true, hasMonthlyVision, hasLogs,
+      });
+    }
+    await act(async () => {
+      root.render(<QueryClientProvider client={queryClient}><KidsDiscipleshipPage /></QueryClientProvider>);
+    });
+  }
+
+  it("keeps the first confirmed log when the setup check fails during recovery", async () => {
+    await click("New Log");
+    await write("entryText", longEntry);
+    await click("Close log");
+    const pending = { ...partialLog, entryText: longEntry, generationStatus: "pending", aiOutput: null };
+    let saved = false;
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (String(url).includes("progression-state")) return new Response(null, { status: 503 });
+      if (options?.method === "POST") {
+        saved = true;
+        return new Response(JSON.stringify({ type: "entry_created", entry: pending }));
+      }
+      return Response.json({ logs: saved ? [pending] : [] });
+    });
+    await visitHeritage(undefined);
+    await vi.waitFor(() => expect(container.textContent).toContain("Resume Sam’s log?"));
+    await click("Resume draft");
+    await click("Save Log");
+    const key = ["kids-discipleship", "progression", "user-1", "child-1"];
+    await vi.waitFor(() => expect(queryClient.getQueryState(key)?.fetchStatus).toBe("idle"));
+    await vi.waitFor(() => expect(container.textContent).toContain(pendingMessage));
+    expect(queryClient.getQueryData(key)).toMatchObject({ hasLogs: true });
+    expect(container.textContent).not.toContain("New Log");
+  });
+
+  it("keeps a completed retry when an earlier log list arrives after a child switch", async () => {
+    const logsKey = ["kids-discipleship", "logs", "child-1", "user-1"];
+    queryClient.setQueryData(["kids-discipleship", "logs", "child-2", "user-1"], { logs: [] });
+    const retry = Promise.withResolvers<Response>();
+    const list = Promise.withResolvers<Response>();
+    vi.mocked(fetch).mockReturnValueOnce(retry.promise).mockReturnValueOnce(list.promise);
+    await click("Retry reflection");
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    const refresh = queryClient.invalidateQueries({ queryKey: logsKey });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await showChild("child-2");
+    retry.resolve(new Response(JSON.stringify({
+      type: "done", entry: { id: partialLog.id }, call1: partialCall1, call2: {},
+    })));
+    const complete = { logs: [{ generationStatus: "complete" }] };
+    await vi.waitFor(() => expect(queryClient.getQueryData(logsKey)).toMatchObject(complete));
+    list.resolve(Response.json({ logs: [partialLog] }));
+    await refresh;
+    expect(queryClient.getQueryData(logsKey)).toMatchObject(complete);
+  });
+
+  it("keeps setup gated but lets a parent finish the first log after a month change", async () => {
+    await visitHeritage(false);
+    expect(container.textContent).not.toContain("Nurture & Admonition Log");
+    expect(fetch).not.toHaveBeenCalled();
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ logs: [] }));
+    await visitHeritage(false, true);
+    await vi.waitFor(() => expect(container.textContent).toContain("New Log"));
+    await click("New Log");
+    await write("entryText", longEntry);
+    await click("Close log");
+
+    const pending = { ...partialLog, entryText: longEntry, generationStatus: "pending", aiOutput: null };
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ logs: [] }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ type: "entry_created", entry: pending })))
+      .mockResolvedValueOnce(Response.json({ logs: [pending] }));
+    await visitHeritage(false);
+    await vi.waitFor(() => expect(container.textContent).toContain("Resume Sam’s log?"));
+    await click("Resume draft");
+    expect(editor("entryText").value).toBe(longEntry);
+    await click("Save Log");
+    await vi.waitFor(() => expect(container.textContent).toContain(pendingMessage));
+    expect(container.textContent).not.toContain("Resume draft");
+    expect(container.textContent).not.toContain("New Log");
+    expect(queryClient.getQueryData(["kids-discipleship", "progression", "user-1", "child-1"]))
+      .toMatchObject({ hasLogs: true, hasMonthlyVision: false });
+  });
+
+  it("keeps a saved reflection accessible on reload before the new month's vision", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const pending = { ...partialLog, generationStatus: "pending" };
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ logs: [pending] }))
+      .mockResolvedValueOnce(Response.json({ logs: [{ ...pending, generationStatus: "partial" }] }))
+      .mockResolvedValueOnce(Response.json({ error: "Reflection already in progress." }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ logs: [pending] }))
+      .mockResolvedValueOnce(Response.json({ logs: [{
+        ...pending, generationStatus: "complete", tags: ["recovered"], aiOutput: { call1: partialCall1, call2: {} },
+      }] }));
+    await visitHeritage(true);
+    await vi.waitFor(() => expect(container.textContent).toContain(pendingMessage));
+    expect(container.textContent).toContain(partialLog.entryText);
+    expect(container.textContent).not.toContain("New Log");
+    await poll();
+    await vi.waitFor(() => expect(container.textContent).toContain("Retry reflection"));
+    await click("Retry reflection");
+    await vi.waitFor(() => expect(container.textContent).toContain(pendingMessage));
+    await poll();
+    await vi.waitFor(() => expect(container.textContent).toContain("recovered"));
+    expect(container.textContent).not.toContain("New Log");
+    expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST").map(([url]) => url))
+      .toEqual(["/api/kids-discipleship/logs/log-1/reprocess"]);
+  });
 
   it("offers the right child’s log after Escape and remount without publishing any fields", { timeout: 10_000 }, async () => {
     queryClient.setQueryData(["kids-discipleship", "logs", "child-2", "user-1"], { logs: [] });

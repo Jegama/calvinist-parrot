@@ -6,14 +6,31 @@ import { getPersistedJournalGenerationStatus, type JournalGenerationStatus, type
 export type ReflectionRun = { id: string; reflectionOwner: string };
 export const leaseExpiry = { select: { expiresAt: true } } as const;
 
-export function reflectionStatus(entry: {
+type SavedReflection = {
   entryType: string;
   aiOutput: PersistedJournalAIOutput;
-  reflectionLease: { expiresAt: Date } | null;
-}): JournalGenerationStatus {
-  if (entry.reflectionLease && entry.reflectionLease.expiresAt.getTime() > Date.now()) return "pending";
-  if (entry.entryType === "PERSONAL") return getPersistedJournalGenerationStatus(entry.aiOutput);
-  return !entry.aiOutput?.call1 ? "failed" : entry.aiOutput.call2 ? "complete" : "partial";
+  reflectionLease?: { expiresAt: Date } | null;
+};
+
+export function reflectionStatus(entry: SavedReflection): JournalGenerationStatus {
+  const status = entry.entryType === "PERSONAL"
+    ? getPersistedJournalGenerationStatus(entry.aiOutput)
+    : !entry.aiOutput?.call1 ? "failed" : entry.aiOutput.call2 ? "complete" : "partial";
+  // The last checkpoint commits before the stream releases its lease.
+  if (status === "complete") return status;
+  return entry.reflectionLease && entry.reflectionLease.expiresAt.getTime() > Date.now() ? "pending" : status;
+}
+
+// Only return the same public fields as a saved entry, never a lease or owner.
+export function journalReceipt(saved: journalEntry & SavedReflection) {
+  return {
+    id: saved.id, entryDate: saved.entryDate, entryText: saved.entryText, tags: saved.tags,
+    revision: saved.entryType === "PERSONAL" ? undefined : saved.heritageOperationId ?? saved.id,
+    category: saved.category, gospelConnection: saved.gospelConnection,
+    createdAt: saved.createdAt, updatedAt: saved.updatedAt,
+    aiOutput: saved.aiOutput ? { call1: saved.aiOutput.call1, call2: saved.aiOutput.call2 } : null,
+    generationStatus: reflectionStatus(saved),
+  };
 }
 
 // The parent row is locked (or newly inserted) by the caller. This lease
@@ -43,12 +60,14 @@ export async function claimReflectionRetry(
       include: { aiOutput: true },
     });
     if (!current) return Response.json({ error: "This entry changed. Reload before retrying." }, { status: 409 });
-    const personal = current.entryType === "PERSONAL";
-    if (personal ? getPersistedJournalGenerationStatus(current.aiOutput) === "complete"
-      : current.aiOutput?.call1 && current.aiOutput.call2) {
-      return Response.json({ error: personal
-        ? "This journal entry already has a complete AI reflection."
-        : "This log already has a complete shepherding reflection." }, { status: 409 });
+    if (reflectionStatus(current) === "complete") {
+      if (current.entryType === "PERSONAL") {
+        return Response.json({
+          error: "This journal entry already has a complete AI reflection.",
+          generationStatus: "complete", entry: journalReceipt(current),
+        }, { status: 409 });
+      }
+      return Response.json({ error: "This log already has a complete shepherding reflection." }, { status: 409 });
     }
     const reflectionOwner = await claimReflection(tx, entry.id);
     if (!reflectionOwner) {

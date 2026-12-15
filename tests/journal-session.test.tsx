@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { JournalSession } from "@/components/journal-session";
+import { JournalRemovalWarning, JournalSession } from "@/components/journal-session";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { useJournalDraft } from "@/hooks/use-journal-draft";
 import { clearJournalDrafts, journalScope, verifyJournalResponse, writeJournalDraft } from "@/lib/journal-draft";
@@ -29,6 +29,7 @@ function Editor() {
   const draft = useJournalDraft({ kind: "personal", userId: user?.$id ?? "", schema });
   return (
     <section>
+      <JournalRemovalWarning />
       <h1>{user?.$id}</h1>
       <button onClick={() => setReview("Unsaved review notes")}>Review</button>
       <p>{review}</p>
@@ -248,4 +249,31 @@ it("clears all journal surfaces and the memory fallback on confirmed sign-out", 
   expect(Object.keys(window.sessionStorage)).toEqual(["unrelated"]);
   expect(editor()).toBeNull();
   expect(document.cookie).toContain(chatLogoutCookie + "=");
+});
+
+it("removes the text on sign-out when the browser blocks deletion but permits a blank replacement", async () => {
+  const [personal] = Object.keys(window.sessionStorage);
+  const log = journalScope({ kind: "log", userId: owner, memberId: "child" }, null) + "private";
+  window.sessionStorage.setItem(log, updated);
+  window.sessionStorage.setItem("unrelated", "keep");
+  vi.spyOn(Object.getPrototypeOf(window.sessionStorage), "removeItem").mockImplementation(() => {
+    throw new Error("Removal blocked");
+  });
+  await click("Sign out");
+  expect(window.sessionStorage.getItem(personal)).toBe("");
+  expect(window.sessionStorage.getItem(log)).toBe("");
+  expect(window.sessionStorage.getItem("unrelated")).toBe("keep");
+  expect(editor()).toBeNull();
+});
+
+it("never blanks a newer session’s draft when retiring an older document", async () => {
+  const [older] = Object.keys(window.sessionStorage);
+  const newer = journalScope({ kind: "personal", userId: owner }, "later") + "newer";
+  window.sessionStorage.setItem(newer, updated);
+  vi.spyOn(Object.getPrototypeOf(window.sessionStorage), "removeItem").mockImplementation(() => {
+    throw new Error("Removal blocked");
+  });
+  clearJournalDrafts("later");
+  expect(window.sessionStorage.getItem(older)).toBe("");
+  expect(window.sessionStorage.getItem(newer)).toBe(updated);
 });

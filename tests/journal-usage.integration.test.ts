@@ -141,6 +141,54 @@ describe.skipIf(!databaseUrl)("structured generation through the HTTP handlers a
     return new Request("http://localhost/api", { method: "POST", headers, body: JSON.stringify(body) });
   }
 
+  it("only acknowledges a dated Personal replay for the saved instant", async () => {
+    invalidStage = undefined;
+    const draftId = randomUUID();
+    operationIds.push(draftId);
+    const input = { draftId, entryText: text, entryDate: "2026-01-01T01:15:20.123Z" };
+    await readEvents(await createPersonal(submit(input)));
+    const attempts = transport.mock.calls.length;
+    const same = await createPersonal(submit({ ...input, entryDate: "2025-12-31T19:15:20.123-06:00" }));
+    expect(await readEvents(same)).toMatchObject([{ replayed: true, entry: { id: draftId, entryDate: input.entryDate } }]);
+    const changed = await createPersonal(submit({ ...input, entryDate: "2026-01-02T01:15:20.123Z" }));
+    expect(changed.status).toBe(409);
+    expect((await createPersonal(submit({ ...input, entryDate: "invalid" }))).status).toBe(400);
+    const row = await db.journalEntry.findUniqueOrThrow({ where: { id: draftId } });
+    expect(row.entryDate.toISOString()).toBe(input.entryDate);
+    expect(transport).toHaveBeenCalledTimes(attempts);
+  });
+
+  it.each(features)("returns the durable $feature result during delayed lease cleanup", async ({ create, retry }) => {
+    invalidStage = undefined;
+    const personal = create === createPersonal;
+    const id = randomUUID();
+    operationIds.push(id);
+    const input = { draftId: id, entryText: text, memberId, category: "NURTURE" };
+    await readEvents(await create(submit(input)));
+    const attempts = transport.mock.calls.length;
+    await db.journalReflectionLease.create({
+      data: { entryId: id, owner: randomUUID(), expiresAt: new Date(Date.now() + 300000) },
+    });
+    const replay = await readEvents(await create(submit(input)));
+    expect(replay[0]).toMatchObject({ replayed: true, entry: { id, generationStatus: "complete" } });
+    const listing = await (personal ? listPersonal : listHeritage)(new Request("http://localhost/api?memberId=" + memberId));
+    const data = await listing.json();
+    expect((data.entries ?? data.logs).find((row: { id: string }) => row.id === id)).toMatchObject({ generationStatus: "complete" });
+    const context = { params: Promise.resolve({ id }) };
+    const detail = await (personal ? readPersonal : readHeritage)(request(), context);
+    const row = await detail.json();
+    expect((row.log ?? row).generationStatus).toBe("complete");
+    const conflict = await retry(request(), context);
+    expect(conflict.status).toBe(409);
+    if (personal) {
+      const body = await conflict.json();
+      expect(body).toMatchObject({ generationStatus: "complete", entry: replay[0].entry });
+      expect(body.entry).not.toHaveProperty("reflectionLease");
+      expect(body.entry).not.toHaveProperty("authorProfileId");
+    }
+    expect(transport).toHaveBeenCalledTimes(attempts);
+  });
+
   it.each(features)("acknowledges a replayed $feature draft once without regenerating", async ({ create, stages }) => {
     invalidStage = undefined;
     const draftId = await journalRevisionId(randomUUID(), create === createPersonal

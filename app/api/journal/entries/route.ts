@@ -150,6 +150,14 @@ export async function POST(request: Request) {
     const mismatch = await checkJournalScope(request, authenticatedUserId);
     if (mismatch) return mismatch;
 
+    // Omitted dates use the database default. Only an explicit date is
+    // part of the snapshot a later retry must match.
+    const requestedDate = typeof entryDate === "string" || typeof entryDate === "number"
+      ? new Date(entryDate) : undefined;
+    if (entryDate != null && (!requestedDate || Number.isNaN(requestedDate.getTime()))) {
+      return NextResponse.json({ error: "Invalid entry date." }, { status: 400 });
+    }
+
     // Get user profile
     const profile = await prisma.userProfile.findUnique({
       where: { appwriteUserId: authenticatedUserId },
@@ -168,7 +176,7 @@ export async function POST(request: Request) {
 
     const entry = await createJournalEntry(body.draftId, {
       authorProfileId: profile.id, spaceId, entryText, entryType: "PERSONAL", tags: [],
-      entryDate: entryDate ? new Date(entryDate) : new Date(),
+      entryDate: requestedDate,
     });
     if (entry instanceof Response) return entry;
 

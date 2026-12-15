@@ -5,7 +5,7 @@
 import { useState, useMemo, useEffect, useRef, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/use-auth";
-import { JournalSession } from "@/components/journal-session";
+import { JournalRemovalWarning, JournalSession } from "@/components/journal-session";
 import { confirmJournalNavigation, journalAtRisk, journalPeriods, journalScope, readJournalDraft, subscribeJournalDraft } from "@/lib/journal-draft";
 import { ProtectedView } from "@/components/ProtectedView";
 import { Button } from "@/components/ui/button";
@@ -56,6 +56,8 @@ async function fetchHousehold(): Promise<HouseholdResponse | null> {
 
 async function fetchProgressionState(memberId: string) {
   const res = await fetch(`/api/kids-discipleship/progression-state?memberId=${memberId}`);
+  // Keep a confirmed first log visible through a temporary setup outage.
+  if (res.status >= 500 || res.status === 429) throw new Error("Could not refresh journal setup.");
   if (!res.ok) return null;
   return res.json() as Promise<{
     hasAnnualPlan: boolean;
@@ -65,7 +67,12 @@ async function fetchProgressionState(memberId: string) {
 }
 
 export default function KidsDiscipleshipPage() {
-  return <JournalSession><HeritageJournal /></JournalSession>;
+  return (
+    <JournalSession>
+      <JournalRemovalWarning />
+      <HeritageJournal />
+    </JournalSession>
+  );
 }
 
 function HeritageJournal() {
@@ -101,11 +108,10 @@ function HeritageJournal() {
   // Get the active child or default to first
   const currentChildId = activeChildId || children[0]?.id;
 
-  // The new month can hide Logs during setup. A log in progress belongs
-  // to the child and stays recoverable independently of the new vision.
-  const hasLogDraft = !!user && !!currentChildId && !!readJournalDraft(journalScope({
-    userId: user.$id, kind: "log", memberId: currentChildId,
-  }, draftGeneration));
+  const hasLogDraft = useSyncExternalStore(subscribeJournalDraft,
+    () => !!user && !!currentChildId && !!readJournalDraft(journalScope({
+      userId: user.$id, kind: "log", memberId: currentChildId,
+    }, draftGeneration)), () => false);
 
   const nextYearDraft = !!user && !!currentChildId && !!readJournalDraft(journalScope({
     userId: user.$id, kind: "annual", memberId: currentChildId, period: nextYear,
@@ -320,11 +326,12 @@ function HeritageJournal() {
                   </SectionErrorBoundary>
                 )}
 
-                {/* Section C: Nurture & Admonition Log - Show after Monthly Vision exists */}
-                {(progressionState?.hasMonthlyVision || (child.id === currentChildId && hasLogDraft)) && (
+                {/* A new month gates starting a log, never reading or finishing one. */}
+                {(progressionState?.hasMonthlyVision || progressionState?.hasLogs || (child.id === currentChildId && hasLogDraft)) && (
                   <div ref={logsRef}>
                     <SectionErrorBoundary fallbackTitle="Error loading Logs">
                       <LogsSection
+                        recoveryOnly={!progressionState?.hasMonthlyVision}
                         userId={user.$id}
                         memberId={child.id}
                         childName={child.displayName}

@@ -6,10 +6,28 @@ import { useAuth } from "@/hooks/use-auth";
 import { useChatSession } from "@/hooks/use-chat-list";
 import { ChatSessionCheck } from "@/components/chat/chat-session-check";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import {
   confirmJournalNavigation, journalAtRisk, journalRemovalPending, retryJournalRemoval,
   sessionChanged, subscribeJournalDraft,
 } from "@/lib/journal-draft";
+
+// On mobile, saving opens a modal that hides the page banner.
+export function JournalRemovalWarning({ inline = false }: { inline?: boolean }) {
+  const { user, draftGeneration = null } = useAuth();
+  const pending = useSyncExternalStore(subscribeJournalDraft,
+    () => !!user && journalRemovalPending(user.$id, draftGeneration), () => false);
+  if (!user || !pending) return null;
+  return (
+    <aside role="alert" className={cn(
+      "mx-auto flex max-w-3xl flex-wrap items-center gap-3 rounded-lg border bg-card p-3 text-sm shadow",
+      !inline && "sticky top-[var(--app-header-height)] z-40",
+    )}>
+      <p className="min-w-48 flex-1">We couldn’t finish removing a journal draft from this device. It may reappear if you reload.</p>
+      <Button variant="outline" onClick={() => retryJournalRemoval(user.$id, draftGeneration)}>Retry removal</Button>
+    </aside>
+  );
+}
 
 export function JournalSession({ children }: { children: ReactNode }) {
   const { user, loading, draftGeneration = null } = useAuth();
@@ -49,8 +67,6 @@ export function JournalSession({ children }: { children: ReactNode }) {
   const writer = user?.$id;
   const atRisk = useSyncExternalStore(subscribeJournalDraft,
     () => !!writer && journalAtRisk(writer, draftGeneration), () => false);
-  const pendingRemoval = useSyncExternalStore(subscribeJournalDraft,
-    () => !!user && journalRemovalPending(user.$id, draftGeneration), () => false);
   useEffect(() => {
     if (!checking && user?.$id) retryJournalRemoval(user.$id, draftGeneration);
   }, [checking, user?.$id, draftGeneration]);
@@ -75,12 +91,6 @@ export function JournalSession({ children }: { children: ReactNode }) {
       {checking && <ChatSessionCheck retry={retrySession} />}
       {entered && (
         <Activity key={user?.$id} mode={checking ? "hidden" : "visible"}>
-          {user && pendingRemoval && (
-            <aside role="alert" className="sticky top-[var(--app-header-height)] z-40 mx-auto flex max-w-3xl flex-wrap items-center gap-3 rounded-lg border bg-card p-3 text-sm shadow">
-              <p className="min-w-48 flex-1">We couldn’t finish removing a journal draft from this device. It may reappear if you reload.</p>
-              <Button variant="outline" onClick={() => retryJournalRemoval(user.$id, draftGeneration)}>Retry removal</Button>
-            </aside>
-          )}
           {children}
         </Activity>
       )}

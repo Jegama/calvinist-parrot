@@ -79,6 +79,7 @@ interface Props {
   userId: string;
   memberId: string;
   childName: string;
+  recoveryOnly?: boolean;
 }
 
 interface LogsResponse {
@@ -165,9 +166,9 @@ function keepCheckpoints(saved: LogEntry, previous?: LogEntry): LogEntry {
   };
 }
 
-async function fetchLogs(memberId: string, headers: HeadersInit, previous: LogEntry[]): Promise<LogsResponse> {
+async function fetchLogs(memberId: string, headers: HeadersInit, previous: LogEntry[], signal: AbortSignal): Promise<LogsResponse> {
   const params = new URLSearchParams({ memberId });
-  const res = await fetch(`/api/kids-discipleship/logs?${params}`, { headers }).then(verifyJournalResponse);
+  const res = await fetch(`/api/kids-discipleship/logs?${params}`, { headers, signal }).then(verifyJournalResponse);
   if (!res.ok) throw new Error("Failed to fetch logs");
   const page: LogsResponse = await res.json();
   const logs = page.logs.map(log => keepCheckpoints(log, previous.find(item => item.id === log.id)));
@@ -176,7 +177,7 @@ async function fetchLogs(memberId: string, headers: HeadersInit, previous: LogEn
   for (const pending of previous) {
     if (pending.generationStatus !== "pending" || logs.some(log => log.id === pending.id)) continue;
     try {
-      const detail = await fetch(`/api/kids-discipleship/logs/${pending.id}`, { headers }).then(verifyJournalResponse);
+      const detail = await fetch(`/api/kids-discipleship/logs/${pending.id}`, { headers, signal }).then(verifyJournalResponse);
       if (detail.status === 404 || detail.status === 403) continue;
       const saved = detail.ok && (await detail.json()).log;
       if (saved?.id === pending.id && saved.generationStatus) {
@@ -189,7 +190,7 @@ async function fetchLogs(memberId: string, headers: HeadersInit, previous: LogEn
   return { ...page, logs };
 }
 
-export function LogsSection({ userId, memberId, childName }: Props) {
+export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props) {
   const queryClient = useQueryClient();
   const draft = useJournalDraft({ userId, memberId, kind: "log", schema: logDraftSchema });
   const fields = draft.fields ?? emptyLog;
@@ -241,9 +242,9 @@ export function LogsSection({ userId, memberId, childName }: Props) {
   const logsKey = useMemo(() => ["kids-discipleship", "logs", memberId, userId], [memberId, userId]);
   const { data, isLoading, isRefetchError } = useQuery({
     queryKey: logsKey,
-    queryFn: async () => fetchLogs(
+    queryFn: async ({ signal }) => fetchLogs(
       memberId, await journalHeaders(userId),
-      queryClient.getQueryData<LogsResponse>(logsKey)?.logs ?? [],
+      queryClient.getQueryData<LogsResponse>(logsKey)?.logs ?? [], signal,
     ),
     enabled: !!userId && !!memberId,
     refetchInterval: query => query.state.data?.logs.some(log => log.generationStatus === "pending") ? 3000 : false,
@@ -453,6 +454,16 @@ export function LogsSection({ userId, memberId, childName }: Props) {
             if (typeof event.entry?.id !== "string" || !event.entry.id.trim()) {
               throw new Error("We couldn’t confirm that this log was saved.");
             }
+            // A recovered first log can be saved before the new month's
+            // vision. Keep the section mounted when its draft disappears.
+            const progression = ["kids-discipleship", "progression", userId, memberId];
+            const state = queryClient.getQueryState(progression);
+            if (state) {
+              queryClient.setQueryData<{ hasLogs: boolean }>(progression, previous => ({ ...previous, hasLogs: true }));
+              if (!state.data || state.fetchStatus === "fetching") {
+                void queryClient.invalidateQueries({ queryKey: progression });
+              }
+            }
             confirm();
             created = {
               id: event.entry.id,
@@ -661,6 +672,9 @@ export function LogsSection({ userId, memberId, childName }: Props) {
       );
       await Promise.all([
         queryClient.invalidateQueries({
+          queryKey: ["kids-discipleship", "progression", userId, memberId],
+        }),
+        queryClient.invalidateQueries({
           queryKey: ["kids-discipleship", "logs", memberId],
         }),
         queryClient.invalidateQueries({
@@ -681,6 +695,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
     pendingDeleteLog,
     queryClient,
     removeVisibleLog,
+    userId,
   ]);
 
   if (isLoading) {
@@ -718,7 +733,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
               else draft.close();
             }}
           >
-            {!draft.available && (
+            {!recoveryOnly && !draft.available && (
               <DialogTrigger asChild>
                 <Button size="sm" disabled={isSubmitting}>
                   <Plus className="h-4 w-4 mr-2" />
