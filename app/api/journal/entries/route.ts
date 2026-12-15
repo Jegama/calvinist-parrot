@@ -8,8 +8,11 @@ import prisma from "@/lib/prisma";
 import { getMembershipForUser } from "@/lib/householdService";
 import { getRecentEntryContext } from "@/utils/journal/llm";
 import { processJournalEntry } from "@/utils/journal/process-entry";
-import { getPersistedJournalGenerationStatus, type Call1Output, type Call2Output } from "@/types/journal";
+import { leaseExpiry, reflectionStatus, reflectionStream } from "@/lib/journal-reflection";
+import type { Call1Output, Call2Output } from "@/types/journal";
 import { requireAuthenticatedUser } from "@/lib/auth";
+
+export const maxDuration = 300;
 
 /**
  * GET /api/journal/entries
@@ -26,6 +29,8 @@ export async function GET(request: Request) {
 
   const { userId, errorResponse } = await requireAuthenticatedUser();
   if (errorResponse) return errorResponse;
+  const mismatch = await checkJournalScope(request, userId);
+  if (mismatch) return mismatch;
 
   const limit = Number.isFinite(requestedLimit)
     ? Math.min(Math.max(requestedLimit, 1), 50)
@@ -66,6 +71,7 @@ export async function GET(request: Request) {
     prisma.journalEntry.findMany({
       where,
       include: {
+        reflectionLease: leaseExpiry,
         aiOutput: {
           select: {
             call1: true,
@@ -95,7 +101,7 @@ export async function GET(request: Request) {
         call2: entry.aiOutput.call2 as Call2Output | null,
       }
       : null,
-    generationStatus: getPersistedJournalGenerationStatus(entry.aiOutput),
+    generationStatus: reflectionStatus(entry),
   }));
 
   return NextResponse.json({
@@ -166,50 +172,22 @@ export async function POST(request: Request) {
     });
     if (entry instanceof Response) return entry;
 
-    // Stream the response as JSONL with parallel calls
-    const encoder = new TextEncoder();
-    const stream = new ReadableStream({
-      async start(controller) {
-        const sendEvent = (event: object) => {
-          controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
-        };
-
-        // Send entry created event immediately
-        sendEvent({
-          type: "entry_created",
-          entry: {
-            id: entry.id,
-            entryDate: entry.entryDate.toISOString(),
-            entryText: entry.entryText,
-            tags: entry.tags,
-            createdAt: entry.createdAt.toISOString(),
-            updatedAt: entry.updatedAt.toISOString(),
-            aiOutput: null,
-            generationStatus: "pending",
-          },
-        });
-
-        try {
-          const recentContext = await getRecentEntryContext(profile.id, 5);
-          await processJournalEntry(entry, recentContext, sendEvent);
-        } catch (aiError) {
-          console.error("AI processing failed:", aiError);
-          sendEvent({
-            type: "error",
-            message: "AI processing failed. You can retry later.",
-          });
-        }
-
-        controller.close();
-      },
-    });
-
-    return new Response(stream, {
-      headers: {
-        "Content-Type": "application/x-ndjson",
-        "Cache-Control": "no-cache",
-        Connection: "keep-alive",
-      },
+    return reflectionStream(entry, async send => {
+      send({
+        type: "entry_created",
+        entry: {
+          id: entry.id,
+          entryDate: entry.entryDate.toISOString(),
+          entryText: entry.entryText,
+          tags: entry.tags,
+          createdAt: entry.createdAt.toISOString(),
+          updatedAt: entry.updatedAt.toISOString(),
+          aiOutput: null,
+          generationStatus: "pending",
+        },
+      });
+      const recentContext = await getRecentEntryContext(profile.id, 5);
+      await processJournalEntry(entry, recentContext, send);
     });
   } catch (error) {
     console.error("Error creating journal entry:", error);

@@ -8,15 +8,19 @@ import {
   QueryClientProvider,
 } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { journalHeaders } from "@/lib/journal-draft";
 
 import { LogsSection } from "./LogsSection";
 
+vi.mock("@/components/BibleVerse", () => ({ BibleVerse: () => null }));
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({ user: { $id: "user-1" }, refresh: async () => true, draftGeneration: null }),
 }));
 
 const longEntry = "  We had a long talk.\n".repeat(80);
 const connection = "  We talked about grace.\n ";
+const pendingMessage = "Your entry was saved. Your reflection is still in progress.";
+const logsURL = "/api/kids-discipleship/logs?memberId=child-1";
 
 const partialCall1 = {
   summary: "A shepherding summary.",
@@ -119,6 +123,7 @@ describe("LogsSection recovery", () => {
     queryClient.clear();
     window.sessionStorage.clear();
     container.remove();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -139,6 +144,13 @@ describe("LogsSection recovery", () => {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor(id), text);
       editor(id).dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  async function poll() {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+      await new Promise(resolve => setTimeout(resolve, 0));
     });
   }
 
@@ -251,6 +263,108 @@ describe("LogsSection recovery", () => {
     expect(container.textContent).not.toContain("Retry reflection");
   });
 
+  it("follows a pending replay by ID outside the first page until the reflection completes", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const entry = { ...partialLog, id: "replayed", entryText: longEntry, generationStatus: "pending" };
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ type: "entry_created", replayed: true, entry })))
+      .mockResolvedValueOnce(Response.json({ logs: [] }))
+      .mockResolvedValueOnce(Response.json({ log: { ...entry, tags: ["reading-detail"], aiOutput: null } }))
+      .mockResolvedValueOnce(Response.json({ logs: [] }))
+      .mockResolvedValueOnce(Response.json({ log: {
+        ...entry, generationStatus: "complete", tags: ["reflection-ready"], aiOutput: { call1: partialCall1, call2: {} },
+      } }));
+    await click("New Log");
+    await write("entryText", longEntry);
+    await click("Save Log");
+    await vi.waitFor(() => expect(container.textContent).toContain("reading-detail"));
+    expect(container.textContent).toContain(pendingMessage);
+    expect(container.textContent).toContain(partialCall1.summary);
+    expect(container.textContent).not.toContain("Resume draft");
+    expect(container.textContent).not.toContain("Retry reflection");
+    await poll();
+    await vi.waitFor(() => expect(container.textContent).toContain("reflection-ready"));
+    expect(container.textContent).not.toContain(pendingMessage);
+    expect(container.textContent).not.toContain("Retry reflection");
+    await poll();
+    const detail = "/api/kids-discipleship/logs/replayed";
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual([
+      "/api/kids-discipleship/logs", logsURL, detail, logsURL, detail,
+    ]);
+    const headers = await journalHeaders("user-1");
+    for (const [, options] of vi.mocked(fetch).mock.calls) expect(options?.headers).toEqual(headers);
+  });
+
+  it("polls pending rows on reload and offers Retry only on a terminal failure", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const pending = { ...partialLog, generationStatus: "pending", aiOutput: null };
+    queryClient.setQueryData(["kids-discipleship", "logs", "child-2"], { logs: [pending] });
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ logs: [{ ...pending, generationStatus: "failed" }] }));
+    await showChild("child-2");
+    expect(container.textContent).toContain(pendingMessage);
+    expect(container.textContent).not.toContain("Retry reflection");
+    expect(container.querySelector<HTMLButtonElement>('button[title="Delete log"]')?.disabled).toBe(true);
+    await poll();
+    await vi.waitFor(() => expect(container.textContent).toContain("Retry reflection"));
+    expect(container.textContent).not.toContain(pendingMessage);
+    await poll();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a busy retry unavailable through a failed check until a terminal partial result", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({
+        error: "Reflection already in progress.", generationStatus: "pending",
+      }, { status: 409 }))
+      .mockRejectedValueOnce(new Error("Offline"))
+      .mockResolvedValueOnce(Response.json({ logs: [{ ...partialLog, generationStatus: "pending" }] }))
+      .mockResolvedValueOnce(Response.json({ logs: [{ ...partialLog, generationStatus: "partial" }] }));
+    await click("Retry reflection");
+    await vi.waitFor(() => expect(container.textContent).toContain("We couldn’t check the reflection yet"));
+    expect(container.textContent).not.toContain("Retry reflection");
+    await poll();
+    await vi.waitFor(() => expect(container.textContent).toContain(pendingMessage));
+    expect(container.textContent).not.toContain("Retry reflection");
+    await poll();
+    await vi.waitFor(() => expect(container.textContent).toContain("Retry reflection"));
+    expect(container.textContent).not.toContain("already in progress");
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("drops the replay card if the pending log was deleted", async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        type: "entry_created", replayed: true,
+        entry: { id: "removed", generationStatus: "pending", entryText: longEntry },
+      })))
+      .mockResolvedValueOnce(Response.json({ logs: [] }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await click("New Log");
+    await write("entryText", longEntry);
+    await click("Save Log");
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/kids-discipleship/logs/removed", expect.any(Object)));
+    await vi.waitFor(() => expect(container.textContent).toContain("No logs yet"));
+    expect(container.textContent).not.toContain("Retry reflection");
+    expect(container.textContent).not.toContain(longEntry);
+  });
+
+  it("retains a successful retry when its follow-up GET fails", async () => {
+    queryClient.setQueryData(["kids-discipleship", "logs", "child-2"], {
+      logs: [{ ...partialLog, generationStatus: "partial" }],
+    });
+    await showChild("child-2");
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        type: "done", entry: { id: partialLog.id, tags: ["retry-complete"] }, call1: partialCall1, call2: {},
+      })))
+      .mockRejectedValueOnce(new Error("Offline"));
+    await click("Retry reflection");
+    await vi.waitFor(() => expect(container.textContent).toContain("retry-complete"));
+    expect(container.textContent).not.toContain("Retry reflection");
+    expect(container.textContent).not.toContain("We couldn’t finish");
+  });
+
   it("keeps the saved partial reflection when retry fails", async () => {
     await click("Retry reflection");
 
@@ -265,7 +379,7 @@ describe("LogsSection recovery", () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ type: "progress", message: "Finishing reflection" })))
       .mockReturnValueOnce(refreshed.promise);
     await click("Retry reflection");
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/kids-discipleship/logs?memberId=child-1"));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(logsURL, expect.any(Object)));
     expect(container.textContent).not.toContain("Retry reflection");
     await act(async () => {
       refreshed.resolve(Response.json({

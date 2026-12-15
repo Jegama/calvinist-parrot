@@ -7,13 +7,14 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { POST as addPrayer } from "@/app/api/prayer-tracker/requests/route";
 import { POST as continueChat } from "@/app/api/journal/entries/[id]/continue-chat/route";
-import { POST as createPersonal } from "@/app/api/journal/entries/route";
+import { GET as listPersonal, POST as createPersonal } from "@/app/api/journal/entries/route";
+import { GET as readPersonal } from "@/app/api/journal/entries/[id]/route";
 import { POST as retryPersonal } from "@/app/api/journal/entries/[id]/reprocess/route";
 import { POST as createPlan, PATCH as updatePlan } from "@/app/api/kids-discipleship/annual-plan/route";
 import { POST as createVision, PATCH as updateVision } from "@/app/api/kids-discipleship/monthly-vision/route";
 import { journalHeaders, journalRevisionId } from "@/lib/journal-draft";
-import { POST as createHeritage } from "@/app/api/kids-discipleship/logs/route";
-import { PATCH as editHeritage } from "@/app/api/kids-discipleship/logs/[id]/route";
+import { GET as listHeritage, POST as createHeritage } from "@/app/api/kids-discipleship/logs/route";
+import { GET as readHeritage, PATCH as editHeritage } from "@/app/api/kids-discipleship/logs/[id]/route";
 import { POST as retryHeritage } from "@/app/api/kids-discipleship/logs/[id]/reprocess/route";
 import { GET as readDevotional } from "@/app/api/devotional-generation/route";
 import { getDevotionalId } from "@/utils/devotionalUtils";
@@ -165,8 +166,71 @@ describe.skipIf(!databaseUrl)("structured generation through the HTTP handlers a
     expect(after.journalEntriesCount - count.journalEntriesCount).toBe(create === createPersonal ? 1 : 0);
   });
 
+  it.each(features)("blocks $feature retries while a lost receipt is replayed during generation", async ({ create, retry, stages }) => {
+    invalidStage = undefined;
+    const personal = create === createPersonal;
+    const id = randomUUID();
+    operationIds.push(id);
+    const input = { draftId: id, entryText: text, memberId, category: "NURTURE" };
+    const before = transport.mock.calls.length;
+    const first = pauseNextResponse(personal ? journalResponses.title : journalResponses.summary, returnedModel);
+    const original = await create(submit(input));
+    await first.started;
+    const context = { params: Promise.resolve({ id }) };
+    try {
+      const replay = await readEvents(await create(submit(input)));
+      expect(replay).toHaveLength(1);
+      expect(replay[0]).toMatchObject({ replayed: true, entry: { id, generationStatus: "pending" } });
+      const listing = await (personal ? listPersonal : listHeritage)(new Request("http://localhost/api?memberId=" + memberId));
+      const data = await listing.json();
+      expect((data.entries ?? data.logs).find((row: { id: string }) => row.id === id)).toMatchObject({ generationStatus: "pending" });
+      const detail = await (personal ? readPersonal : readHeritage)(request(), context);
+      const row = await detail.json();
+      expect((row.log ?? row).generationStatus).toBe("pending");
+      const blocked = await retry(request(), context);
+      expect(blocked.status).toBe(409);
+      expect(await blocked.json()).toMatchObject({ generationStatus: "pending" });
+      expect(transport).toHaveBeenCalledTimes(before + 1);
+    } finally {
+      first.release();
+      await readEvents(original);
+    }
+    const receipt = await readEvents(await create(submit(input)));
+    expect(receipt[0].entry.generationStatus).toBe("complete");
+    expect(await db.journalReflectionLease.findUnique({ where: { entryId: id } })).toBeNull();
+    expect(transport).toHaveBeenCalledTimes(before + stages.length);
+  });
+
+  it.each(features)("finishes a claimed $feature reflection when the reader disconnects", async ({ create, retry, stages }) => {
+    invalidStage = undefined;
+    const id = randomUUID();
+    operationIds.push(id);
+    const input = { draftId: id, entryText: text, memberId, category: "NURTURE" };
+    const before = transport.mock.calls.length;
+    const first = pauseNextResponse(create === createPersonal ? journalResponses.title : journalResponses.summary, returnedModel);
+    const stream = await create(submit(input));
+    await first.started;
+    try {
+      await stream.body!.cancel();
+      expect((await retry(request(), { params: Promise.resolve({ id }) })).status).toBe(409);
+      expect(transport).toHaveBeenCalledTimes(before + 1);
+    } finally {
+      first.release();
+    }
+    await vi.waitFor(async () => {
+      expect(await db.journalReflectionLease.findUnique({ where: { entryId: id } })).toBeNull();
+    }, { timeout: 5000 });
+    expect((await readEvents(await create(submit(input))))[0].entry.generationStatus).toBe("complete");
+    expect(transport).toHaveBeenCalledTimes(before + stages.length);
+  });
+
   it("rejects a changed account on each draft save and reflection retry", async () => {
     const headers = await journalHeaders("another-member");
+    const poll = () => new Request("http://localhost/api?memberId=" + memberId, { headers });
+    for (const list of [listPersonal, listHeritage]) expect((await list(poll())).status).toBe(412);
+    for (const detail of [readPersonal, readHeritage]) {
+      expect((await detail(poll(), { params: Promise.resolve({ id: "existing" }) })).status).toBe(412);
+    }
     const write = () => submit({
       entryText: text, category: "NURTURE", memberId, planId: "plan", visionId: "vision",
       characterGoal: "Kindness", competencyGoal: "Piano", year: 2032,
@@ -377,40 +441,65 @@ describe.skipIf(!databaseUrl)("structured generation through the HTTP handlers a
     return { log: (await response.json()).log, operationId: heritageOperationId };
   }
 
-  it("uses the first persisted result and model for each stage across overlapping Heritage retries", async () => {
+  it("allows only one Heritage retry through both checkpoints", async () => {
     invalidStage = undefined;
     const context = await newHeritageLog();
     const before = transport.mock.calls.length;
-    const lateReflection = { ...journalResponses.summary, summary: "Discarded reflection." };
-    const slowCall1 = pauseNextResponse(lateReflection, "discarded-call1-model");
+    const reflection = { ...journalResponses.summary, summary: "The saved reflection." };
+    const suggestions = journalResponses.suggestedChildPrayerRequests;
+    const slowCall1 = pauseNextResponse(reflection, "saved-call1-model");
+    const slowCall2 = pauseNextResponse(suggestions, returnedModel);
     const first = await retryHeritage(request(), context);
     await slowCall1.started;
-
-    const reflection = { ...journalResponses.summary, summary: "The saved reflection." };
-    transport.mockImplementationOnce(async () => anthropicResponse(JSON.stringify(reflection), "saved-call1-model"));
-    const suggestions = journalResponses.suggestedChildPrayerRequests;
-    const slowCall2 = pauseNextResponse({ ...suggestions, tags: { ...suggestions.tags, virtue: ["Discarded"] } }, "discarded-call2-model");
-    const second = await retryHeritage(request(), context);
-    await slowCall2.started;
-    slowCall1.release();
-    const firstEvents = await readEvents(first);
-    slowCall2.release();
-    const secondEvents = await readEvents(second);
-
-    for (const events of [firstEvents, secondEvents]) {
-      expect(events.find(event => event.type === "call1_complete").call1).toEqual(reflection);
-      expect(events.find(event => event.type === "call2_complete").call2).toEqual(suggestions);
-      expect(events.at(-1)).toMatchObject({ type: "done", call1: reflection, call2: suggestions });
+    try {
+      expect((await retryHeritage(request(), context)).status).toBe(409);
+      slowCall1.release();
+      await slowCall2.started;
+      const overlap = await retryHeritage(request(), context);
+      expect(overlap.status).toBe(409);
+      expect(await overlap.json()).toMatchObject({ generationStatus: "pending" });
+    } finally {
+      slowCall1.release();
+      slowCall2.release();
     }
+    const events = await readEvents(first);
+    expect(events.at(-1)).toMatchObject({ type: "done", call1: reflection, call2: suggestions });
     const calls = transport.mock.calls.slice(before);
-    expect(calls).toHaveLength(4);
-    for (const [, init] of calls.slice(2)) {
-      expect(JSON.parse(String(init?.body)).messages[0].content).toContain(reflection.summary);
-    }
+    expect(calls).toHaveLength(2);
+    expect(JSON.parse(String(calls[1][1]?.body)).messages[0].content).toContain(reflection.summary);
     const log = await db.journalEntry.findUniqueOrThrow({ where: await context.params, include: { aiOutput: true } });
     expect(log.tags).toEqual(["Parenting", "Patience", "Social skills"]);
     expect(log.aiOutput).toMatchObject({ call1: reflection, call2: suggestions,
       modelInfo: { call1Model: "saved-call1-model", call2Model: returnedModel } });
+  });
+
+  it.each(features)("fences an expired $feature owner while another worker recovers the same entry", async ({ create, retry }) => {
+    invalidStage = undefined;
+    const id = randomUUID();
+    operationIds.push(id);
+    const overview = create === createPersonal ? journalResponses.title : journalResponses.summary;
+    const input = { draftId: id, entryText: text, memberId, category: "NURTURE" };
+    const context = { params: Promise.resolve({ id }) };
+    const stale = pauseNextResponse(overview, "stale-model");
+    const original = await create(submit(input));
+    await stale.started;
+    const replacement = pauseNextResponse(overview, returnedModel);
+    let resumed: Response;
+    try {
+      await db.journalReflectionLease.update({ where: { entryId: id }, data: { expiresAt: new Date(0) } });
+      expect((await readEvents(await create(submit(input))))[0].entry.generationStatus).toBe("failed");
+      resumed = await retry(request(), context);
+      await replacement.started;
+      stale.release();
+      expect((await readEvents(original)).at(-1)?.type).toBe("error");
+      expect(await db.journalEntryAI.findUnique({ where: { entryId: id } })).toBeNull();
+      expect((await retry(request(), context)).status).toBe(409);
+    } finally {
+      stale.release();
+      replacement.release();
+    }
+    expect((await readEvents(resumed)).at(-1)?.type).toBe("done");
+    expect(await db.journalReflectionLease.findUnique({ where: { entryId: id } })).toBeNull();
   });
 
   it.each(["call1", "call2"])("discards in-flight %s after a Heritage edit and retries from the edited input", async (stage) => {

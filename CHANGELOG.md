@@ -4,6 +4,7 @@
 
 - Resume unfinished Personal Journal entries, Heritage logs, annual plans and monthly visions after closing an editor or reloading the same tab. Drafts stay private on the device until you save and are cleared on sign-out. [#201](https://github.com/Jegama/calvinist-parrot/pull/201)
 - Keep newer household changes when recovering a plan or vision. If a reflection fails, retry it without creating another entry.
+- Before merging, apply `20261214000000_journal_reflection_lease` through the GitHub `Deploy Prisma Migrations` workflow, first in Preview and then in the protected Production environment. The new table prevents simultaneous reflection retries from duplicating work.
 
 ## 4.3.1 — December 14, 2026
 

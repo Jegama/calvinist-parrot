@@ -4,7 +4,7 @@ import { recordEngagement } from "@/lib/analytics/engagement-store";
 import prisma from "@/lib/prisma";
 import { samePlanFields } from "@/lib/plan-fields";
 import { accountDraftScope } from "@/lib/question-draft";
-import { getPersistedJournalGenerationStatus } from "@/types/journal";
+import { claimReflection, leaseExpiry, reflectionStatus } from "@/lib/journal-reflection";
 
 // The auth cookie, never this optional precondition, establishes identity.
 export async function checkJournalScope(request: Request, userId: string) {
@@ -48,6 +48,8 @@ export async function createJournalEntry(
   try {
     return await prisma.$transaction(async tx => {
       const entry = await tx.journalEntry.create({ data: { ...data, id } });
+      const reflectionOwner = await claimReflection(tx, entry.id);
+      if (!reflectionOwner) throw new Error("Could not claim the new journal reflection.");
       if (personal) {
         await tx.userProfile.update({
           where: { id: data.authorProfileId },
@@ -55,13 +57,13 @@ export async function createJournalEntry(
         });
       }
       await recordEngagement(personal ? "personal_journal" : "heritage_journal", "saved", entry.id, "web", tx);
-      return entry;
+      return { ...entry, reflectionOwner };
     });
   } catch (error) {
     if (!id || !(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
     const saved = await prisma.journalEntry.findUnique({
       where: { id, authorProfileId: data.authorProfileId, entryType: data.entryType },
-      include: { aiOutput: true },
+      include: { aiOutput: true, reflectionLease: leaseExpiry },
     });
     if (!saved || saved.entryText !== data.entryText || saved.subjectMemberId !== (data.subjectMemberId ?? null) ||
       saved.category !== (data.category ?? null) || saved.gospelConnection !== (data.gospelConnection ?? null) ||
@@ -75,7 +77,7 @@ export async function createJournalEntry(
       category: saved.category, gospelConnection: saved.gospelConnection,
       createdAt: saved.createdAt, updatedAt: saved.updatedAt,
       aiOutput: saved.aiOutput ? { call1: saved.aiOutput.call1, call2: saved.aiOutput.call2 } : null,
-      generationStatus: personal ? getPersistedJournalGenerationStatus(saved.aiOutput) : undefined,
+      generationStatus: reflectionStatus(saved),
     };
     return new Response(JSON.stringify({ type: "entry_created", replayed: true, entry }) + "\n", {
       headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" },

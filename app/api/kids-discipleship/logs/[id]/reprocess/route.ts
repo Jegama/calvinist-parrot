@@ -2,6 +2,7 @@
 
 import { NextResponse } from "next/server";
 import type { LogCategory } from "@prisma/client";
+import { claimReflectionRetry, reflectionStream } from "@/lib/journal-reflection";
 import { checkJournalScope } from "@/lib/journal-write";
 import prisma from "@/lib/prisma";
 import { requireAuthenticatedUser } from "@/lib/auth";
@@ -12,14 +13,7 @@ import {
   getCurrentAnnualPlan,
 } from "@/utils/kids-discipleship/llm";
 
-function streamEvent(
-  controller: ReadableStreamDefaultController<Uint8Array>,
-  event: object
-) {
-  controller.enqueue(
-    new TextEncoder().encode(`${JSON.stringify(event)}\n`)
-  );
-}
+export const maxDuration = 300;
 
 /**
  * POST /api/kids-discipleship/logs/[id]/reprocess
@@ -43,19 +37,9 @@ export async function POST(
       id: true,
       entryType: true,
       heritageOperationId: true,
-      entryDate: true,
-      entryText: true,
+      authorProfileId: true,
       category: true,
       subjectMemberId: true,
-      gospelConnection: true,
-      aiOutput: {
-        select: {
-          id: true,
-          call1: true,
-          call2: true,
-          modelInfo: true,
-        },
-      },
     },
   });
 
@@ -98,65 +82,34 @@ export async function POST(
     return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
   }
 
-  if (log.aiOutput?.call1 && log.aiOutput.call2) {
-    return NextResponse.json(
-      { error: "This log already has a complete shepherding reflection." },
-      { status: 409 }
-    );
-  }
+  const run = await claimReflectionRetry(log);
+  if (run instanceof Response) return run;
+  return reflectionStream(run, async send => {
+    const annualPlan = await getCurrentAnnualPlan(child.id);
+    const promptContext = buildPromptContext({
+      childId: child.id,
+      childName: child.displayName,
+      childBirthdate: child.birthdate!,
+      category: run.category as LogCategory,
+      entryText: run.entryText,
+      gospelConnection: run.gospelConnection,
+      characterGoal: annualPlan?.characterGoal || null,
+      competencyGoal: annualPlan?.competencyGoal || null,
+    });
 
-  const annualPlan = await getCurrentAnnualPlan(child.id);
-  const promptContext = buildPromptContext({
-    childId: child.id,
-    childName: child.displayName,
-    childBirthdate: child.birthdate,
-    category: log.category as LogCategory,
-    entryText: log.entryText,
-    gospelConnection: log.gospelConnection,
-    characterGoal: annualPlan?.characterGoal || null,
-    competencyGoal: annualPlan?.competencyGoal || null,
-  });
-
-  const stream = new ReadableStream({
-    async start(controller) {
-      try {
-        const { call1, call2, tags } = await generateKidsReflection(
-          log,
-          promptContext,
-          (event) => streamEvent(controller, event),
-          log.aiOutput
-        );
-
-        streamEvent(controller, {
-          type: "done",
-          entry: {
-            id: log.id,
-            entryDate: log.entryDate.toISOString(),
-            entryText: log.entryText,
-            category: log.category,
-            gospelConnection: log.gospelConnection,
-            tags,
-          },
-          call1,
-          call2,
-        });
-      } catch (error) {
-        console.error("Error reprocessing kids log:", error);
-        streamEvent(controller, {
-          type: "error",
-          message: "AI processing failed. Please try again.",
-        });
-      } finally {
-        controller.close();
-      }
-    },
-  });
-
-  return new Response(stream, {
-    headers: {
-      "Content-Type": "application/x-ndjson",
-      "Cache-Control": "no-cache",
-      Connection: "keep-alive",
-    },
+    const { call1, call2, tags } = await generateKidsReflection(run, promptContext, send, run.aiOutput);
+    send({
+      type: "done",
+      entry: {
+        id: run.id,
+        entryDate: run.entryDate.toISOString(),
+        entryText: run.entryText,
+        category: run.category,
+        gospelConnection: run.gospelConnection,
+        tags,
+      },
+      call1,
+      call2,
+    });
   });
 }

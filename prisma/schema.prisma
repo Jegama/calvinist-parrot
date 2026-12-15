@@ -2,7 +2,7 @@
 
 // Always use  `npx prisma migrate dev` to apply changes to the dev database
 // To see the tables locally, use `npx prisma studio`
-// For production, use `npx prisma migrate deploy` after deploying new code
+// Use the Deploy Prisma Migrations workflow for Preview and Production before merging dependent code.
 
 generator client {
   provider = "prisma-client-js"
@@ -237,6 +237,7 @@ model journalEntry {
   // Relations
   space            prayerFamilySpace?      @relation(fields: [spaceId], references: [id])
   aiOutput         journalEntryAI?
+  reflectionLease  JournalReflectionLease?
   personalRequests prayerPersonalRequest[] @relation("PersonalRequestSource")
   familyRequests   prayerFamilyRequest[]   @relation("FamilyRequestSource")
 
@@ -244,6 +245,14 @@ model journalEntry {
   @@index([authorProfileId])
   @@index([subjectMemberId])
   @@index([entryType])
+}
+
+// Acquired for one reflection run, released on completion or by expiry after a crash.
+model JournalReflectionLease {
+  entryId   String       @id
+  owner     String       @db.Uuid
+  expiresAt DateTime     @db.Timestamptz(3)
+  entry     journalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
 }
 
 model journalEntryAI {

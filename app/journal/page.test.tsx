@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { journalResponses } from "@/tests/fixtures/journal-responses";
+import { accountDraftScope } from "@/lib/question-draft";
 import JournalPage from "./page";
 
 const session = { user: { $id: "reader" }, draftGeneration: null, refresh: async () => true };
@@ -19,6 +20,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   window.sessionStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -27,16 +29,21 @@ afterEach(() => {
 describe("Personal Journal draft recovery", () => {
   const text = " A fictional journal entry.\n".repeat(60);
   const editor = () => document.querySelector("textarea")!;
-  const click = (label: string) => act(async () => {
+  const waitForRefresh = (reads: number) => vi.waitFor(
+    () => expect(scopes).toHaveLength(reads + (detail ? 2 : 1)), { interval: 10 },
+  );
+  const click = (label: string, { expectRefresh = true } = {}) => act(async () => {
     const button = Array.from(document.querySelectorAll("button")).find(b =>
       b.textContent?.trim() === label && !b.closest('[aria-hidden="true"]')
     );
     expect(button, label).toBeDefined();
     const requests = submit.mock.calls.length;
+    const reads = scopes.length;
     button!.click();
     if (label === "Save Entry" || label === "Retry reflection") {
       // WebCrypto computes the account precondition asynchronously.
       await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(requests + 1), { interval: 10 });
+      if (expectRefresh) await waitForRefresh(reads);
     }
   });
   const write = (value = text) => act(async () => {
@@ -47,12 +54,23 @@ describe("Personal Journal draft recovery", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   });
   const stream = (...events: object[]) => new Response(events.map(event => JSON.stringify(event)).join("\n"));
+  const pending = {
+    id: "confirmed", entryDate: "2026-12-14", entryText: text, tags: [], generationStatus: "pending",
+  };
+  const progress = "Your entry was saved. Your reflection is still in progress.";
+  const poll = () => act(async () => {
+    const reads = scopes.length;
+    await vi.advanceTimersByTimeAsync(3000);
+    await waitForRefresh(reads);
+  });
 
   let root: Root;
   let client: QueryClient;
   let container: HTMLDivElement;
   let saved: object[];
   let detail: object | undefined;
+  let offline: boolean;
+  let scopes: (string | null)[];
   const submit = vi.fn<typeof fetch>();
   const visit = () => act(async () => {
     root.render(<QueryClientProvider client={client}><JournalPage /></QueryClientProvider>);
@@ -65,14 +83,23 @@ describe("Personal Journal draft recovery", () => {
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     saved = [];
     detail = undefined;
+    offline = false;
+    scopes = [];
     const entries = { entries: [], page: 1, totalPages: 0, total: 0 };
     client.setQueryData(["journal", "entries", "reader", 1, "", []], entries);
     client.setQueryData(["household", "status", "reader"], { hasHousehold: false });
     client.setQueryData(["journal", "focus", "reader"], { entriesAnalyzed: 0 });
     submit.mockReset();
     vi.stubGlobal("fetch", (url: string, options?: RequestInit) => {
-      if (url.startsWith("/api/journal/entries?")) return Promise.resolve(Response.json({ ...entries, entries: saved }));
-      if (url === "/api/journal/entries/confirmed" && detail) return Promise.resolve(Response.json(detail));
+      if (!options?.method) scopes.push(new Headers(options?.headers).get("x-parrot-draft-scope"));
+      if (url.startsWith("/api/journal/entries?")) {
+        if (offline) return Promise.reject(new Error("Offline"));
+        return Promise.resolve(Response.json({ ...entries, entries: saved }));
+      }
+      if (url === "/api/journal/entries/confirmed" && detail) {
+        if (detail instanceof Promise || detail instanceof Response) return Promise.resolve(detail);
+        return Promise.resolve(Response.json(detail));
+      }
       return submit(url, options);
     });
     await visit();
@@ -112,7 +139,7 @@ describe("Personal Journal draft recovery", () => {
     await click("Write Today's Entry");
     await write();
     submit.mockRejectedValueOnce(new TypeError("Offline"));
-    await click("Save Entry");
+    await click("Save Entry", { expectRefresh: false });
     expect(editor().value).toBe(text);
     const body = JSON.parse(String(submit.mock.calls[0][1]?.body));
     expect(body).toMatchObject({ draftId: expect.any(String), entryText: text });
@@ -195,18 +222,164 @@ describe("Personal Journal draft recovery", () => {
     expect(container.textContent).toContain("Retry reflection");
   });
 
+  it("checks a replayed pending entry outside the list until it completes", async () => {
+    await click("Write Today's Entry");
+    await write();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: pending, replayed: true }));
+    await click("Save Entry");
+    expect(container.textContent).toContain(progress);
+    expect(container.textContent).not.toContain("Retry reflection");
+    expect(editor()).toBeNull();
+    detail = {
+      ...pending, generationStatus: "complete",
+      aiOutput: { call1: { ...journalResponses.title, title: "Finished after replay" }, call2: null },
+    };
+    await poll();
+    expect(container.textContent).toContain("Finished after replay");
+    // Initial list, poll list, then the detail hidden by the filter.
+    const scope = await accountDraftScope("reader");
+    expect(scopes).toEqual([scope, scope, scope]);
+    expect(container.textContent).not.toContain(progress);
+    expect(container.textContent).not.toContain("Retry reflection");
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves newer streamed sections through a pending refresh and a partial result", async () => {
+    await click("Write Today's Entry");
+    await write();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    saved = [pending];
+    const title = "Overview before interruption";
+    submit.mockResolvedValueOnce(stream(
+      { type: "entry_created", entry: pending },
+      { type: "call1a_complete", call1a: { ...journalResponses.title, title } },
+    ));
+    await click("Save Entry");
+    expect(container.textContent).toContain(progress);
+    expect(container.textContent).not.toContain("Retry reflection");
+    await poll();
+    saved = [{
+      ...pending, generationStatus: "partial",
+      aiOutput: { call1: { ...journalResponses.title, ...journalResponses.scripture, scripture: [] }, call2: null },
+    }];
+    await poll();
+    expect(container.textContent).toContain(title);
+    expect(container.textContent).toContain(journalResponses.scripture.practicalNextSteps[0]);
+    expect(container.textContent).toContain("Retry reflection");
+    expect(container.textContent).not.toContain(progress);
+  });
+
+  it("waits after a busy retry and only offers retry again after a confirmed failure", async () => {
+    await click("Write Today's Entry");
+    await write();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const failed = { ...pending, generationStatus: "failed" };
+    saved = [failed];
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: failed, replayed: true }));
+    await click("Save Entry");
+    saved = [];
+    submit.mockResolvedValueOnce(Response.json({
+      error: "Reflection already in progress.", generationStatus: "pending",
+    }, { status: 409 }));
+    await click("Retry reflection");
+    expect(container.textContent).toContain(progress);
+    expect(container.textContent).not.toContain("Retry reflection");
+    detail = failed;
+    await poll();
+    expect(container.textContent).toContain("Retry reflection");
+    expect(container.textContent).not.toContain(progress);
+    expect(submit).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["complete", "pending"])("keeps a %s retry in the matching account’s cache when the list refresh fails", async generationStatus => {
+    const partial = { ...pending, generationStatus: "partial" };
+    const sibling = { ...partial, id: "sibling", entryText: "Another entry" };
+    const key = ["journal", "entries", "reader", 1, "", []];
+    const other = ["journal", "entries", "other", 1, "", []];
+    client.setQueryData(other, { entries: [partial] });
+    await click("Write Today's Entry");
+    await write();
+    saved = [partial, sibling];
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: partial, replayed: true }));
+    await click("Save Entry");
+    offline = true;
+    const done = { type: "done", call1: journalResponses.title, call2: null };
+    submit.mockResolvedValueOnce(generationStatus === "complete"
+      ? stream(done)
+      : Response.json({ generationStatus, error: "Reflection already in progress." }, { status: 409 }));
+    await click("Retry reflection");
+    expect(client.getQueryData(key)).toMatchObject({ entries: [{ ...partial, generationStatus }, sibling] });
+    expect(client.getQueryData(other)).toEqual({ entries: [partial] });
+    expect(container.textContent).not.toContain("Retry reflection");
+  });
+
+  it.each([true, false])("refreshes a pending entry after reload (opened %s)", async opened => {
+    await act(async () => root.render(null));
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    client.setQueryData(["journal", "entries", "reader", 1, "", []], { entries: [pending], page: 1, totalPages: 1, total: 1 });
+    await visit();
+    expect(container.textContent).toContain("Reflection in progress");
+    expect(container.textContent).not.toContain("Retry");
+    if (opened) {
+      await act(async () => container.querySelector<HTMLElement>("h3")!.click());
+      expect(container.textContent).toContain(progress);
+    }
+    saved = [{ ...pending, generationStatus: "failed" }];
+    await poll();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(container.textContent).toContain(opened ? "Retry reflection" : "Retry");
+    expect(container.textContent).not.toContain("Reflection in progress");
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("does not report a stale pending status or offer retry while the check is offline", async () => {
+    await click("Write Today's Entry");
+    await write();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: pending, replayed: true }));
+    await click("Save Entry");
+    detail = new Response(null, { status: 503 });
+    await poll();
+    expect(container.textContent).toContain("We couldn’t check the reflection yet");
+    expect(container.textContent).not.toContain(progress);
+    expect(container.textContent).not.toContain("Retry reflection");
+    detail = { ...pending, generationStatus: "partial" };
+    await poll();
+    expect(container.textContent).toContain("Retry reflection");
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a late detail check after selecting another entry", async () => {
+    await click("Write Today's Entry");
+    await write();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const other = { ...pending, id: "other", entryText: "The selected entry", generationStatus: "complete" };
+    saved = [other];
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: pending, replayed: true }));
+    await click("Save Entry");
+    const held = Promise.withResolvers<Response>();
+    detail = held.promise;
+    await poll();
+    await act(async () => container.querySelector<HTMLElement>("h3")!.click());
+    await act(async () => held.resolve(Response.json({ ...pending, generationStatus: "failed" })));
+    expect(container.textContent).not.toContain(text);
+    expect(container.textContent).not.toContain("Retry reflection");
+    expect(container.textContent).not.toContain(progress);
+  });
+
   it("reuses the receipt after editing, reloading and undoing an accidental change", async () => {
     await click("Write Today's Entry");
     await write();
     submit.mockRejectedValueOnce(new TypeError("Lost receipt"));
-    await click("Save Entry");
+    await click("Save Entry", { expectRefresh: false });
     await write(text + "a");
     await act(async () => root.render(null));
     await visit();
     await click("Resume draft");
     await write();
     submit.mockRejectedValueOnce(new TypeError("Lost receipt"));
-    await click("Save Entry");
+    await click("Save Entry", { expectRefresh: false });
     expect(submit.mock.calls[1][1]?.body).toBe(submit.mock.calls[0][1]?.body);
   });
 
@@ -214,7 +387,7 @@ describe("Personal Journal draft recovery", () => {
     await click("Write Today's Entry");
     await write();
     submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: {} }));
-    await click("Save Entry");
+    await click("Save Entry", { expectRefresh: false });
     expect(editor().value).toBe(text);
     expect(document.body.textContent).toContain("We couldn’t confirm the save.");
     const { draftId } = JSON.parse(String(submit.mock.calls[0][1]?.body));
@@ -235,7 +408,7 @@ describe("Personal Journal draft recovery", () => {
     submit.mockReturnValueOnce(pending.promise);
     await click("Write Today's Entry");
     await write();
-    await click("Save Entry");
+    await click("Save Entry", { expectRefresh: false });
     const { draftId } = JSON.parse(String(submit.mock.calls[0][1]?.body));
     await act(async () => root.render(null));
     await visit();
@@ -249,7 +422,7 @@ describe("Personal Journal draft recovery", () => {
     expect(editor().value).toBe(revised);
     expect(submit).toHaveBeenCalledTimes(1);
     submit.mockRejectedValueOnce(new TypeError("Offline"));
-    await click("Save Entry");
+    await click("Save Entry", { expectRefresh: false });
     const second = JSON.parse(String(submit.mock.calls[1][1]?.body));
     expect(second.entryText).toBe(revised);
     expect(second.draftId).toEqual(expect.any(String));
@@ -288,7 +461,9 @@ it("keeps saved safety notices and prayer suggestions when a retry disconnects a
     expect(retry).toBeDefined();
     await act(async () => {
       retry!.click();
-      await vi.waitFor(() => expect(fetch).toHaveBeenCalled(), { interval: 10 });
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(
+        expect.stringContaining("/api/journal/entries?"), expect.any(Object)
+      ), { interval: 10 });
     });
     expect(container.textContent).toContain("Generation stopped before it finished");
     expect(container.textContent).toContain("Replayed overview");

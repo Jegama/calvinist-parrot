@@ -27,6 +27,7 @@ vi.mock("@/lib/prisma", () => {
     userProfile: { findUnique: async () => ({ id: "profile-1" }), update: vi.fn() },
     journalEntry: { create: mocks.create, findUnique: mocks.find, findMany: async () => [], update: vi.fn() },
     journalEntryAI: { findUnique: mocks.saved, upsert: mocks.upsert },
+    journalReflectionLease: { deleteMany: async () => ({ count: 1 }) },
     $queryRaw: async () => [{ tags: [] }],
     $executeRaw: async () => 1,
   };

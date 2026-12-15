@@ -5,6 +5,7 @@
 import { createHash } from "crypto";
 import { markUsageOperationComplete } from "@/lib/provider-usage";
 import prisma from "@/lib/prisma";
+import { requireReflectionOwner, type ReflectionRun } from "@/lib/journal-reflection";
 import { parrotAI, JOURNAL_MODEL } from "@/lib/parrot-ai";
 import {
   type KidsCall1Output,
@@ -225,13 +226,14 @@ function savedModel(modelInfo: unknown, stage: "call1Model" | "call2Model"): str
   return "unknown";
 }
 
-type HeritageEntry = { id: string; heritageOperationId: string | null };
+type HeritageEntry = ReflectionRun & { heritageOperationId: string | null };
 
 async function lockHeritageRevision(tx: Prisma.TransactionClient, entry: HeritageEntry) {
   const log = await lockKidsLog(tx, entry.id);
   if (!log || log.heritageOperationId !== entry.heritageOperationId) {
     throw new Error("Heritage log changed during generation");
   }
+  await requireReflectionOwner(tx, entry);
 }
 
 // A concurrent request may have saved Call 1 while the provider was running.

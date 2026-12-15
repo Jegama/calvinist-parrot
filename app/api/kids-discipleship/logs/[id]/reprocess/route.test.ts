@@ -27,6 +27,7 @@ vi.mock("@/lib/householdService", () => ({
 vi.mock("@/lib/prisma", () => ({
   default: {
     journalEntry: { findUnique: mocks.findLog },
+    journalReflectionLease: { deleteMany: async () => ({ count: 1 }) },
     prayerMember: { findUnique: mocks.findChild },
     userProfile: { findUnique: mocks.findProfile },
     discipleshipAnnualPlan: { findUnique: mocks.getCurrentAnnualPlan },
@@ -149,7 +150,7 @@ describe("POST /api/kids-discipleship/logs/[id]/reprocess", () => {
         findUniqueOrThrow: async () => (await mocks.findLog()).aiOutput ?? checkpoint,
         update: mocks.saveAI,
       },
-      journalEntry: { create: mocks.createLog, update: mocks.updateTags },
+      journalEntry: { create: mocks.createLog, update: mocks.updateTags, findUnique: mocks.findLog },
     }));
     mocks.generate.mockImplementation(async ({ usage }) => ({
       model: `returned-haiku-${usage.stage}`,

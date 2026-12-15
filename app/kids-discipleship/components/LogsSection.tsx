@@ -44,6 +44,7 @@ import {
 } from "lucide-react";
 import { BibleVerse } from "@/components/BibleVerse";
 import type { KidsCall1Output, KidsCall2Output } from "@/lib/prompts/kids-discipleship";
+import type { JournalGenerationStatus } from "@/types/journal";
 
 const logDraftSchema = z.object({
   category: z.enum(["NURTURE", "ADMONITION"]),
@@ -65,6 +66,8 @@ interface LogEntry {
   gospelConnection: string | null;
   tags: string[];
   createdAt: string;
+  generationStatus?: JournalGenerationStatus;
+  statusUnknown?: boolean;
   aiOutput: {
     call1: KidsCall1Output | null;
     call2: KidsCall2Output | null;
@@ -140,11 +143,42 @@ async function consumeLogStream(
   }
 }
 
-async function fetchLogs(memberId: string): Promise<LogsResponse> {
+function keepCheckpoints(saved: LogEntry, previous?: LogEntry): LogEntry {
+  // A poll can land between a streamed stage and its durable checkpoint.
+  // Never carry a previous revision's output over a household edit.
+  if (!previous?.aiOutput || saved.aiOutput?.call2 ||
+      saved.entryText !== previous.entryText || saved.category !== previous.category) return saved;
+  return {
+    ...saved,
+    aiOutput: {
+      call1: saved.aiOutput?.call1 ?? previous.aiOutput.call1,
+      call2: saved.aiOutput?.call2 ?? previous.aiOutput.call2,
+    },
+  };
+}
+
+async function fetchLogs(memberId: string, headers: HeadersInit, previous: LogEntry[]): Promise<LogsResponse> {
   const params = new URLSearchParams({ memberId });
-  const res = await fetch(`/api/kids-discipleship/logs?${params}`);
+  const res = await fetch(`/api/kids-discipleship/logs?${params}`, { headers }).then(verifyJournalResponse);
   if (!res.ok) throw new Error("Failed to fetch logs");
-  return res.json();
+  const page: LogsResponse = await res.json();
+  const logs = page.logs.map(log => keepCheckpoints(log, previous.find(item => item.id === log.id)));
+  // A pending reflection can drop out of the first page when a partner
+  // saves another log. Resolve that exact record until its run finishes.
+  for (const pending of previous) {
+    if (pending.generationStatus !== "pending" || logs.some(log => log.id === pending.id)) continue;
+    try {
+      const detail = await fetch(`/api/kids-discipleship/logs/${pending.id}`, { headers }).then(verifyJournalResponse);
+      if (detail.status === 404 || detail.status === 403) continue;
+      const saved = detail.ok && (await detail.json()).log;
+      if (saved?.id === pending.id && saved.generationStatus) {
+        logs.push(keepCheckpoints(saved, pending));
+        continue;
+      }
+    } catch { /* A lost status check is not a failed reflection. */ }
+    logs.push({ ...pending, statusUnknown: true });
+  }
+  return { ...page, logs };
 }
 
 export function LogsSection({ userId, memberId, childName }: Props) {
@@ -194,17 +228,40 @@ export function LogsSection({ userId, memberId, childName }: Props) {
 
   const PAGE_SIZE = 5;
 
-  // Fetch all logs once, filter client-side to avoid extra network calls
-  const { data, isLoading } = useQuery({
+  // Poll the household list only while a saved reflection needs checking.
+  const { data, isLoading, isRefetchError } = useQuery({
     queryKey: ["kids-discipleship", "logs", memberId],
-    queryFn: () => fetchLogs(memberId),
+    queryFn: async () => fetchLogs(
+      memberId, await journalHeaders(userId),
+      queryClient.getQueryData<LogsResponse>(["kids-discipleship", "logs", memberId])?.logs ?? [],
+    ),
     enabled: !!userId && !!memberId,
+    refetchInterval: query => query.state.data?.logs.some(log => log.generationStatus === "pending") ? 3000 : false,
   });
 
   // A disconnected stream can miss stages already stored for this log.
   const savedLog = data?.logs.find(log => log.id === streamedLog?.id);
-  const newLogEntry = savedLog?.aiOutput?.call1 && (savedLog.aiOutput.call2 || !streamedLog?.aiOutput?.call1)
-    ? savedLog : streamedLog;
+  const newLogEntry = savedLog
+    ? keepCheckpoints(savedLog, streamedLog ?? undefined)
+    : streamedLog?.generationStatus === "pending" ? null : streamedLog;
+
+  const watchReflection = useCallback((entry: LogEntry) => {
+    // A failed refresh must not return the user to a cached Retry button.
+    const key = ["kids-discipleship", "logs", memberId];
+    if (!queryClient.getQueryState(key)) return;
+    // Hand off the pending card to the query. If its detail is deleted or
+    // access is removed, don't fall back to displaying the old stream.
+    setStreamedLog(current => current?.id === entry.id ? { ...current, generationStatus: "pending" } : current);
+    queryClient.setQueryData<LogsResponse>(key, previous => {
+      const page = previous ?? { logs: [], page: 1, limit: 20, total: 0, totalPages: 0 };
+      const present = page.logs.find(log => log.id === entry.id);
+      const pending: LogEntry = { ...(present ?? entry), generationStatus: "pending" };
+      return {
+        ...page,
+        logs: present ? page.logs.map(log => log === present ? pending : log) : [pending, ...page.logs],
+      };
+    });
+  }, [memberId, queryClient]);
 
   const updateVisibleLog = useCallback(
     (logId: string, update: (entry: LogEntry) => LogEntry) => {
@@ -356,7 +413,8 @@ export function LogsSection({ userId, memberId, childName }: Props) {
     setStreamProgress("Creating log...");
     setSubmissionError(null);
     setLogActionError(null);
-    let createdLogId: string | null = null;
+    let created: LogEntry | undefined;
+    let interrupted = false;
 
     try {
       const { headers, draftId, confirm } = await draft.prepare();
@@ -373,7 +431,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
       }).then(verifyJournalResponse);
 
       await consumeLogStream(response, (event) => {
-        if (!createdLogId && event.type !== "entry_created" && event.type !== "error") {
+        if (!created && event.type !== "entry_created" && event.type !== "error") {
           throw new Error("We couldn’t confirm that this log was saved.");
         }
         switch (event.type) {
@@ -381,10 +439,9 @@ export function LogsSection({ userId, memberId, childName }: Props) {
             if (typeof event.entry?.id !== "string" || !event.entry.id.trim()) {
               throw new Error("We couldn’t confirm that this log was saved.");
             }
-            createdLogId = event.entry.id;
             confirm();
-            setStreamedLog({
-              id: createdLogId,
+            created = {
+              id: event.entry.id,
               entryDate: event.entry.entryDate || new Date().toISOString(),
               entryText: event.entry.entryText || entryText,
               category:
@@ -395,7 +452,9 @@ export function LogsSection({ userId, memberId, childName }: Props) {
               tags: event.entry.tags ?? [],
               createdAt: event.entry.createdAt ?? new Date().toISOString(),
               aiOutput: event.entry.aiOutput ?? null,
-            });
+            };
+            interrupted = !event.replayed || event.entry.generationStatus === "pending";
+            setStreamedLog(created);
             break;
           }
 
@@ -429,11 +488,13 @@ export function LogsSection({ userId, memberId, childName }: Props) {
             break;
 
           case "done":
+            interrupted = false;
             setStreamedLog((current) =>
               current
                 ? {
                     ...current,
                     tags: event.entry.tags || [],
+                    generationStatus: "complete",
                     aiOutput: { call1: event.call1, call2: event.call2 },
                   }
                 : null
@@ -441,6 +502,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
             break;
 
           case "error":
+            interrupted = false;
             throw new Error(event.message);
         }
       });
@@ -451,14 +513,15 @@ export function LogsSection({ userId, memberId, childName }: Props) {
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Failed to create log";
-      if (createdLogId) {
-        setLogActionError({ id: createdLogId, message });
+      if (created) {
+        setLogActionError({ id: created.id, message });
       } else {
         setSubmissionError(message);
       }
     } finally {
       // Keep the saved log in history even if the reflection stream broke.
-      if (createdLogId) {
+      if (created) {
+        if (interrupted) watchReflection(created);
         await queryClient.invalidateQueries({
           queryKey: ["kids-discipleship", "logs", memberId],
         });
@@ -470,7 +533,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
 
   const handleRetry = useCallback(
     async (entry: LogEntry) => {
-      if (retryingLogId || deletingLogId) return;
+      if (retryingLogId || deletingLogId || entry.generationStatus === "pending") return;
 
       setRetryingLogId(entry.id);
       setRetryProgress({
@@ -478,6 +541,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
         message: "Regenerating shepherding reflection...",
       });
       setLogActionError(null);
+      let interrupted = true;
 
       try {
         const response = await fetch(
@@ -485,6 +549,10 @@ export function LogsSection({ userId, memberId, childName }: Props) {
           { method: "POST", headers: await journalHeaders(userId) }
         ).then(verifyJournalResponse);
 
+        if (response.status === 409 && (await response.clone().json().catch(() => null))?.generationStatus === "pending") {
+          return;
+        }
+        interrupted = response.ok;
         await consumeLogStream(response, (event) => {
           switch (event.type) {
             case "entry_created":
@@ -512,14 +580,18 @@ export function LogsSection({ userId, memberId, childName }: Props) {
               break;
 
             case "done":
+              interrupted = false;
               updateVisibleLog(entry.id, (current) => ({
                 ...current,
                 tags: event.entry.tags || [],
+                generationStatus: "complete",
+                statusUnknown: false,
                 aiOutput: { call1: event.call1, call2: event.call2 },
               }));
               break;
 
             case "error":
+              interrupted = false;
               throw new Error(event.message);
           }
         });
@@ -536,6 +608,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
       } finally {
         // A dropped stream can miss a committed stage. Wait for the saved
         // record before offering another retry, even on error or conflict.
+        if (interrupted) watchReflection(entry);
         await queryClient.invalidateQueries({ queryKey: ["kids-discipleship", "logs", memberId] });
         setRetryingLogId(null);
         setRetryProgress(null);
@@ -547,6 +620,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
       queryClient,
       retryingLogId,
       updateVisibleLog,
+      watchReflection,
       userId,
     ]
   );
@@ -785,6 +859,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
           <LogCard
             entry={newLogEntry}
             isNew
+            statusUnknown={isRefetchError}
             isProcessing={
               isSubmitting || retryingLogId === newLogEntry.id
             }
@@ -838,6 +913,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
                   <LogCard
                     key={log.id}
                     entry={log}
+                    statusUnknown={isRefetchError}
                     isProcessing={retryingLogId === log.id}
                     processMessage={
                       retryProgress?.id === log.id
@@ -932,6 +1008,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
 function LogCard({
   entry,
   isNew,
+  statusUnknown,
   isProcessing = false,
   processMessage,
   actionError,
@@ -941,6 +1018,7 @@ function LogCard({
 }: {
   entry: LogEntry;
   isNew?: boolean;
+  statusUnknown: boolean;
   isProcessing?: boolean;
   processMessage?: string | null;
   actionError?: string | null;
@@ -949,6 +1027,10 @@ function LogCard({
   onDelete: () => void;
 }) {
   const [showReflection, setShowReflection] = useState(isNew);
+  const pending = entry.generationStatus === "pending";
+  const incomplete = entry.generationStatus
+    ? ["partial", "failed"].includes(entry.generationStatus)
+    : !entry.aiOutput?.call1 || !entry.aiOutput.call2;
 
   const formatDate = (dateStr: string) => {
     return new Date(dateStr).toLocaleDateString("en-US", {
@@ -995,7 +1077,7 @@ function LogCard({
             size="icon"
             className="h-8 w-8 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
             onClick={onDelete}
-            disabled={isProcessing || isDeleting}
+            disabled={isProcessing || pending || isDeleting}
             aria-label={`Delete log from ${formatDate(entry.entryDate)}`}
             title="Delete log"
           >
@@ -1028,19 +1110,23 @@ function LogCard({
         </div>
       )}
 
-      {isProcessing && (
+      {(isProcessing || pending) && (
         <div
           className="mb-4 flex items-center gap-3 rounded-lg bg-muted/50 p-4"
           role="status"
         >
           <Loader2 className="h-5 w-5 shrink-0 animate-spin text-accent" aria-hidden="true" />
           <span className="text-sm">
-            {processMessage || "Regenerating shepherding reflection..."}
+            {pending
+              ? statusUnknown || entry.statusUnknown
+                ? "Your entry was saved. We couldn’t check the reflection yet. We’ll keep checking."
+                : "Your entry was saved. Your reflection is still in progress."
+              : processMessage || "Regenerating shepherding reflection..."}
           </span>
         </div>
       )}
 
-      {(!entry.aiOutput?.call1 || !entry.aiOutput.call2) && !isProcessing && (
+      {incomplete && !isProcessing && (
         <div className="rounded-lg border border-warning/30 bg-warning/10 p-4">
           <div className="flex items-start gap-3">
             <AlertCircle

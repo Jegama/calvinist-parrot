@@ -97,7 +97,7 @@ type StreamEvent =
   | { type: "error"; message: string };
 
 // API functions
-async function fetchEntries(page: number, search?: string, tags?: string[]): Promise<JournalEntriesResponse> {
+async function fetchEntries(headers: HeadersInit, page: number, search?: string, tags?: string[]): Promise<JournalEntriesResponse> {
   const params = new URLSearchParams({
     page: String(page),
     limit: "10",
@@ -105,7 +105,7 @@ async function fetchEntries(page: number, search?: string, tags?: string[]): Pro
   if (search) params.append("search", search);
   if (tags && tags.length > 0) params.append("tags", tags.join(","));
 
-  const res = await fetch(`/api/journal/entries?${params}`);
+  const res = verifyJournalResponse(await fetch(`/api/journal/entries?${params}`, { headers }));
   if (!res.ok) throw new Error("Failed to fetch entries");
   return res.json();
 }
@@ -133,6 +133,8 @@ async function readApiError(response: Response, fallback: string) {
 }
 
 type StreamedSections = { call1: Partial<Call1Output>; call2?: Call2Output };
+type ActiveEntry = JournalEntry & { streamed?: StreamedSections; statusUnknown?: boolean };
+const reflectionPollMs = 3000;
 
 async function consumeJournalStream(
   response: Response,
@@ -248,7 +250,7 @@ function JournalContent() {
     maxViewportRatio: 0.42,
     enabled: draft.editing,
   });
-  const [activeEntry, setActiveEntry] = useState<JournalEntry | null>(null);
+  const [activeEntry, setActiveEntry] = useState<ActiveEntry | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
   // Streaming state - supports progressive loading with partial Call1
@@ -263,13 +265,17 @@ function JournalContent() {
   const [pendingDeleteEntry, setPendingDeleteEntry] = useState<JournalEntry | null>(null);
   const [deletingEntryId, setDeletingEntryId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const pendingId = !isSubmitting && activeEntry?.generationStatus === "pending" ? activeEntry.id : null;
 
   // Queries
   const { data, isLoading, error } = useQuery({
     queryKey: ["journal", "entries", user?.$id, page, search, selectedTags],
-    queryFn: () => fetchEntries(page, search || undefined, selectedTags.length > 0 ? selectedTags : undefined),
+    queryFn: async () => fetchEntries(await journalHeaders(user!.$id), page, search || undefined, selectedTags),
     enabled: !!user?.$id,
     staleTime: 1000 * 60 * 5, // 5 minutes
+    // The selected entry refreshes the list too, including while filtered out.
+    refetchInterval: query => !isSubmitting && !pendingId &&
+      query.state.data?.entries.some(entry => entry.generationStatus === "pending") ? reflectionPollMs : false,
   });
 
   // Household status query
@@ -285,35 +291,75 @@ function JournalContent() {
     draft.start({ entryText: "" });
   };
 
-  const refreshEntries = useCallback(async (id: string, interrupted: boolean, streamed: StreamedSections) => {
-    const queryKey = ["journal", "entries", user?.$id];
+  const refreshEntries = useCallback(async (
+    id: string, interrupted: boolean, streamed?: StreamedSections, signal?: AbortSignal,
+  ) => {
+    if (!user?.$id) return;
+    const queryKey = ["journal", "entries", user.$id];
     await queryClient.invalidateQueries({ queryKey });
+    if (signal?.aborted) return;
 
-    // A lost final event or a retry conflict can mean the reflection is
-    // already complete. Search and pagination may hide it from this list.
-    const lists = queryClient.getQueriesData<JournalEntriesResponse>({ queryKey, type: "active" });
+    // A failed refetch leaves old data in the cache. Only current responses
+    // can say whether a disconnected request still owns the reflection.
+    const lists = queryClient.getQueriesData<JournalEntriesResponse>({
+      queryKey, type: "active",
+      predicate: query => !query.state.isInvalidated && query.state.status === "success",
+    });
     let saved = lists.flatMap(([, list]) => list?.entries ?? []).find(entry => entry.id === id);
     if (!saved && interrupted) {
       try {
-        const response = verifyJournalResponse(await fetch(`/api/journal/entries/${id}`, { cache: "no-store" }));
+        const response = verifyJournalResponse(await fetch(`/api/journal/entries/${id}`, {
+          cache: "no-store", signal, headers: await journalHeaders(user.$id),
+        }));
+        if (response.status === 404 && !signal?.aborted) {
+          setActiveEntry(prev => prev?.id === id ? null : prev);
+          return;
+        }
         if (response.ok) saved = await response.json();
       } catch { /* Keep the visible entry and any partial results while offline. */ }
     }
-    if (saved?.id !== id || !["complete", "partial"].includes(saved.generationStatus)) return;
+    if (signal?.aborted) return;
     const recovered = saved;
+    if (recovered?.id === id && recovered.generationStatus === "pending") {
+      setGenerationError(prev => prev?.entryId === id ? null : prev);
+    }
     setActiveEntry(prev => {
-      if (prev?.id !== id || !hasGenerationFailure(prev)) return prev;
+      if (prev?.id !== id || prev.generationStatus === "complete") return prev;
+      const delivered = streamed ?? prev.streamed;
+      if (recovered?.id !== id || !recovered.generationStatus) {
+        return interrupted ? { ...prev, generationStatus: "pending", statusUnknown: true, streamed: delivered } : prev;
+      }
       if (recovered.generationStatus === "complete") return recovered;
       const stored = recovered.aiOutput;
       return {
         ...recovered,
+        streamed: delivered,
         aiOutput: {
-          call1: stored?.call1 ? { ...stored.call1, ...streamed.call1 } : prev.aiOutput?.call1 ?? null,
-          call2: streamed.call2 ?? stored?.call2 ?? prev.aiOutput?.call2 ?? null,
+          call1: stored?.call1 ? { ...stored.call1, ...delivered?.call1 } : prev.aiOutput?.call1 ?? null,
+          call2: delivered?.call2 ?? stored?.call2 ?? prev.aiOutput?.call2 ?? null,
         },
       };
     });
   }, [queryClient, user?.$id]);
+
+  useEffect(() => {
+    if (!pendingId) return;
+    const controller = new AbortController();
+    let checking = false;
+    const timer = window.setInterval(async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        await refreshEntries(pendingId, true, undefined, controller.signal);
+      } finally {
+        checking = false;
+      }
+    }, reflectionPollMs);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [pendingId, refreshEntries]);
 
   const handleSubmitEntry = async () => {
     if (!newEntryText.trim() || !user?.$id || isSubmitting) return;
@@ -483,8 +529,27 @@ function JournalContent() {
     let interrupted = false;
     const streamed: StreamedSections = { call1: {} };
 
+    // A failed list refresh must not revive a stale Retry button on this
+    // page or on another cached page that includes the same entry.
+    const cacheReflection = (update: (row: JournalEntry) => JournalEntry) => {
+      queryClient.setQueriesData<JournalEntriesResponse>(
+        { queryKey: ["journal", "entries", user.$id] },
+        list => {
+          const target = list?.entries.find(row => row.id === entry.id && row.generationStatus !== "complete");
+          if (!list || !target) return undefined;
+          return { ...list, entries: list.entries.map(row => row === target ? update(row) : row) };
+        },
+      );
+    };
+
     try {
       const response = await requestReprocessEntry(entry.id, await journalHeaders(user.$id));
+      if (response.status === 409 && (await response.clone().json().catch(() => null))?.generationStatus === "pending") {
+        // Another tab still owns this reflection. Keep the pending entry
+        // and let the normal refresh below follow its progress.
+        cacheReflection(row => ({ ...row, generationStatus: "pending" }));
+        return;
+      }
       await consumeJournalStream(response, streamed, (event) => {
         switch (event.type) {
           case "entry_created":
@@ -545,13 +610,15 @@ function JournalContent() {
           case "call2_error":
             break;
 
-          case "done":
-            setActiveEntry(prev => prev?.id === entry.id ? {
-              ...prev,
+          case "done": {
+            const update = (row: JournalEntry): JournalEntry => ({
+              ...row,
               aiOutput: { call1: event.call1, call2: event.call2 },
-              tags: event.call2?.tags ? Object.values(event.call2.tags).flat() : prev.tags,
+              tags: event.call2?.tags ? Object.values(event.call2.tags).flat() : row.tags,
               generationStatus: event.partial ? "partial" : "complete",
-            } : prev);
+            });
+            setActiveEntry(prev => prev?.id === entry.id ? update(prev) : prev);
+            if (!event.partial) cacheReflection(update);
             setGenerationError(
               event.partial
                 ? {
@@ -561,6 +628,7 @@ function JournalContent() {
                 : null
             );
             break;
+          }
 
           case "error":
             setActiveEntry(prev => prev?.id === entry.id ? {
@@ -590,7 +658,7 @@ function JournalContent() {
       setReprocessingEntryId(null);
       setStreamProgress(null);
     }
-  }, [user?.$id, refreshEntries, isMobile]);
+  }, [user?.$id, queryClient, refreshEntries, isMobile]);
 
   const handleDeleteEntry = useCallback(async () => {
     if (!pendingDeleteEntry || deletingEntryId) return;
@@ -663,6 +731,13 @@ function JournalContent() {
 
     return (
       <>
+        {pendingId && (
+          <p className="rounded-xl border bg-card p-4 text-sm" role="status">
+            {activeEntry.statusUnknown
+              ? "Your entry was saved. We couldn’t check the reflection yet. We’ll keep checking."
+              : "Your entry was saved. Your reflection is still in progress."}
+          </p>
+        )}
         {activeGenerationFailed && !streamProgress && (
           <Card className="status--warning">
             <CardContent className="pt-4">
@@ -923,20 +998,19 @@ function JournalContent() {
               </Card>
             ) : (
               <>
-                {data?.entries.map(entry => (
-                  <JournalEntryCard
-                    key={entry.id}
-                    entry={entry}
-                    isActive={activeEntry?.id === entry.id}
-                    onClick={() => handleEntryClick(entry)}
-                    onReprocess={
-                      hasGenerationFailure(entry)
-                        ? () => handleReprocessEntry(entry)
-                        : undefined
-                    }
-                    isReprocessing={reprocessingEntryId === entry.id}
-                  />
-                ))}
+                {data?.entries.map(row => {
+                  const entry = activeEntry?.id === row.id && activeEntry.generationStatus === "pending" ? activeEntry : row;
+                  return (
+                    <JournalEntryCard
+                      key={entry.id}
+                      entry={entry}
+                      isActive={activeEntry?.id === entry.id}
+                      onClick={() => handleEntryClick(entry)}
+                      onReprocess={hasGenerationFailure(entry) ? () => handleReprocessEntry(entry) : undefined}
+                      isReprocessing={reprocessingEntryId === entry.id}
+                    />
+                  );
+                })}
 
                 {/* Pagination */}
                 {data && data.totalPages > 1 && (
