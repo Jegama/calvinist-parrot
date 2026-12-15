@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.3.2 — December 14, 2026
+## 4.3.2 — December 15, 2026
 
 - Resume unfinished Personal Journal entries, Heritage logs, annual plans and monthly visions after closing an editor or reloading the same tab. Drafts stay private on the device until you save and are cleared on sign-out. [#201](https://github.com/Jegama/calvinist-parrot/pull/201)
 - Keep newer household changes when recovering a plan or vision. If a reflection fails, retry it without creating another entry.
