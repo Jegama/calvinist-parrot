@@ -18,7 +18,7 @@ import { FamilySpaceCard } from "./components/family-space-card";
 import { PreviousQuestionsCard } from "./components/previous-questions-card";
 
 export default function ProfilePage() {
-  const { resetUi, setSpaceNameInput } = useProfileUiStore();
+  const resetUi = useProfileUiStore(state => state.resetUi);
   const { user, displayName, updateProfile, logout } = useAuth();
 
   const queryClient = useQueryClient();
@@ -58,14 +58,6 @@ export default function ProfilePage() {
       resetUi();
     }
   }, [resetUi, user]);
-
-  useEffect(() => {
-    if (space) {
-      setSpaceNameInput(space.spaceName ?? "");
-    } else {
-      setSpaceNameInput("");
-    }
-  }, [setSpaceNameInput, space]);
 
   const confirmDenomination = (denomination: string) => {
     queryClient.setQueryData<ProfileOverviewResponse>(profileQueryKey, current => current?.profile
@@ -116,6 +108,7 @@ export default function ProfilePage() {
       )}
 
       <FamilySpaceCard
+        key={`family:${user.$id}:${space?.id ?? ""}`}
         space={space}
         membership={membership}
         userName={profileStats?.displayName || displayName || "Member"}

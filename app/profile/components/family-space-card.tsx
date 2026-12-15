@@ -46,6 +46,7 @@ type FamilySpaceCardProps = {
 export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCardProps) {
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const regenerateTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [spaceNameInput, setSpaceNameInput] = useState("");
   const [newChildName, setNewChildName] = useState("");
   const [newChildCapacity, setNewChildCapacity] = useState<number>(1);
   const [newChildBirthdate, setNewChildBirthdate] = useState<Date | undefined>(undefined);
@@ -68,7 +69,6 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
 
   const {
     pendingCode,
-    spaceNameInput,
     renameDialogOpen,
     pendingRename,
     renameSubmitting,
@@ -83,7 +83,6 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
     isRegenerating,
     joinError,
     setPendingCode,
-    setSpaceNameInput,
     setRenameDialogOpen,
     setPendingRename,
     setRenameSubmitting,
@@ -106,15 +105,18 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
       .sort()
       .join(",") ?? "";
 
+  const initializedMembers = useRef<string | null>(null);
   useEffect(() => {
+    // Revealing Profile reconnects effects, even with unchanged members.
+    if (initializedMembers.current === memberIds) return;
+    initializedMembers.current = memberIds;
     const drafts: Record<string, number> = {};
     space?.members.forEach((member) => {
       const defaultCapacity = member.isChild ? DEFAULT_CHILD_CAPACITY : DEFAULT_ADULT_CAPACITY;
       drafts[member.id] = member.assignmentCapacity ?? defaultCapacity;
     });
     setCapacityDrafts(drafts);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [memberIds]); // Only re-run when member IDs change, not on every render
+  }, [memberIds, space?.members]);
 
   // Calculate total capacity and detect zero capacity warning
   const totalCapacity = useMemo(() => {
@@ -417,7 +419,8 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
                                 }))
                               }
                               onBlur={() => {
-                                // Auto-save on blur if value changed
+                                // Moving to another window also blurs the field.
+                                if (!document.hasFocus()) return;
                                 const currentDraft = capacityDrafts[member.id];
                                 const original = member.assignmentCapacity ?? 0;
                                 if (

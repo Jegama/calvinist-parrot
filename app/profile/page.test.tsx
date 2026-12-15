@@ -44,6 +44,11 @@ const visibility = (hidden: boolean) => act(async () => {
 const windowEvent = (event: "blur" | "focus") => act(async () => {
   window.dispatchEvent(new Event(event));
 });
+const typeInput = (input: HTMLInputElement, value: string) => act(async () => {
+  input.focus();
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+});
 const routes = ["client navigation", "cached Back", "tab switch", "window switch"] as const;
 const navigate = (route: typeof routes[number], leaving: boolean) => {
   if (route === "cached Back") return transition(leaving ? "pagehide" : "pageshow");
@@ -304,6 +309,69 @@ it("leaves an unrelated page available on ordinary window blur and focus", async
   expect(visibleText()).toContain("Church Finder");
   await windowEvent("focus");
   expect(transport).toHaveBeenCalledTimes(1);
+});
+
+it.each(["window switch", "Stay signed in"])("preserves a household name after %s for the same person", async action => {
+  const name = () => host.querySelector<HTMLInputElement>('input[placeholder="Household name"]')!;
+  await typeInput(name(), "Fictional household");
+  expect(button("Create Family Space").disabled).toBe(false);
+  if (action === "window switch") {
+    await windowEvent("blur");
+    transport.mockResolvedValueOnce(Response.json(session));
+    await windowEvent("focus");
+  } else {
+    transport.mockRejectedValueOnce(new TypeError("Offline"))
+      .mockResolvedValueOnce(Response.json(session)).mockResolvedValueOnce(Response.json(session));
+    await click("Sign out");
+    await click("Stay signed in");
+  }
+  expect(name().value).toBe("Fictional household");
+  expect(button("Create Family Space").disabled).toBe(false);
+});
+
+it("removes the household draft when another account is detected", async () => {
+  const field = host.querySelector<HTMLInputElement>('input[placeholder="Household name"]')!;
+  await typeInput(field, "Fictional household");
+  await windowEvent("blur");
+  transport.mockResolvedValueOnce(Response.json({ authenticated: true, user: { $id: "new-reader" } }));
+  await windowEvent("focus");
+  expect(visibleText()).toContain("account may have changed");
+  expect(field.isConnected).toBe(false);
+});
+
+it("keeps household capacity edits on window return without submitting them", async () => {
+  const owner = { id: "fictional-owner", role: "OWNER", assignmentCapacity: 1 };
+  const household = { ...overview, membership: owner, space: { id: "home", members: [owner] } };
+  await act(async () => { client.setQueryData(profileKey, household); });
+  await settle();
+  const capacity = () => host.querySelector<HTMLInputElement>('input[type="number"]')!;
+  expect(capacity().value).toBe("1");
+  await typeInput(capacity(), "7");
+  expect(capacity().value).toBe("7");
+  // Chromium sends focusout on window loss, before the next tab is active.
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  await act(async () => { capacity().blur(); });
+  await windowEvent("blur");
+  transport.mockResolvedValueOnce(Response.json(session));
+  focus.mockReturnValue(true);
+  await windowEvent("focus");
+  expect(capacity().value).toBe("7");
+  expect(transport.mock.calls.map(([url]) => url)).toEqual(["/api/auth/me", "/api/auth/me"]);
+  transport.mockResolvedValueOnce(Response.json({ success: true })).mockResolvedValueOnce(Response.json(household));
+  await act(async () => {
+    capacity().focus();
+    button("Save").focus();
+  });
+  focus.mockRestore();
+  expect(transport.mock.calls[2]).toEqual(["/api/prayer-tracker/members", expect.objectContaining({
+    method: "PATCH", body: JSON.stringify({ memberId: owner.id, assignmentCapacity: 7 }),
+  })]);
+  const next = { ...owner, id: "next-owner", assignmentCapacity: 3 };
+  await act(async () => {
+    client.setQueryData(profileKey, { ...household, membership: next, space: { ...household.space, members: [next] } });
+  });
+  await settle();
+  expect(capacity().value).toBe("3");
 });
 
 it("masks a cached document before Back and removes the previous account on a changed sign-out marker", async () => {
