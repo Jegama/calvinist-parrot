@@ -29,6 +29,15 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+async function closeWithEscape(trigger: HTMLButtonElement) {
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  // Radix restores focus on the next timer tick after unmount.
+  await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+}
+
 it.each([
   ["Romans 5:2–4", [2, 3, 4]],
   ["Romans 5:2,4", [2, 4]],
@@ -42,11 +51,7 @@ it.each([
   const paragraphs = dialog.querySelectorAll('[role="region"] p');
   expect(Array.from(paragraphs, p => p.textContent)).toEqual(numbers.map(n => `${n}: Verse ${n} text`));
 
-  await act(async () => {
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-  });
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(document.activeElement).toBe(trigger);
+  await closeWithEscape(trigger);
 });
 
 it("opens a single verse in the anchored popover", async () => {
@@ -75,11 +80,33 @@ it("uses the matched text and offset in Markdown, skipping existing links and co
   );
 });
 
+function verseResponse(content: unknown[]) {
+  return Response.json({ chapter: { content: [{ type: "verse", number: 1, content }] } });
+}
+
+it("renders text, inline headings and line breaks alongside footnotes", async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(verseResponse([
+    { heading: "A heading" }, { lineBreak: true }, { text: "A line", poem: 1, wordsOfJesus: true }, { noteId: 0 }, "and another",
+  ]));
+  await act(async () => root.render(<BibleVerse reference="Psalm 27:1" />));
+  await act(async () => container.querySelector("button")!.click());
+  const text = document.querySelector('[role="dialog"]')?.textContent;
+  expect(text).toContain("A heading \n A line");
+  expect(text).toContain("and another");
+});
+
 it.each([
   ["Psalm 24:1", "PSA/24", () => new Response(null, { status: 503 })],
   ["Psalm 25:1", "PSA/25", () => new Response("invalid JSON")],
   ["1 Cor 1:1-2", "1CO/1", () => Response.json({})],
   ["1 Cor 2:1", "1CO/2", () => Response.json({ chapter: { content: [{ type: "verse", number: 1 }] } })],
+  ["1 Cor 3:1", "1CO/3", () => Response.json({ chapter: { content: [] } })],
+  ["1 Cor 4:1", "1CO/4", () => Response.json({ chapter: { content: [{ type: "heading", content: ["Title"] }] } })],
+  ["1 Cor 5:1", "1CO/5", () => verseResponse([{}])],
+  ["1 Cor 6:1", "1CO/6", () => verseResponse([])],
+  ["1 Cor 7:1", "1CO/7", () => verseResponse([" ", { text: "" }, { noteId: 0 }, { lineBreak: true }])],
+  ["1 Cor 8:1", "1CO/8", () => verseResponse(["Some text", { text: {} }])],
+  ["1 Cor 9:1", "1CO/9", () => verseResponse([{ heading: {} }])],
 ] as const)("retries a failed %s lookup and returns focus on Escape", async (reference, path, failure) => {
   vi.mocked(fetch).mockResolvedValueOnce(failure());
   await act(async () => root.render(<MarkdownWithBibleVerses content={`Read ${reference}.`} />));
@@ -96,11 +123,7 @@ it.each([
   );
   expect(dialog.textContent).toContain("Verse 1 text");
   expect(dialog.contains(document.activeElement)).toBe(true);
-  await act(async () => {
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-  });
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(document.activeElement).toBe(trigger);
+  await closeWithEscape(trigger);
 });
 
 it("keeps a missing verse distinct from a failed chapter lookup in shared Markdown", async () => {

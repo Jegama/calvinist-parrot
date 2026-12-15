@@ -7,12 +7,25 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { extractText } from "@/utils/bibleUtils";
 import { getBookId } from "@/utils/bookMappings";
 import { parseReference, type VerseSelection } from "@/utils/parseReference";
-import type { ChapterVerse, TranslationBookChapter } from "@/types/bible";
+import type { ChapterVerse, TranslationBookChapter, VerseContent } from "@/types/bible";
 
 const chapterCache = new Map<string, Promise<TranslationBookChapter>>();
 
 // Shared transcripts only contact the Bible service when the reader opens a reference.
 export const LoadVersesOnDemand = createContext(false);
+
+function isSupportedPart(part: string | Partial<VerseContent>) {
+  if (typeof part === "string") return true;
+  if (!part || typeof part !== "object") return false;
+  if ("text" in part && typeof part.text !== "string") return false;
+  if ("heading" in part && typeof part.heading !== "string") return false;
+  return "text" in part || "heading" in part || part.lineBreak === true || Number.isInteger(part.noteId);
+}
+
+function isReadableVerse({ number, content }: ChapterVerse) {
+  return Number.isInteger(number) && number > 0 && Array.isArray(content) &&
+    content.every(isSupportedPart) && content.some(part => extractText(part).trim());
+}
 
 function loadChapter(bookId: string, chapter: number) {
   const url = `https://bible.helloao.org/api/BSB/${bookId}/${chapter}.json`;
@@ -25,10 +38,10 @@ function loadChapter(bookId: string, chapter: number) {
       const data: TranslationBookChapter = await response.json();
       const rows = data?.chapter?.content;
       // Reject broken responses here so the cache cannot serve them again on retry.
-      if (!Array.isArray(rows) || rows.some(row => !row?.type || (row.type === "verse" && (
-        !Number.isInteger(row.number) || !Array.isArray(row.content) ||
-        row.content.some(part => typeof part !== "string" && (!part || typeof part !== "object"))
-      )))) throw new Error("Invalid chapter data");
+      if (!Array.isArray(rows) || !rows.some(row => row?.type === "verse") ||
+          rows.some(row => !row?.type || (row.type === "verse" && !isReadableVerse(row)))) {
+        throw new Error("Invalid chapter data");
+      }
       return data;
     })
     .catch((error) => {
