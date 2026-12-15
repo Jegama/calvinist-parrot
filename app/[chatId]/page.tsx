@@ -723,11 +723,12 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
         <div className="flex h-full min-h-0 flex-col">
           <div className="relative flex min-h-0 flex-1">
             {canWrite && !isLoading && (
-              <button type="button" disabled={isStreaming}
+              <button type="button"
                 className="sr-only focus:not-sr-only focus:absolute focus:start-3 focus:top-3 focus:z-20 focus:rounded-md focus:bg-primary focus:px-4 focus:py-3 focus:text-primary-foreground focus:shadow-lg"
                 onClick={event => {
                   reading.save(event.currentTarget);
-                  composerContainer.current?.querySelector("textarea")?.focus({ preventScroll: true });
+                  composerContainer.current?.querySelector<HTMLElement>("form textarea:enabled, form button:enabled")
+                    ?.focus({ preventScroll: true });
                 }}
               >
                 Jump to reply
@@ -782,7 +783,8 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
                 )}
               </div>
             </div>
-            <div className="pointer-events-none absolute inset-x-0 bottom-3 flex flex-wrap justify-center gap-2">
+            {/* Reserve one row when measuring a selection before Jump to latest appears. */}
+            <div className="pointer-events-none absolute inset-x-0 bottom-3 flex min-h-11 flex-wrap justify-center gap-2">
               {turns.length > 0 && reading.away && (
                 <Button type="button" size="sm" variant="secondary"
                   className="pointer-events-auto min-h-11 rounded-full border border-border shadow-lg"

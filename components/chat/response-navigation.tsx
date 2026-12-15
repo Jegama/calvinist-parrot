@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { ListOrdered } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -30,8 +30,11 @@ const Preview = memo(function Preview({ message, number }: { message: ChatMessag
   const text = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const body = document.getElementById("response-" + message.id)?.nextElementSibling;
-    const words = body?.textContent?.trim().split(/\s+/, 6) ?? [];
-    if (text.current) text.current.textContent = words.length ? " · " + words.slice(0, 5).join(" ") + (words.length > 5 ? "…" : "") : "";
+    const words = body?.textContent?.trim().split(/\s+/, 6).filter(Boolean) ?? [];
+    // A full paragraph may have no spaces. Count code points, not UTF-16 units.
+    const characters = Array.from(words.slice(0, 5).join(" "));
+    const preview = characters.slice(0, 80).join("") + (words.length > 5 || characters.length > 80 ? "…" : "");
+    if (text.current) text.current.textContent = preview ? " · " + preview : "";
   }, [message]);
   return <>Response {number}<bdi ref={text} /></>;
 });
@@ -51,7 +54,7 @@ export const ResponseList = memo(function ResponseList({ responses, current, tra
           <span className="hidden xl:inline">Jump to response</span>
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[85dvh] w-[calc(100%-1.5rem)] grid-rows-[auto_minmax(0,1fr)] gap-2 rounded-lg p-3 [&>button]:top-1 [&>button]:right-1 [&>button]:grid [&>button]:size-11 [&>button]:place-items-center"
+      <DialogContent className="motion-reduce:animate-none! motion-reduce:transition-none! max-h-[85dvh] w-[calc(100%-1.5rem)] grid-rows-[auto_minmax(0,1fr)] gap-2 rounded-lg p-3 [&>button]:top-1 [&>button]:right-1 [&>button]:grid [&>button]:size-11 [&>button]:place-items-center"
         onOpenAutoFocus={event => {
           const item = list.current?.querySelector<HTMLButtonElement>('[aria-current="true"]');
           if (item) {
@@ -94,6 +97,24 @@ export const ResponseList = memo(function ResponseList({ responses, current, tra
 
 export const ResponseRail = memo(function ResponseRail({ responses, current, transcript }: NavigationProps) {
   const [focused, setFocused] = useState<string>();
+  const [preview, setPreview] = useState<string>();
+  const restoreFocus = useCallback((node: HTMLButtonElement | null) => {
+    if (!node) return;
+    return () => {
+      if (node === document.activeElement) transcript.current?.focus({ preventScroll: true });
+    };
+  }, [transcript]);
+
+  // A pointer can open a preview while keyboard focus is outside the rail.
+  useEffect(() => {
+    if (!preview) return;
+    function dismiss(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape" && !event.isComposing) setPreview(undefined);
+    }
+    document.addEventListener("keydown", dismiss);
+    return () => document.removeEventListener("keydown", dismiss);
+  }, [preview]);
+
   const active = (focused && responses.find(message => responseKey(message) === focused))
     || responses.find(message => message.id === current) || responses[0];
 
@@ -117,17 +138,25 @@ export const ResponseRail = memo(function ResponseRail({ responses, current, tra
       {/* Grow sideways into the clickable preview. Growing vertically
           would move the next marker out from under the pointer. */}
       {responses.map((message, index) => (
-        <button type="button" key={responseKey(message)} aria-current={message.id === current || undefined}
+        <button type="button" key={responseKey(message)} ref={restoreFocus} aria-current={message.id === current || undefined}
           aria-labelledby={"marker-" + message.id}
           tabIndex={message === active ? 0 : -1}
           className="group relative min-h-0 w-7 flex-1 cursor-pointer hover:z-10 hover:w-9 focus-visible:z-10 focus-visible:w-9 focus-visible:outline-2 focus-visible:outline-ring"
-          onFocus={() => setFocused(responseKey(message))}
-          onBlur={() => setFocused(undefined)}
+          onMouseEnter={() => setPreview(responseKey(message))}
+          onMouseLeave={() => setPreview(shown => shown === responseKey(message) ? focused : shown)}
+          onFocus={() => {
+            setFocused(responseKey(message));
+            setPreview(responseKey(message));
+          }}
+          onBlur={() => {
+            setFocused(undefined);
+            setPreview(shown => shown === responseKey(message) ? undefined : shown);
+          }}
           onKeyDown={event => browse(event, index)}
           onClick={() => showResponse(transcript.current, document.getElementById("response-" + message.id))}
         >
           <span aria-hidden="true" className="pointer-events-none absolute start-1/2 top-1/2 h-px w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-muted-foreground group-hover:h-1 group-hover:w-6 group-focus-visible:h-1 group-focus-visible:w-6 group-aria-current:h-1 group-aria-current:w-5 group-aria-current:bg-primary" />
-          <span id={"marker-" + message.id} className={cn("absolute end-full hidden min-h-11 w-max max-w-[min(18rem,50vw)] rounded-lg border bg-popover px-3 py-2 text-start text-sm wrap-anywhere text-popover-foreground shadow-lg group-hover:block group-focus-visible:block",
+          <span id={"marker-" + message.id} hidden={preview !== responseKey(message)} className={cn("absolute end-full min-h-11 w-max max-w-[min(18rem,50vw)] rounded-lg border bg-popover px-3 py-2 text-start text-sm wrap-anywhere text-popover-foreground shadow-lg",
             index < responses.length / 2 ? "top-1/2 -translate-y-2" : "bottom-1/2 translate-y-2")}>
             <Preview message={message} number={index + 1} />
           </span>

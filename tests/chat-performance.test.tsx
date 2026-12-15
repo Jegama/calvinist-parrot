@@ -152,6 +152,56 @@ describe("chat interaction rendering", () => {
     expect(transcriptNode.scrollTop).not.toBe(350);
   });
 
+  it("bounds long previews and dismisses both focused and hovered previews without moving focus", async () => {
+    const openings = ["読".repeat(500), "<!-- empty -->", "Amen."];
+    fetchMock.mockResolvedValueOnce(Response.json({
+      ...transcript(), messages: openings.map((content, index) => ({ id: "p" + index, sender: "parrot", content })),
+    }, { headers: guestHeaders }));
+    await act(async () => { root.render(<ChatPageWithHeader />); });
+    const markers = Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="Parrot responses"] button'));
+    const label = (index: number) => document.getElementById(markers[index].getAttribute("aria-labelledby")!)!;
+    expect(label(0).textContent).toBe("Response 1 · " + "読".repeat(80) + "…");
+    expect(label(1).textContent).toBe("Response 2");
+    const escape = () => act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await act(async () => markers[0].focus());
+    expect(label(0).hidden).toBe(false);
+    await escape();
+    expect(label(0).hidden).toBe(true);
+    expect(document.activeElement).toBe(markers[0]);
+    await act(async () => markers[1].focus());
+    expect(label(1).hidden).toBe(false);
+    await act(async () => {
+      markers[1].blur();
+      markers[2].dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(label(2).hidden).toBe(false);
+    await escape();
+    expect(label(2).hidden).toBe(true);
+  });
+
+  it("marks the closest earlier answer at a failed turn, or the first answer at an opening failure", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({
+      ...transcript(), messages: ["system_error", "parrot", "system_stopped", "parrot", "parrot"].map((sender, index) => ({
+        id: "m" + index, requestId: "q" + index, sender, content: "Answer " + index,
+      })),
+    }, { headers: guestHeaders }));
+    await act(async () => { root.render(<ChatPageWithHeader />); });
+    const reader = container.querySelector<HTMLElement>('[aria-label="Conversation messages"]')!;
+    Object.defineProperty(reader, "scrollHeight", { value: 2500 });
+    for (const [index, article] of Array.from(reader.querySelectorAll("article")).entries()) {
+      article.getBoundingClientRect = () => new DOMRect(0, index * 500 - reader.scrollTop, 400, 500);
+    }
+    for (const top of [10, 1010]) {
+      await act(async () => {
+        reader.scrollTop = top;
+        reader.dispatchEvent(new Event("scroll"));
+      });
+      expect(container.querySelector('[aria-label="Parrot responses"] [aria-current]')?.textContent).toBe("Response 1 · Answer 1");
+    }
+  });
+
   it("returns from the response list without jumping unless a row is chosen", async () => {
     await act(async () => { root.render(<ChatPageWithHeader />); });
     const transcriptNode = container.querySelector<HTMLElement>('[aria-label="Conversation messages"]')!;
@@ -225,7 +275,9 @@ describe("chat interaction rendering", () => {
     await append();
     expect(reader.scrollTop).toBe(5 * turnHeight + 87);
     await act(async () => action("Back to reading").click());
-    expect(document.activeElement).toBe(reader);
+    expect(document.activeElement).toBe(skip);
+    await act(async () => skip.click());
+    expect(document.activeElement).toBe(action("Stop"));
     await act(async () => action("Jump to latest").click());
     expect(reader.scrollTop).toBe(reader.scrollHeight);
     turnHeight += 15;
@@ -249,7 +301,7 @@ describe("chat interaction rendering", () => {
     });
     await append("A paragraph with many lines. ".repeat(100));
     const reader = container.querySelector<HTMLElement>('[aria-label="Conversation messages"]')!;
-    const paragraph = reader.querySelector("article:last-child h2[data-response-id] + div p")!.firstChild!;
+    let paragraph = reader.querySelector("article:last-child h2[data-response-id] + div p")!.firstChild!;
     let columns = 20;
     Object.defineProperties(reader, {
       clientWidth: { get: () => columns * 10 }, clientHeight: { value: 400 },
@@ -277,6 +329,11 @@ describe("chat interaction rendering", () => {
       });
       await append("More lines.");
       expect(reader.scrollTop).toBe(1000);
+      // A completed Markdown emphasis span can replace the original text.
+      const strong = document.createElement("strong");
+      strong.textContent = paragraph.textContent;
+      paragraph.replaceWith(strong);
+      paragraph = strong.firstChild!;
       columns = 40;
       await act(async () => resize());
       expect(reader.scrollTop).toBe(500);
@@ -284,6 +341,82 @@ describe("chat interaction rendering", () => {
       await act(async () => resize());
       expect(reader.scrollTop).toBe(1000);
     } finally {
+      ranges.mockRestore();
+    }
+  });
+
+  it.each([
+    { offset: 50, initialHeight: 20, expected: 50 },
+    { offset: -1, initialHeight: 20, expected: -1 },
+    { offset: -34, initialHeight: 48, expected: 0 }, // Two lines become one after rotation.
+    { offset: 261, initialHeight: 20, expected: 23, landscapeHeight: 99 },
+    { offset: 250, initialHeight: 20, expected: 23, landscapeHeight: 99, back: true },
+  ])("keeps the selected passage at y=$offset in view through reflow", async ({ offset, initialHeight, expected, landscapeHeight, back }) => {
+    const observe = vi.fn();
+    let resize!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resize = callback; }
+      observe = observe;
+      disconnect() {}
+    });
+    await act(async () => { root.render(<ChatPageWithHeader />); });
+    const reader = container.querySelector<HTMLElement>('[aria-label="Conversation messages"]')!;
+    expect(observe).toHaveBeenCalledWith(reader);
+    expect(observe).toHaveBeenCalledWith(reader.firstElementChild);
+    const text = reader.querySelector("article:last-child h2[data-response-id] + div p")!.firstChild!;
+    const selection = window.getSelection()!;
+    const action = (name: string) => [...container.querySelectorAll("button")].find(button => button.textContent === name)!;
+    let line = 700 + offset;
+    let height = 1000;
+    Object.defineProperties(reader, {
+      clientHeight: { get: () => height === 1000 ? 300 : landscapeHeight ?? 300 },
+      scrollHeight: { get: () => height },
+    });
+    // The floating controls occupy 44px above a 12px gap.
+    reader.nextElementSibling!.getBoundingClientRect = () => new DOMRect(0, reader.clientHeight - 56, 200, 44);
+    const createRange = document.createRange.bind(document);
+    const ranges = vi.spyOn(document, "createRange").mockImplementation(() => {
+      const range = createRange();
+      const rect = () => new DOMRect(0, line - reader.scrollTop, 200, height === 1000 ? initialHeight : 20);
+      range.getBoundingClientRect = rect;
+      range.getClientRects = () => [rect()] as unknown as DOMRectList;
+      return range;
+    });
+    try {
+      await act(async () => resize());
+      await act(async () => {
+        reader.scrollTop = 700;
+        reader.dispatchEvent(new Event("scroll"));
+        const passage = document.createRange();
+        passage.setStart(text, 0);
+        passage.setEnd(text, 9);
+        selection.removeAllRanges();
+        selection.addRange(passage);
+        expect(selection.toString()).toBe("Synthetic");
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      if (back) await act(async () => action("Jump to reply").click());
+      height = 2200;
+      line = 1490 + expected;
+      await act(async () => resize());
+      if (back) {
+        await act(async () => action("Back to reading").click());
+        expect(reader.scrollTop).toBe(1490);
+        expect(document.activeElement).toBe(action("Jump to reply"));
+        return;
+      }
+      expect(reader.scrollTop).toBe(1490);
+      expect(selection.toString()).toBe("Synthetic");
+      height += 420;
+      line += 420;
+      await act(async () => resize());
+      expect(reader.scrollTop).toBe(1910);
+      await act(async () => action("Jump to latest").click());
+      height += 420;
+      await act(async () => resize());
+      expect(reader.scrollTop).toBe(height);
+    } finally {
+      selection.removeAllRanges();
       ranges.mockRestore();
     }
   });
@@ -346,6 +479,11 @@ describe("chat interaction rendering", () => {
     await retry();
     expect(trigger()).toBeTruthy();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+    const marker = container.querySelector<HTMLButtonElement>('[aria-label="Parrot responses"] button')!;
+    await act(async () => marker.focus());
+    fetchMock.mockResolvedValueOnce(question());
+    await act(async () => stream!.close());
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Conversation messages");
   });
 
   it("does not reparse unchanged messages when typing into a loaded conversation", async () => {

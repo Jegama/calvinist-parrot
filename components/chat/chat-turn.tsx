@@ -60,6 +60,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
             <p className="mb-1 text-sm font-semibold">You</p>
             <div
               ref={userContentRef}
+              data-message-text
               dir="auto"
               className="wrap-break-word [&>*:last-child]:mb-0"
               onCopy={(event) => {
@@ -96,6 +97,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
             </h2>
             <div
               ref={assistantContentRef}
+              data-message-text
               dir="auto"
               className="wrap-break-word leading-7 [&>*:last-child]:mb-0"
               onCopy={(event) => {

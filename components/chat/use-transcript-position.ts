@@ -3,20 +3,20 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ChatTurn } from "@/lib/chat-turns";
 
-// Keep a character, not just a paragraph, in view. A single answer can span
-// several screens and wrap very differently when the History column opens.
+function visibleSelection(container: HTMLElement) {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
+  const range = selection.getRangeAt(0);
+  if (!container.contains(range.startContainer)) return null;
+  const top = container.getBoundingClientRect().top;
+  const rect = range.getBoundingClientRect?.();
+  return rect?.bottom > top && rect.top < top + container.clientHeight ? range : null;
+}
+
+// A single paragraph can span several screens. Keep the character at the
+// start of the first visible line, or the reader's selection when visible.
 function passageAt(container: HTMLElement, turn: HTMLElement) {
   const top = container.getBoundingClientRect().top;
-  const selection = window.getSelection();
-  if (selection && !selection.isCollapsed && selection.rangeCount) {
-    const range = selection.getRangeAt(0).cloneRange();
-    if (container.contains(range.startContainer)) {
-      range.collapse(true);
-      const y = range.getBoundingClientRect?.().top;
-      if (y >= top && y < top + container.clientHeight) return range;
-    }
-  }
-
   const walker = document.createTreeWalker(turn, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
   if (!range.getBoundingClientRect) return null;
@@ -43,7 +43,22 @@ function passageAt(container: HTMLElement, turn: HTMLElement) {
   return null;
 }
 
-function capture(container: HTMLElement) {
+// Store the offset in the rendered message. A token can turn plain text
+// into Markdown emphasis, replacing the original node and invalidating a
+// live Range. Keep source panels and other messages outside this count.
+function textAnchor(range: Range, turn: HTMLElement, top: number) {
+  const body = range.startContainer.parentElement?.closest("[data-message-text]") ?? turn;
+  const prefix = document.createRange();
+  prefix.selectNodeContents(body);
+  prefix.setEnd(range.startContainer, range.startOffset);
+  return {
+    body,
+    character: prefix.toString().length,
+    offset: range.getBoundingClientRect().top - top,
+  };
+}
+
+function capture(container: HTMLElement, selection = visibleSelection(container)) {
   const top = container.getBoundingClientRect().top;
   const turns = container.firstElementChild?.children;
   if (!turns?.length) return null;
@@ -54,18 +69,13 @@ function capture(container: HTMLElement) {
     if (turns[mid].getBoundingClientRect().bottom <= top + 12) low = mid + 1;
     else high = mid;
   }
-  const turn = turns[low] as HTMLElement;
-  const range = passageAt(container, turn);
+  const turn = selection?.startContainer.parentElement?.closest("article") ?? turns[low] as HTMLElement;
+  const range = selection ?? passageAt(container, turn);
   return {
     turn,
     turnOffset: turn.getBoundingClientRect().top - top,
-    // A live Range can reset to the first character when React appends
-    // a streaming token by replacing a text node's value.
-    line: range && {
-      node: range.startContainer,
-      character: range.startOffset,
-      offset: range.getBoundingClientRect().top - top,
-    },
+    selected: Boolean(selection),
+    line: range && textAnchor(range, turn, top),
   };
 }
 
@@ -75,23 +85,43 @@ function restore(container: HTMLElement, anchor: Anchor) {
   if (!anchor || !container.contains(anchor.turn)) return;
   const { line, turn, turnOffset } = anchor;
   const top = container.getBoundingClientRect().top;
-  if (line && line.node instanceof Text && container.contains(line.node) && line.character < line.node.length) {
-    const range = document.createRange();
-    range.setStart(line.node, line.character);
-    range.setEnd(line.node, line.character + 1);
-    const rect = range.getClientRects()[0];
-    if (rect) {
-      container.scrollTop += rect.top - top - line.offset;
-      return;
+  if (line && container.contains(line.body)) {
+    let character = line.character;
+    const walker = document.createTreeWalker(line.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const length = node.textContent?.length ?? 0;
+      if (character < length) {
+        const range = document.createRange();
+        range.setStart(node, character);
+        range.setEnd(node, character + 1);
+        const rect = range.getClientRects()[0];
+        if (!rect) break;
+        let offset = line.offset;
+        if (anchor.selected) {
+          // A wrapped selection can collapse to one line, or rotation can
+          // move it below the viewport. Keep that line above the controls.
+          const controls = container.nextElementSibling;
+          const bottom = controls ? controls.getBoundingClientRect().top - top : container.clientHeight;
+          offset = offset + rect.height <= 0 ? 0 : Math.min(offset, Math.max(0, bottom - rect.height));
+        }
+        container.scrollTop += rect.top - top - offset;
+        return;
+      }
+      character -= length;
     }
   }
   container.scrollTop += turn.getBoundingClientRect().top - top - turnOffset;
+}
+
+function atEnd(container: HTMLElement) {
+  return container.scrollHeight - container.clientHeight - container.scrollTop <= 1;
 }
 
 export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, turns: ChatTurn[], showingChat: boolean) {
   const [currentTurn, setCurrentTurn] = useState<string>();
   const [away, setAway] = useState(false);
   const position = useRef<Anchor>(null);
+  const restoredTop = useRef<number | undefined>(undefined);
   const [saved, setSaved] = useState<{ anchor: Anchor; focus: HTMLElement } | null>(null);
   const hasTurns = showingChat && turns.length > 0;
   if (!hasTurns && saved) setSaved(null);
@@ -102,22 +132,23 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
 
     let width = container.clientWidth;
     let height = container.clientHeight;
-    let restoredTop: number | undefined;
+    restoredTop.current = undefined;
 
     function update() {
       if (!container) return;
-      const pinned = container.scrollHeight - container.clientHeight - container.scrollTop <= 1;
-      position.current = pinned ? null : capture(container);
+      const selected = visibleSelection(container);
+      const pinned = atEnd(container);
+      position.current = pinned && !selected ? null : capture(container, selected);
       setAway(!pinned);
       setCurrentTurn(position.current?.turn.dataset.turnKey);
     }
 
     function onScroll() {
-      if (!container || container.scrollTop === restoredTop) return;
+      if (!container || container.scrollTop === restoredTop.current) return;
       // Layout can clamp scrollTop before ResizeObserver runs. Don't replace
       // the saved passage with a measurement from the new width.
       if (container.clientWidth !== width || container.clientHeight !== height) return;
-      restoredTop = undefined;
+      restoredTop.current = undefined;
       update();
     }
 
@@ -127,20 +158,22 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
       height = container.clientHeight;
       if (position.current) restore(container, position.current);
       else container.scrollTop = container.scrollHeight;
-      restoredTop = container.scrollTop;
+      restoredTop.current = container.scrollTop;
+      setAway(!atEnd(container));
     }
 
     container.scrollTop = container.scrollHeight;
     update();
     container.addEventListener("scroll", onScroll, { passive: true });
     function onSelection() {
-      const selection = window.getSelection();
-      if (selection && !selection.isCollapsed && container?.contains(selection.anchorNode) &&
-          container.clientWidth === width && container.clientHeight === height) update();
+      if (!container || container.clientWidth !== width || container.clientHeight !== height) return;
+      if (position.current?.selected || visibleSelection(container)) update();
     }
     document.addEventListener("selectionchange", onSelection);
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(reflow) : null;
     observer?.observe(container);
+    // Images and tool summaries can move the passage without resizing the viewport.
+    if (container.firstElementChild) observer?.observe(container.firstElementChild);
     return () => {
       observer?.disconnect();
       container.removeEventListener("scroll", onScroll);
@@ -160,6 +193,7 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
     if (!container) return;
     position.current = null;
     container.scrollTop = container.scrollHeight;
+    restoredTop.current = container.scrollTop;
     setAway(false);
   }
 
@@ -179,9 +213,11 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
   }
 
   // The saved reply replaces its temporary stream ID in the same turn.
-  const current = away && currentTurn ? turns.find(turn => turn.key === currentTurn)?.assistant : null;
+  const index = away && currentTurn ? turns.findIndex(turn => turn.key === currentTurn) : -1;
+  const current = turns.findLast((turn, i) => turn.assistant && (index < 0 || i <= index))
+    ?? turns.find(turn => turn.assistant);
   return {
-    current: current?.id ?? turns.findLast(turn => turn.assistant)?.assistant?.id,
+    current: current?.assistant?.id,
     away, latest, save, back, canReturn: Boolean(saved),
   };
 }
