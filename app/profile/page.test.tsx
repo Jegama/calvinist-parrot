@@ -311,6 +311,50 @@ it("leaves an unrelated page available on ordinary window blur and focus", async
   expect(transport).toHaveBeenCalledTimes(1);
 });
 
+it.each(["profile", "verification"])("keeps a newer %s update when an older Profile check finishes", async change => {
+  const save = Promise.withResolvers<Response>();
+  const check = Promise.withResolvers<Response>();
+  if (change === "profile") {
+    transport.mockResolvedValueOnce(Response.json({ success: true }));
+    await click("Edit profile");
+    host.querySelector<HTMLInputElement>("#firstName")!.value = "Robin";
+  }
+  transport.mockReturnValueOnce(save.promise).mockReturnValueOnce(check.promise);
+  await click(change === "profile" ? "Save profile" : "Send verification email");
+  await windowEvent("blur");
+  await windowEvent("focus");
+  expect(transport.mock.calls.at(-1)?.[0]).toBe("/api/auth/me");
+  await act(async () => save.resolve(Response.json(change === "profile"
+    ? { ...overview, profile: { ...overview.profile, displayName: "Robin" } }
+    : { verificationEmailSent: true, message: "Verification sent." })));
+  expect(visibleText()).toBe("Checking your account…");
+  await act(async () => check.resolve(Response.json(session)));
+  await settle();
+  if (change === "profile") {
+    expect(visibleText()).toContain("Profile saved.");
+    expect(host.querySelector("header")?.textContent).toBe("Robin");
+  } else {
+    expect(visibleText()).toContain("Verification sent.");
+    expect(button("Resend verification email")).toBeDefined();
+  }
+});
+
+it.each(["different", "guest", "unknown"])("still checks the account after a newer save (%s)", async next => {
+  const save = Promise.withResolvers<Response>();
+  const check = Promise.withResolvers<Response>();
+  transport.mockReturnValueOnce(save.promise).mockReturnValueOnce(check.promise);
+  await click("Send verification email");
+  await windowEvent("blur");
+  await windowEvent("focus");
+  await act(async () => save.resolve(Response.json({ verificationEmailSent: true })));
+  await act(async () => check.resolve(next === "unknown" ? new Response(null, { status: 503 })
+    : Response.json(next === "guest" ? { authenticated: false } : { authenticated: true, user: { $id: "different" } })));
+  expect(visibleText()).not.toContain(session.user.name);
+  if (next === "different") expect(visibleText()).toContain("account may have changed");
+  if (next === "unknown") expect(visibleText()).toContain("Check again");
+  if (next === "guest") expect(client.getQueryData(profileKey)).toBeUndefined();
+});
+
 it.each(["window switch", "Stay signed in"])("preserves a household name after %s for the same person", async action => {
   const name = () => host.querySelector<HTMLInputElement>('input[placeholder="Household name"]')!;
   await typeInput(name(), "Fictional household");

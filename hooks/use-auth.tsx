@@ -166,6 +166,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [setUser]);
 
   const verifyAccount = useCallback(async (check: { posting: boolean }) => {
+    const revision = authRevision.current;
     const session = await readSession(AbortSignal.timeout(10_000)).catch(() => null);
     if (session?.authenticated === false && session.user == null) return "ended";
     if (session?.authenticated !== true || !session.user?.$id) return "unknown";
@@ -175,7 +176,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       ? activeUserId.current === session.user.$id
       : pendingOwner(draftGeneration) === await accountDraftScope(session.user.$id).catch(() => undefined);
     if (!sameAccount) return "changed";
-    if (activeCheck.current === check) setUser(session.user, session.profile, session.verificationEmailSent);
+    // A save can finish while Profile is hidden. Confirm the owner without
+    // overwriting that newer name or account update with an older snapshot.
+    if (activeCheck.current === check && revision === authRevision.current) {
+      setUser(session.user, session.profile, session.verificationEmailSent);
+    }
     return "active";
   }, [draftGeneration, setUser]);
 
