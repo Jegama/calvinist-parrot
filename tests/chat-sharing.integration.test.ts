@@ -121,6 +121,40 @@ describe.skipIf(!databaseUrl)("sharing through the web routes and PostgreSQL", (
     expect(await (await remove(current)).json()).toEqual({ success: true, chatId });
   });
 
+  it.each(["PATCH", "DELETE"].flatMap(method =>
+    ["absent", "deleted", "deleted legacy", "transferred"].map(state => ({ method, state })),
+  ))("distinguishes a missing $method target from an ownership change ($state)", async ({ method, state }) => {
+    signedIn = null;
+    const chatId = randomUUID();
+    const previous = await db.chatHistory.create({ data: {
+      id: chatId, userId: owner, conversationName: "Previous title", category: "", issue_type: "", subcategory: "",
+    } });
+    const guest = (await history(new Request(endpoint))).headers.get("x-parrot-guest-scope")!;
+    const headers = new Headers({ "x-parrot-draft-scope": guest });
+    if (state !== "deleted legacy") headers.set("x-parrot-chat-version", previous.modifiedAt.toISOString());
+    if (state === "transferred") {
+      await db.chatHistory.update({ where: { id: chatId }, data: { userId: viewer } });
+    } else {
+      await db.chatHistory.delete({ where: { id: chatId } });
+    }
+    // Replay only the initial ownership read from before the change. The
+    // conditional write and the subsequent lookup both use PostgreSQL.
+    const lookup = vi.spyOn(db.chatHistory, "findUnique");
+    if (state !== "absent") lookup.mockResolvedValueOnce(previous);
+    try {
+      const response = method === "PATCH"
+        ? await renameChat(new Request(endpoint, { method, headers, body: JSON.stringify({ chatId, conversationName: "After" }) }))
+        : await deleteChat(new Request(`${endpoint}/api/user-chats?chatId=${chatId}`, { method, headers }));
+      expect(response.status).toBe(state === "transferred" ? 412 : 404);
+      expect(await response.json()).toEqual({ error: state === "transferred" ? "Chat session changed" : "Chat not found" });
+    } finally {
+      lookup.mockRestore();
+    }
+    const result = await db.chatHistory.findUnique({ where: { id: chatId } });
+    if (state === "transferred") expect(result).toMatchObject({ userId: viewer, conversationName: "Previous title" });
+    else expect(result).toBeNull();
+  });
+
   it.each([false, true])("accepts only one rename per observed version and rejects stale deletion (signed in %s)", async account => {
     const chatId = randomUUID();
     signedIn = account ? owner : null;

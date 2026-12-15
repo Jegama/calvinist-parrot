@@ -270,9 +270,9 @@ export function useChatList(
     headers.set("x-parrot-draft-scope", scope);
     headers.set("x-parrot-chat-version", version);
     const response = await fetch(url, { ...options, headers, signal: AbortSignal.timeout(15_000) });
-    // Sign-in can transfer a guest chat between the scope and ownership
-    // checks. A signed-in 403 can instead be an ordinary read-only refusal.
-    if (response.status === 412 || (!userId && response.status === 403)) {
+    // Sign-in can transfer a guest chat after the scope check. The account
+    // may also delete it before the guest's write reaches the database.
+    if (response.status === 412 || (!userId && (response.status === 403 || response.status === 404))) {
       throw new HistoryOwnerChanged(userId ? actorKey : `guest:${scope}`);
     }
     if (response.status === 409) throw new ChatVersionChanged();

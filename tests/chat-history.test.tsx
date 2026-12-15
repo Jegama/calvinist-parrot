@@ -469,7 +469,8 @@ it("retains a confirmed deletion when an older rename arrives before the guest t
 });
 
 it.each(["PATCH", "DELETE"].flatMap(method => [
-  { method, user: "", status: 403 }, { method, user: "", status: 412 }, { method, user: "reader", status: 412 },
+  { method, user: "", status: 403 }, { method, user: "", status: 404 },
+  { method, user: "", status: 412 }, { method, user: "reader", status: 412 },
 ]))(
   "uses the displayed reader for $method and rechecks once on an owner mismatch ($status, account $user)",
   async ({ method, user, status }) => {
@@ -491,6 +492,22 @@ it.each(["PATCH", "DELETE"].flatMap(method => [
     expect(fetchHistory).toHaveBeenCalledTimes(2);
   },
 );
+
+it.each(["PATCH", "DELETE"])("refreshes a missing signed-in %s target without switching readers or retrying", async method => {
+  fetchHistory.mockResolvedValueOnce(Response.json({ chats: [chats[0]] }))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(Response.json({ chats: [] }));
+  await render();
+  await wait(() => expect(links()).toHaveLength(1));
+  await act(async () => {
+    if (method === "PATCH") list.renameChat.mutate({ chatId: "0", version: date, conversationName: "New title" });
+    else list.deleteChat.mutate({ chatId: "0", version: date });
+  });
+  await wait(() => expect(text()).toContain("No conversations yet"));
+  expect(reverify).not.toHaveBeenCalled();
+  expect(list.ownerChanged).toBe(false);
+  expect(fetchHistory.mock.calls.filter(([, request]) => request?.method)).toHaveLength(1);
+});
 
 it("keeps a signed-in read-only refusal local to the failed rename", async () => {
   const chat = chats[0];

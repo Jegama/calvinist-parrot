@@ -897,7 +897,7 @@ it.each([null, "account-one"].flatMap(account =>
   }
 });
 
-it("masks the transferred guest transcript and draft on a 403 even when History is down", async () => {
+it.each([403, 404])("masks the transferred guest transcript and draft on a %i even when History is down", async status => {
   params.chatId = "private";
   rows = [{ id: "initial", sender: "user", content: "Guest question", requestId: "prior" }];
   history = () => Response.json({
@@ -910,7 +910,7 @@ it("masks the transferred guest transcript and draft on a 403 even when History 
   const original = transport.getMockImplementation()!;
   transport.mockClear();
   transport.mockImplementation(async (url, options) => {
-    if (options?.method === "DELETE") return Response.json({ error: "Forbidden" }, { status: 403 });
+    if (options?.method === "DELETE") return Response.json({ error: status === 403 ? "Forbidden" : "Chat not found" }, { status });
     if (url === "/api/auth/me") return session.promise;
     return original(url, options);
   });

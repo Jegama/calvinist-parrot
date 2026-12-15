@@ -20,11 +20,10 @@ const chatVersion = z.union([z.iso.datetime({ precision: 0 }), z.iso.datetime({ 
   .transform(value => new Date(value)).nullable();
 
 async function writeConflict(id: string, userId: string, version: Date | null) {
-  if (version) {
-    const current = await prisma.chatHistory.findUnique({ where: { id }, select: { userId: true } });
-    if (!current || current.userId === userId) {
-      return NextResponse.json({ error: 'Conversation changed. Refresh history.' }, { status: 409 });
-    }
+  const current = await prisma.chatHistory.findUnique({ where: { id }, select: { userId: true } });
+  if (!current) return NextResponse.json({ error: 'Chat not found' }, { status: 404 });
+  if (version && current.userId === userId) {
+    return NextResponse.json({ error: 'Conversation changed. Refresh history.' }, { status: 409 });
   }
   return NextResponse.json({ error: 'Chat session changed' }, { status: 412 });
 }
