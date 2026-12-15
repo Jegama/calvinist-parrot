@@ -261,6 +261,23 @@ it("preserves the password recovery and reset requests through the server SDK", 
   ]);
 });
 
+it("distinguishes an expired session from a failed provider lookup before clearing drafts", async () => {
+  cookieStore.set("a_session_synthetic-project", { value: session.secret });
+  const { GET } = await import("@/app/api/auth/me/route");
+  providerCall()
+    .mockRejectedValueOnce(new AppwriteException("Expired", 401))
+    .mockRejectedValueOnce(new AppwriteException("Rate limit", 429))
+    .mockRejectedValueOnce(new AppwriteException("Unavailable", 503))
+    .mockRejectedValueOnce(new Error("Offline"))
+    .mockResolvedValueOnce({});
+  expect(await (await GET()).json()).toMatchObject({ authenticated: false });
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const response = await GET();
+    expect(response.status).toBe(503);
+    expect(await response.json()).not.toHaveProperty("authenticated");
+  }
+});
+
 it("creates a sermon upload JWT and signs out using only the current session", async () => {
   vi.stubEnv("SERMON_RUNTIME", "appwrite");
   cookieStore.set("a_session_synthetic-project", { value: session.secret });

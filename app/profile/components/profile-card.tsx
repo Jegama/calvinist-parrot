@@ -91,7 +91,7 @@ export function ProfileCard({ profile, name, children, labels, onUpdate, onLogou
               <Link href="/admin/analytics" prefetch={false}>Analytics dashboard</Link>
             </Button>
           )}
-          <Button onClick={onLogout} variant="outline">Logout</Button>
+          <Button onClick={onLogout} variant="outline" className="min-h-11">Sign out</Button>
         </div>
       </CardContent>
     </Card>

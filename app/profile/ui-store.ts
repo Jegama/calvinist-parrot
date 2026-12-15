@@ -5,7 +5,6 @@ import type { SpaceMember } from "./types";
 
 type ProfileUiState = {
   pendingCode: string;
-  spaceNameInput: string;
   renameDialogOpen: boolean;
   pendingRename: string;
   renameSubmitting: boolean;
@@ -20,7 +19,6 @@ type ProfileUiState = {
   isRegenerating: boolean;
   joinError: string;
   setPendingCode: (value: string) => void;
-  setSpaceNameInput: (value: string) => void;
   setRenameDialogOpen: (open: boolean) => void;
   setPendingRename: (value: string) => void;
   setRenameSubmitting: (value: boolean) => void;
@@ -39,7 +37,6 @@ type ProfileUiState = {
 
 const initialState = {
   pendingCode: "",
-  spaceNameInput: "",
   renameDialogOpen: false,
   pendingRename: "",
   renameSubmitting: false,
@@ -58,7 +55,6 @@ const initialState = {
 export const useProfileUiStore = create<ProfileUiState>((set) => ({
   ...initialState,
   setPendingCode: (pendingCode) => set({ pendingCode }),
-  setSpaceNameInput: (spaceNameInput) => set({ spaceNameInput }),
   setRenameDialogOpen: (renameDialogOpen) => set({ renameDialogOpen }),
   setPendingRename: (pendingRename) => set({ pendingRename }),
   setRenameSubmitting: (renameSubmitting) => set({ renameSubmitting }),

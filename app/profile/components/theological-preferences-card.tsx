@@ -2,14 +2,13 @@
 
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { MarkdownWithBibleVerses } from "@/components/MarkdownWithBibleVerses";
-import { CheckCircle2, ExternalLink } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import Link from "next/link";
 import * as denominations from "@/lib/denominations";
 import { DENOMINATION_OPTIONS } from "@/lib/denominationContent";
@@ -18,38 +17,30 @@ import { updateUserProfile } from "../api";
 
 type TheologicalPreferencesCardProps = {
   stats: ProfileStats;
-  userId: string;
-  onUpdate: () => void;
+  onUpdate: (denomination: string) => void;
 };
 
-export function TheologicalPreferencesCard({ stats, userId, onUpdate }: TheologicalPreferencesCardProps) {
-  const [selectedDenomination, setSelectedDenomination] = useState<string>("reformed-baptist");
-  const [isSavingDenomination, setIsSavingDenomination] = useState(false);
-  const [denominationSaved, setDenominationSaved] = useState(false);
-
-  // Sync selected denomination with profile data
-  useEffect(() => {
-    if (stats?.denomination) {
-      setSelectedDenomination(stats.denomination);
-    }
-  }, [stats?.denomination]);
+export function TheologicalPreferencesCard({ stats, onUpdate }: TheologicalPreferencesCardProps) {
+  const confirmed = stats.denomination || "reformed-baptist";
+  const confirmedLabel = DENOMINATION_OPTIONS.find(opt => opt.value === confirmed)?.label ?? confirmed;
+  const [choice, setChoice] = useState<string | null>(null);
+  const [status, setStatus] = useState<"saving" | "failed" | { saved: string } | null>(null);
+  const selectedDenomination = choice ?? confirmed;
+  const changed = selectedDenomination !== confirmed;
+  const saving = status === "saving";
+  const failed = status === "failed";
+  const saved = status && typeof status === "object" && status.saved === confirmed;
 
   const handleSaveDenomination = async () => {
-    if (!userId || !selectedDenomination) return;
-
-    setIsSavingDenomination(true);
-    setDenominationSaved(false);
-
+    if ((!changed && !failed) || saving) return;
+    setStatus("saving");
     try {
       await updateUserProfile({ denomination: selectedDenomination });
-      onUpdate();
-      setDenominationSaved(true);
-      // Hide success message after 5 seconds
-      setTimeout(() => setDenominationSaved(false), 5000);
-    } catch (error) {
-      console.error("Failed to update denomination:", error);
-    } finally {
-      setIsSavingDenomination(false);
+      onUpdate(selectedDenomination);
+      setChoice(null);
+      setStatus({ saved: selectedDenomination });
+    } catch {
+      setStatus("failed");
     }
   };
 
@@ -59,28 +50,22 @@ export function TheologicalPreferencesCard({ stats, userId, onUpdate }: Theologi
         <CardTitle className="text-2xl font-serif">Theological Preferences</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
-        {denominationSaved && (
-          <Alert className="bg-green-50 border-green-200 dark:bg-green-950 dark:border-green-800">
-            <CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
-            <AlertTitle className="text-green-800 dark:text-green-200">Saved successfully</AlertTitle>
-            <AlertDescription className="text-green-700 dark:text-green-300">
-              Your theological preference has been updated. Parrot will now respond according to your tradition&apos;s
-              distinctives.
-            </AlertDescription>
-          </Alert>
-        )}
-
         <div className="space-y-3">
           <div>
-            <p className="text-sm font-semibold mb-1">Denomination</p>
+            <label htmlFor="denomination" className="block text-sm font-semibold mb-1">Denomination</label>
             <p className="text-sm text-muted-foreground">
               This helps Parrot tailor responses to your tradition&apos;s secondary doctrines (baptism, church
               governance, spiritual gifts, etc.). All responses remain anchored in the essentials we hold in common.
             </p>
           </div>
 
-          <Select value={selectedDenomination} onValueChange={setSelectedDenomination}>
-            <SelectTrigger className="w-full sm:w-[300px]">
+          <Select value={selectedDenomination} disabled={saving} onValueChange={value => {
+            // A dropped response may hide a committed change. Even the last
+            // confirmed value must remain available for an explicit save.
+            setChoice(!failed && value === confirmed ? null : value);
+            if (!failed) setStatus(null);
+          }}>
+            <SelectTrigger id="denomination" aria-describedby="denomination-status" className="min-h-11 w-full sm:w-[300px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -91,6 +76,27 @@ export function TheologicalPreferencesCard({ stats, userId, onUpdate }: Theologi
               ))}
             </SelectContent>
           </Select>
+
+          <div id="denomination-status" className="text-sm empty:hidden">
+            {failed ? (
+              <p role="alert" className="status-text--warning">
+                We couldn’t confirm your last save. Your last confirmed choice was {confirmedLabel}.
+              </p>
+            ) : (
+              <p role="status" className="empty:hidden">
+                {saving ? "Saving…" : changed ? `Your last confirmed choice was ${confirmedLabel}.`
+                  : saved ? `Saved. Your preference is ${confirmedLabel}.` : null}
+              </p>
+            )}
+          </div>
+          <Button
+            onClick={handleSaveDenomination}
+            disabled={!changed && !failed && !saving}
+            aria-disabled={saving}
+            className="min-h-11 w-full sm:w-auto aria-disabled:cursor-wait"
+          >
+            {saving ? "Saving…" : failed ? "Retry save" : "Save Changes"}
+          </Button>
 
           {selectedDenomination &&
             (() => {
@@ -121,14 +127,6 @@ export function TheologicalPreferencesCard({ stats, userId, onUpdate }: Theologi
                 )
               );
             })()}
-
-          <Button
-            onClick={handleSaveDenomination}
-            disabled={selectedDenomination === (stats?.denomination || "reformed-baptist") || isSavingDenomination}
-            className="w-full sm:w-auto"
-          >
-            {isSavingDenomination ? "Saving..." : "Save Changes"}
-          </Button>
         </div>
       </CardContent>
     </Card>

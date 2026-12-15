@@ -6,7 +6,7 @@ Follow the [code quality standards](../CONTRIBUTING.md#code-quality-standards) w
 - Next.js 16 App Router with TypeScript and Turbopack; route handlers under `app/api/**`, router pages/layouts under `app/**`.
 - Global providers live in `components/providers/app-providers.tsx`, wrapping `ReactQueryProvider` → `AuthProvider` → theme provider (React Query must wrap Auth so the logout hook can call `queryClient.clear()`).
 - Auth flows lean on Appwrite via `hooks/use-auth.tsx`; authenticated identity is resolved from the Appwrite session cookie on the server, and anonymous continuity uses the server-managed `guestId` flow in `lib/guest.ts`.
-- Logout performs a hard navigation (`window.location.href = "/"`) to avoid race conditions with `ProtectedView`'s redirect to `/login`. Do not use `router.push` for logout.
+- Only confirmed sign-out clears private queries and drafts and performs a hard navigation to `/`. Use `window.location.replace` to avoid keeping Profile in the history and racing with `ProtectedView`'s redirect to `/login`.
 - On login, guest chats are automatically transferred to the authenticated user via `transferGuestChatsToUser()` in the login route.
 - Prisma Postgres schema lives in `prisma/schema.prisma`; run `npx prisma migrate dev` after edits to keep migrations in sync.
 - Shared UI primitives follow the shadcn pattern in `components/ui/**`; compose them inside page-level components and feature modules.

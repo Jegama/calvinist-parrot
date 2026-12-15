@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.3.3 — December 15, 2026
+
+- See when sign-out is in progress and retry if the account is still signed in or the connection drops. The app checks an interrupted sign-out before clearing drafts on this device. [#202](https://github.com/Jegama/calvinist-parrot/pull/202)
+- Keep a denomination choice ready to retry if saving fails. Profile now shows the last confirmed choice and announces when the change is saved.
+
 ## 4.3.2 — December 15, 2026
 
 - Resume unfinished Personal Journal entries, Heritage logs, annual plans and monthly visions after closing an editor or reloading the same tab. Drafts stay private on the device until you save and are cleared on sign-out. [#201](https://github.com/Jegama/calvinist-parrot/pull/201)

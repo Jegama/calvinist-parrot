@@ -6,8 +6,8 @@ import { useEffect, useMemo } from "react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { ProtectedView } from "@/components/ProtectedView";
 import { useAuth } from "@/hooks/use-auth";
-import { useQuery } from "@tanstack/react-query";
-import { toMembershipInfo, toPrayerSpace } from "./types";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { toMembershipInfo, toPrayerSpace, type ProfileOverviewResponse } from "./types";
 import { useProfileUiStore } from "./ui-store";
 import { fetchProfileOverview } from "./api";
 import { AccountCredentials } from "./components/account-credentials";
@@ -18,14 +18,25 @@ import { FamilySpaceCard } from "./components/family-space-card";
 import { PreviousQuestionsCard } from "./components/previous-questions-card";
 
 export default function ProfilePage() {
-  const { resetUi, setSpaceNameInput } = useProfileUiStore();
+  const resetUi = useProfileUiStore(state => state.resetUi);
   const { user, displayName, updateProfile, logout } = useAuth();
 
+  const queryClient = useQueryClient();
   const profileQueryKey = useMemo(() => ["profile-overview", user?.$id ?? "guest"], [user?.$id]);
   const profileOverview = useQuery({
     queryKey: profileQueryKey,
     enabled: Boolean(user?.$id),
-    queryFn: () => fetchProfileOverview(),
+    queryFn: async () => {
+      const revision = queryClient.getQueryState(profileQueryKey)?.dataUpdateCount;
+      const overview = await fetchProfileOverview();
+      const latest = queryClient.getQueryState<ProfileOverviewResponse>(profileQueryKey);
+      // Only the denomination is updated locally. Let a name or household
+      // refresh finish, preserving a choice confirmed after that read began.
+      if (overview.profile && latest?.data?.profile && latest.dataUpdateCount !== revision) {
+        overview.profile.denomination = latest.data.profile.denomination;
+      }
+      return overview;
+    },
     staleTime: 1000 * 60 * 5,
   });
 
@@ -48,20 +59,10 @@ export default function ProfilePage() {
     }
   }, [resetUi, user]);
 
-  useEffect(() => {
-    if (space) {
-      setSpaceNameInput(space.spaceName ?? "");
-    } else {
-      setSpaceNameInput("");
-    }
-  }, [setSpaceNameInput, space]);
-
-  const handleLogout = async () => {
-    try {
-      await logout();
-    } catch (error: unknown) {
-      console.error("Logout failed:", error);
-    }
+  const confirmDenomination = (denomination: string) => {
+    queryClient.setQueryData<ProfileOverviewResponse>(profileQueryKey, current => current?.profile
+      ? { ...current, profile: { ...current.profile, denomination } }
+      : undefined);
   };
 
   const fallback = (
@@ -90,7 +91,7 @@ export default function ProfilePage() {
           const updated = await profileOverview.refetch({ throwOnError: true });
           if (updated.data?.profile) updateProfile(user.$id, updated.data.profile);
         }}
-        onLogout={handleLogout}
+        onLogout={logout}
       >
         <AccountCredentials />
       </ProfileCard>
@@ -103,10 +104,11 @@ export default function ProfilePage() {
       )}
 
       {profileStats && (
-        <TheologicalPreferencesCard stats={profileStats} userId={user.$id} onUpdate={() => profileOverview.refetch()} />
+        <TheologicalPreferencesCard key={`denomination:${user.$id}`} stats={profileStats} onUpdate={confirmDenomination} />
       )}
 
       <FamilySpaceCard
+        key={`family:${user.$id}:${space?.id ?? ""}`}
         space={space}
         membership={membership}
         userName={profileStats?.displayName || displayName || "Member"}
