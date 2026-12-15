@@ -22,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useHeaderConfig } from "@/components/providers/header-config-provider";
 import { useAuth } from "@/hooks/use-auth";
-import { useChatList } from "@/hooks/use-chat-list";
+import { useChatList, useChatSession } from "@/hooks/use-chat-list";
 import { useQuestionDraft } from "@/hooks/use-question-draft";
 import { accountDraftScope, canAutoSend, questionDraftKey, savedQuestion } from "@/lib/question-draft";
 import {
@@ -83,25 +83,22 @@ type SendOptions = {
   retry?: boolean;
 };
 
-function ChatPageContent() {
+function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeof useChatSession>) {
   const params = useParams() as { chatId: string };
   const searchParams = useSearchParams();
   const router = useRouter();
   const { user, loading, draftGeneration } = useAuth();
   const accountId = user?.$id;
+  const authLoading = loading || suspended;
   const { setConfig: setHeaderConfig } = useHeaderConfig();
   const {
     chats,
-    suspended,
-    retrySession,
-    reverify,
     invalidate: invalidateChatList,
     upsertChat,
     removeChat,
     renameChat,
     deleteChat,
-  } = useChatList(accountId, loading);
-  const authLoading = loading || suspended;
+  } = useChatList(accountId, authLoading);
   const { restore, settle, begin, composer, setStatus, status, attempt: pending } = useQuestionDraft(suspended);
 
   const [chat, setChat] = useState<Chat | null>(null);
@@ -884,16 +881,21 @@ function ChatPageContent() {
   );
 }
 
+function Conversation() {
+  const { user } = useAuth();
+  const session = useChatSession();
+  return <ChatPageContent key={user ? `user:${user.$id}` : "guest"} {...session} />;
+}
+
 export default function ChatPage() {
   const { chatId } = useParams() as { chatId: string };
-  const { user } = useAuth();
   return (
     <Suspense
       fallback={
         <div className="min-h-[calc(100vh-var(--app-header-height))]" />
       }
     >
-      <ChatPageContent key={JSON.stringify([user?.$id, chatId])} />
+      <Conversation key={chatId} />
     </Suspense>
   );
 }

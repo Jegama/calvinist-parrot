@@ -30,34 +30,41 @@ async function loadChats(): Promise<ChatList> {
   };
 }
 
-export function useChatList(userId?: string, authLoading = false) {
-  const { refresh } = useAuth();
-  const [restoration, setRestoration] = useState<"checking" | "failed" | null>(null);
+// Keep the check above the actor-keyed editor. A fresh page already has an
+// auth lookup underway. On client navigation the provider may still hold
+// another account, even when nobody explicitly signed out.
+export function useChatSession() {
+  const { user, refresh } = useAuth();
+  const [checkOnEntry] = useState(Boolean(user));
+  const [restoration, setRestoration] = useState<"checking" | "failed" | null>(checkOnEntry ? "checking" : null);
   const pendingCheck = useRef<symbol | null>(null);
-  const suspended = Boolean(restoration);
-  // A new mount cannot know whether the opaque guest cookie has changed.
-  // Never seed its sidebar from another mount's anonymous cache.
-  const [guestKey] = useState(() => `guest:${crypto.randomUUID()}`);
-  const actorKey = userId ? `account:${userId}` : guestKey;
   const queryClient = useQueryClient();
-  const queryKey = useMemo(() => ["chat-list", actorKey], [actorKey]);
 
-  const reverify = useCallback(async () => {
+  const check = useCallback(async () => {
     const returning = Symbol();
     pendingCheck.current = returning;
-    flushSync(() => setRestoration("checking"));
-    queryClient.removeQueries({ queryKey: ["chat-list"] });
     const confirmed = await refresh({ requireConfirmation: true });
     if (pendingCheck.current !== returning) return;
     if (confirmed) pendingCheck.current = null;
     setRestoration(confirmed ? null : "failed");
-  }, [queryClient, refresh]);
+  }, [refresh]);
+
+  const reverify = useCallback(() => {
+    flushSync(() => setRestoration("checking"));
+    queryClient.removeQueries({ queryKey: ["chat-list"] });
+    return check();
+  }, [check, queryClient]);
 
   useEffect(() => {
+    // Let a synchronous unmount or Strict Mode replay cancel the lookup.
+    // The initial render is already masked, before any effects run.
+    let entering = checkOnEntry;
+    if (entering) queueMicrotask(() => { if (entering) void check(); });
     // A cached document keeps its React tree, even when another tab has
     // changed cookies. Remove the private UI before the browser freezes it.
     const suspend = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
+      entering = false;
       pendingCheck.current = null;
       flushSync(() => setRestoration("checking"));
     };
@@ -68,6 +75,7 @@ export function useChatList(userId?: string, authLoading = false) {
     window.addEventListener("pagehide", suspend);
     window.addEventListener("pageshow", resume);
     return () => {
+      entering = false;
       window.removeEventListener("pagehide", suspend);
       window.removeEventListener("pageshow", resume);
       // Leaving a masked page also removes its retry button. Return auth
@@ -77,11 +85,22 @@ export function useChatList(userId?: string, authLoading = false) {
         void refresh();
       }
     };
-  }, [refresh, reverify]);
+  }, [check, checkOnEntry, refresh, reverify]);
+
+  return { suspended: Boolean(restoration), reverify, retrySession: restoration === "failed" ? reverify : undefined };
+}
+
+export function useChatList(userId?: string, authLoading = false) {
+  // A new mount cannot know whether the opaque guest cookie has changed.
+  // Never seed its sidebar from another mount's anonymous cache.
+  const [guestKey] = useState(() => `guest:${crypto.randomUUID()}`);
+  const actorKey = userId ? `account:${userId}` : guestKey;
+  const queryClient = useQueryClient();
+  const queryKey = useMemo(() => ["chat-list", actorKey], [actorKey]);
 
   const query = useQuery({
     queryKey,
-    enabled: !authLoading && !suspended,
+    enabled: !authLoading,
     queryFn: () => loadChats(),
     staleTime: userId ? 1000 * 60 * 10 : 0,
     ...(!userId && { gcTime: 0 }),
@@ -222,9 +241,6 @@ export function useChatList(userId?: string, authLoading = false) {
   // Stale data stays "successful" through background attempts, pauses and retries.
   const verified = Boolean(userId) || (query.data?.guestScope && query.isSuccess && query.fetchStatus === "idle");
   return {
-    suspended,
-    reverify,
-    retrySession: restoration === "failed" ? reverify : undefined,
     chats: verified ? query.data?.chats ?? [] : [],
     guestScope: verified ? query.data?.guestScope : null,
     isLoading: query.isPending || (!verified && query.isFetching),

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { webcrypto } from "node:crypto";
-import { act, type ReactNode } from "react";
+import { act, StrictMode, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -84,15 +84,21 @@ const newClient = () => new QueryClient({ defaultOptions: { queries: { retry: fa
 
 async function visit(page: "home" | "conversation" = "conversation", client = newClient()) {
   await act(async () => { root.render(null); });
+  await navigate(page, client);
+}
+
+// Route changes retain both the auth provider and the history cache.
+async function navigate(page: "home" | "conversation" | "away", client: QueryClient, strict = false) {
   await act(async () => {
-    root.render(
+    const app = (
       <QueryClientProvider client={client}>
         <AuthProvider>
           <Logout />
-          <HeaderConfigProvider>{page === "home" ? <Home /> : <ChatPage />}</HeaderConfigProvider>
+          <HeaderConfigProvider>{page === "home" ? <Home /> : page === "conversation" ? <ChatPage /> : null}</HeaderConfigProvider>
         </AuthProvider>
-      </QueryClientProvider>,
+      </QueryClientProvider>
     );
+    root.render(strict ? <StrictMode>{app}</StrictMode> : app);
   });
   // Flush TanStack Query's scheduled update of the guest list.
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
@@ -427,6 +433,79 @@ it("keeps post-login edits when a previous logout callback resumes late", async 
   expect(window.localStorage.getItem(chatLogoutKey)).toBe(next);
   await visit("home");
   expect(editor().value).toBe("After login");
+});
+
+it.each(["home", "conversation"] as const)("verifies the cached account before restoring %s after client navigation", async page => {
+  const client = newClient();
+  user = "account-one";
+  history = () => Response.json({ chats: [{ id: "old", conversationName: "A private title", modifiedAt: timestamp }] });
+  await visit(page, client);
+  await write("A private question");
+  await navigate("away", client);
+  const chatId = page === "home" ? undefined : params.chatId;
+  const previous = questionDraftKey(user, null, chatId)!;
+  window.sessionStorage.setItem(previous, JSON.stringify({
+    text: "A private question",
+    attempt: { text: "A private question", clientId: crypto.randomUUID(), requestId: crypto.randomUUID() },
+  }));
+  user = "account-two";
+  history = () => Response.json({ chats: [] });
+  const lookup = Promise.withResolvers<Response>();
+  transport.mockClear().mockReturnValueOnce(lookup.promise);
+  await navigate(page, client);
+  expect(transport).toHaveBeenCalledExactlyOnceWith("/api/auth/me", expect.objectContaining({ cache: "no-store" }));
+  expect(container.querySelector("textarea")).toBeNull();
+  expect(container.textContent).not.toContain("A private");
+  await act(async () => lookup.resolve(new Response(null, { status: 503 })));
+  expect(button("Check again")).toBeDefined();
+  expect(container.querySelector("textarea")).toBeNull();
+  expect(transport).toHaveBeenCalledTimes(1);
+  await recheckSession();
+  expect(editor().value).toBe("");
+  expect(container.textContent).not.toContain("A private");
+  expect(transport.mock.calls.filter(([url]) => url === "/api/auth/me")).toHaveLength(2);
+  expect(transport.mock.calls.filter(([url]) => String(url).startsWith("/api/web/chats/"))).toHaveLength(chatId ? 1 : 0);
+  await write("B edit");
+  expect(window.sessionStorage.getItem(questionDraftKey(user, null, chatId)!)).toContain("B edit");
+  expect(window.sessionStorage.getItem(previous)).toContain("A private question");
+});
+
+it("checks a returning account once in Strict Mode and restores its draft during a history outage", async () => {
+  user = "account-one";
+  const client = newClient();
+  await navigate("home", client, true);
+  await write(longQuestion);
+  await navigate("away", client, true);
+  client.clear();
+  history = () => new Response(null, { status: 503 });
+  transport.mockClear();
+  await navigate("home", client, true);
+  expect(transport.mock.calls.filter(([url]) => url === "/api/auth/me")).toHaveLength(1);
+  expect(editor().disabled).toBe(false);
+  expect(editor().value).toBe(longQuestion);
+});
+
+it("defers an initial reply on a changed chat route until the current account is verified", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  const client = newClient();
+  user = "account-one";
+  await visit("conversation", client);
+  await write("Only for the first chat");
+  params.chatId = "new-chat";
+  search.set("autoSendMessageId", "initial");
+  rows.push({ id: "initial", sender: "user", content: "Saved question", requestId: "new" });
+  const lookup = Promise.withResolvers<Response>();
+  transport.mockClear().mockReturnValueOnce(lookup.promise);
+  await navigate("conversation", client);
+  expect(transport).toHaveBeenCalledExactlyOnceWith("/api/auth/me", expect.anything());
+  expect(container.querySelector("textarea")).toBeNull();
+  await act(async () => lookup.resolve(Response.json({ authenticated: true, user: { $id: user } })));
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(transport.mock.calls.filter(([url]) => url === "/api/web/chats/new-chat/messages")).toHaveLength(1);
+  });
+  expect(router.replace).toHaveBeenCalledExactlyOnceWith("/new-chat");
+  expect(editor().value).toBe("");
 });
 
 it("keeps a cached guest draft hidden until this mount verifies the guest scope", async () => {

@@ -14,7 +14,10 @@ const context = vi.hoisted(() => ({
 }));
 vi.mock("next/navigation", () => ({ useParams: () => context.params, useRouter: () => context.router, useSearchParams: () => context.search }));
 vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: null }) }));
-vi.mock("@/hooks/use-chat-list", () => ({ useChatList: () => context.chats }));
+vi.mock("@/hooks/use-chat-list", () => ({
+  useChatList: () => context.chats,
+  useChatSession: () => ({ suspended: false }),
+}));
 vi.mock("@/lib/api/contracts/chat", () => ({ getChatResponseSchema: { parse: (v: unknown) => v }, chatStreamEventSchema: { parse: (v: unknown) => v } }));
 vi.mock("@/components/chat/chat-shell", () => ({ ChatShell: ({ children, toolbarEnd }: { children: ReactNode; toolbarEnd: ReactNode }) => <><main>{children}</main><header>{toolbarEnd}</header></> }));
 vi.mock("@/components/chat/chat-composer", async (importOriginal) => {

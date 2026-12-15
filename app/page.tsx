@@ -14,24 +14,25 @@ import { ChatSessionCheck } from "@/components/chat/chat-session-check";
 import { ChatShortcuts } from "@/components/chat/chat-shortcuts";
 import { SuggestedQuestions } from "@/components/chat/suggested-questions";
 import { useAuth } from "@/hooks/use-auth";
-import { ChatSessionChanged, useChatList } from "@/hooks/use-chat-list";
+import { ChatSessionChanged, useChatList, useChatSession } from "@/hooks/use-chat-list";
 import { useQuestionDraft } from "@/hooks/use-question-draft";
 import { getChatResponseSchema } from "@/lib/api/contracts/chat";
 import { canAutoSend, questionDraftKey, savedQuestion, type QuestionAttempt } from "@/lib/question-draft";
 
 export default function MainChatPage() {
   const { user, loading } = useAuth();
-  return <NewChat key={user ? `user:${user.$id}` : "guest"} userId={user?.$id} loading={loading} />;
+  const session = useChatSession();
+  return <NewChat key={user ? `user:${user.$id}` : "guest"} userId={user?.$id} loading={loading} {...session} />;
 }
 
-function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
+function NewChat({ userId, loading, suspended, retrySession }: { userId?: string; loading: boolean } & ReturnType<typeof useChatSession>) {
   const router = useRouter();
   const { refresh, draftGeneration } = useAuth();
   const queryClient = useQueryClient();
   const [sessionChanged, setSessionChanged] = useState(false);
   const {
-    chats, guestScope, isLoading, suspended, retrySession, createChat, upsertChat, renameChat, deleteChat,
-  } = useChatList(userId, loading || sessionChanged);
+    chats, guestScope, isLoading, createChat, upsertChat, renameChat, deleteChat,
+  } = useChatList(userId, loading || sessionChanged || suspended);
 
   const key = loading || sessionChanged || suspended ? null : questionDraftKey(userId, guestScope, undefined, draftGeneration);
   const { restore, begin, settle, status, setStatus, composer, attempt } = useQuestionDraft(suspended);
