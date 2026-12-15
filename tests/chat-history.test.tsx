@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ChatShell } from "@/components/chat/chat-shell";
 import { useChatList } from "@/hooks/use-chat-list";
+import { recordChatContinuation } from "@/lib/chat-list";
 
 const date = "2026-12-13T00:00:00Z";
 const chats = Array.from({ length: 50 }, (_, i) => ({
@@ -130,6 +131,12 @@ it("marks the last good signed-in list after a failed refresh, including after t
   await wait(() => expect(links()).toHaveLength(50));
   await search("psalm");
   await click(trigger());
+  // A fresh signed-in list needs no additional request. Age it before opening.
+  const key = ["chat-list", "account:reader"];
+  await act(async () => {
+    client.setQueryData(key, client.getQueryData(key), { updatedAt: Date.now() - 11 * 60_000 });
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
   await click(trigger());
   await wait(() => expect(text()).toContain("Showing saved results. We couldn’t refresh your conversations."));
   expect(links()).toHaveLength(2);
@@ -219,7 +226,6 @@ it("rechecks the session instead of mixing titles from a different owner", async
   await act(async () => { await client.invalidateQueries({ queryKey: ["chat-list"] }); });
   expect(links()).toHaveLength(0);
   expect(fetchHistory).toHaveBeenCalledTimes(2);
-  await click(button("Retry"));
   expect(reverify).toHaveBeenCalledOnce();
 });
 
@@ -230,8 +236,7 @@ it.each([true, false])("supersedes an older empty read after a saved new chat (w
   await render();
   if (warm) {
     await wait(() => expect(text()).toContain("No conversations yet"));
-    await click(trigger());
-    await click(trigger());
+    await act(async () => { void list.refetch(); });
   }
   await wait(() => expect(fetchHistory).toHaveBeenCalledTimes(warm ? 2 : 1));
   await act(async () => {
@@ -444,5 +449,69 @@ it("reconciles a delayed list only with a newer transcript from the same guest",
   pending.resolve(guest("one"));
   await wait(() => expect(links()[0]?.textContent).toBe("Updated"));
   await act(async () => { await list.refetch(); });
+  await wait(() => expect(reverify).toHaveBeenCalledOnce());
+  expect(links()).toHaveLength(0);
+  await act(async () => { root.render(null); });
+  fetchHistory.mockResolvedValueOnce(guest("two"));
+  await render("", { ...chats[0], guestScope: "two" });
   await wait(() => expect(links()[0]?.textContent).toBe(chats[0].conversationName));
+});
+
+it.each(["", "reader"])("does not refresh a fresh list on every open (account %s)", async user => {
+  fetchHistory.mockResolvedValueOnce(user ? Response.json({ chats }) : guest("one"));
+  await render(user);
+  await wait(() => expect(links()).toHaveLength(50));
+  await click(trigger());
+  await click(trigger());
+  expect(fetchHistory).toHaveBeenCalledTimes(1);
+  expect(links()).toHaveLength(50);
+});
+
+it.each(["one", "two"])("carries a new search from a guest transcript during a slow list read only to that guest (next %s)", async scope => {
+  const pending = Promise.withResolvers<Response>();
+  fetchHistory.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(guest(scope));
+  await render("", { ...chats[0], guestScope: "one" });
+  await search("Psalm");
+  await act(async () => { root.render(null); });
+  await render("");
+  await wait(() => expect(list.history.status).toBe("ready"));
+  expect(input().value).toBe(scope === "one" ? "Psalm" : "");
+  expect(links()).toHaveLength(scope === "one" ? 2 : 50);
+  pending.resolve(guest("one"));
+});
+
+it("keeps search edits made during a returning guest’s session check after an earlier guest change", async () => {
+  const pending = Promise.withResolvers<Response>();
+  fetchHistory.mockResolvedValueOnce(guest("first")).mockResolvedValueOnce(guest("next")).mockReturnValueOnce(pending.promise);
+  await render("");
+  await wait(() => expect(list.guestScope).toBe("first"));
+  await act(async () => { await client.resetQueries({ queryKey: ["chat-list"] }); });
+  await wait(() => expect(list.guestScope).toBe("next"));
+  await search("Psalm");
+  await act(async () => { void client.resetQueries({ queryKey: ["chat-list"] }); });
+  await wait(() => expect(list.history.status).toBe("loading"));
+  await search("waters");
+  pending.resolve(guest("next"));
+  await wait(() => expect(list.history.status).toBe("ready"));
+  expect(input().value).toBe("waters");
+});
+
+it.each([true, false])("adds only a just-continued chat to a stale list (successful exclusion %s)", async excluded => {
+  const saved = { chats: [chats[1]] };
+  fetchHistory.mockResolvedValueOnce(Response.json(saved));
+  await render();
+  await wait(() => expect(links()).toHaveLength(1));
+  await act(async () => { root.render(null); });
+  recordChatContinuation(client, "0");
+  if (excluded) fetchHistory.mockResolvedValueOnce(Response.json(saved));
+  fetchHistory.mockResolvedValueOnce(error());
+  await render("reader", null);
+  if (excluded) {
+    await wait(() => expect(list.history.status).toBe("ready"));
+    await act(async () => { await list.refetch(); });
+  }
+  await wait(() => expect(list.history.status).toBe("stale"));
+  await render("reader", { ...chats[0], guestScope: null });
+  await wait(() => expect(links()).toHaveLength(excluded ? 1 : 2));
+  expect(text()).toContain("Showing saved results.");
 });

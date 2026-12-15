@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { useAuth } from "@/hooks/use-auth";
 import type { CreateChatRequest } from "@/lib/api/contracts/chat";
+import { continuedChat, takeChatContinuation } from "@/lib/chat-list";
 import { accountDraftScope } from "@/lib/question-draft";
 
 export class ChatSessionChanged extends Error {}
@@ -29,6 +30,8 @@ export type ChatHistory = {
   status: "loading" | "refreshing" | "ready" | "error" | "stale";
   ownerKey: string;
   searchOwner: string | null;
+  transcriptOwner: string | null;
+  refreshIfStale: () => void;
   retry: () => void;
 };
 
@@ -121,18 +124,32 @@ export function useChatList(
   const actorKey = userId ? `account:${userId}` : guestKey;
   const queryClient = useQueryClient();
   const queryKey = useMemo(() => ["chat-list", actorKey], [actorKey]);
+  const checkingOwner = useRef(false);
 
   const query = useQuery<ChatList>({
     queryKey,
     // Once a read confirms a changed owner, only a new session check
     // may re-enable this list. A later outage must not expose it again.
     enabled: current => !authLoading && !(current.state.error instanceof ChatSessionChanged),
-    queryFn: ({ signal }) => loadChats(userId, signal),
+    queryFn: async ({ signal }) => {
+      const previous = queryClient.getQueryState<ChatList>(queryKey);
+      // A new refetch can discover another owner change. Session rechecks
+      // clear this cache first, so their initial read cannot restart a loop.
+      if (previous?.data || previous?.errorUpdateCount) checkingOwner.current = false;
+      const previousGuest = previous?.data?.guestScope;
+      const continuation = userId && queryClient.getQueryData<string>(continuedChat);
+      const list = await loadChats(userId, signal);
+      if (previousGuest && previousGuest !== list.guestScope) throw new ChatSessionChanged();
+      // An authoritative read supersedes the handoff even if the transcript
+      // has yet to arrive. A later outage must not revive an excluded row.
+      if (continuation && !signal.aborted) takeChatContinuation(queryClient, continuation);
+      return list;
+    },
     // Report offline reads instead of leaving History paused on its spinner.
     networkMode: "always",
-    refetchOnReconnect: current => current.state.fetchFailureCount ? "always" : true,
-    retryDelay: 250,
-    ...(userId && { retry: false }),
+    refetchOnReconnect: "always",
+    refetchOnWindowFocus: "always",
+    retry: false,
     staleTime: userId ? 1000 * 60 * 10 : 0,
     ...(!userId && { gcTime: 0 }),
   });
@@ -244,13 +261,34 @@ export function useChatList(
       if (!response.ok || (await response.json()).success !== true) throw new Error("Failed to delete conversation");
       return chatId;
     },
-    onSuccess: (id, _, guestScope) => updateChats(current => current.filter(item => item.id !== id), guestScope),
+    onSuccess: (id, _, guestScope) => {
+      takeChatContinuation(queryClient, id);
+      updateChats(current => current.filter(item => item.id !== id), guestScope);
+    },
     onSettled: invalidate,
   });
 
   // A signed-in list can survive an outage. A guest cookie can change
   // between reads, so only show guest titles after a successful check.
-  const changed = query.error instanceof ChatSessionChanged;
+  const guest = query.data?.guestScope;
+  const changed = query.error instanceof ChatSessionChanged ||
+    !!(guest && transcript?.guestScope && guest !== transcript.guestScope);
+  // Mask the whole page immediately. Allow one automatic check before
+  // requiring an explicit retry if the two reads still disagree.
+  useEffect(() => {
+    if (authLoading) return;
+    if (!changed) {
+      if (query.isSuccess && !query.isFetching && transcript !== null) checkingOwner.current = false;
+      return;
+    }
+    let active = true;
+    queueMicrotask(() => {
+      if (!active || checkingOwner.current) return;
+      checkingOwner.current = true;
+      reverify();
+    });
+    return () => { active = false; };
+  }, [authLoading, changed, query.isSuccess, query.isFetching, transcript, reverify]);
   const verified = !authLoading && !changed && (userId || (query.data?.guestScope && !query.failureCount && query.isSuccess && query.fetchStatus === "idle"));
   const saved = verified && query.data;
   // The transcript verifies its own guest scope. A newer confirmed title
@@ -259,35 +297,44 @@ export function useChatList(
     ? query.data.chats.find(item => item.id === transcript.id) : undefined;
   // On an exact millisecond tie, keep the name confirmed by the list or PATCH.
   const title = transcript && summary && !newer(transcript, summary) ? summary.conversationName : transcript?.conversationName;
-  // Either read can finish first. Never recreate a deleted or missing row.
+  // Either read can finish first. Only add an absent row to an existing
+  // stale list for the continuation that opened this exact transcript.
   useEffect(() => {
-    if (!transcript || !summary || !newer(transcript, summary)) return;
+    if (!transcript || changed || authLoading) return;
     const { id, startedViaMcp, conversationName, modifiedAt } = transcript;
-    upsertChat({ id, startedViaMcp, conversationName, modifiedAt }, transcript.guestScope);
-  }, [transcript, summary, upsertChat]);
+    const row = { id, startedViaMcp, conversationName, modifiedAt };
+    if (summary && newer(transcript, summary)) upsertChat(row, transcript.guestScope);
+    if (userId && !query.isPending && !query.isFetching && takeChatContinuation(queryClient, id) && !summary && query.failureCount) {
+      updateChats(current => current.some(item => item.id === id) ? current : [row, ...current]);
+    }
+  }, [transcript, summary, upsertChat, authLoading, changed, userId, query.isPending, query.isFetching, query.failureCount, queryClient, updateChats]);
 
   // Keep filters typed during the first lookup. A later guest change
   // remounts the sidebar so old dialogs and late notices stay behind.
-  const guest = query.data?.guestScope;
-  const [firstGuest, setFirstGuest] = useState(guest);
-  if (guest && !firstGuest) setFirstGuest(guest);
+  const [sidebar, setSidebar] = useState({ guest, key: guestKey });
+  if (guest && guest !== sidebar.guest) setSidebar({ guest, key: sidebar.guest ? guest : guestKey });
   // Manual cache writes (e.g. after deleting a chat) clear isError even
   // though the last list read still failed. Only a fetch resets failureCount.
+  const stale = query.isStale;
   const history: ChatHistory = {
     status: authLoading || query.isFetching ? saved ? "refreshing" : "loading"
       : query.failureCount || query.isPaused ? saved ? "stale" : "error"
       : "ready",
-    ownerKey: changed ? "changed" : guest && guest !== firstGuest ? guest : actorKey,
+    ownerKey: changed ? "changed" : userId ? actorKey : sidebar.key,
     searchOwner: authLoading || changed ? null : userId ? actorKey : guest ? `guest:${guest}` : null,
+    transcriptOwner: !authLoading && !changed && transcript?.guestScope ? `guest:${transcript.guestScope}` : null,
+    refreshIfStale: () => {
+      if (userId && (stale || !navigator.onLine)) void query.refetch({ cancelRefetch: false });
+    },
     retry: () => {
       if (changed) return reverify();
-      void query.refetch({ cancelRefetch: false }).then(result => {
-        if (result.error instanceof ChatSessionChanged) reverify();
-      });
+      void query.refetch({ cancelRefetch: false });
     },
   };
   return {
     history,
+    checkingOwner,
+    ownerChanged: changed,
     chats: saved ? saved.chats : [],
     guestScope: verified ? query.data?.guestScope : null,
     isLoading: query.isPending || (!verified && query.isFetching),

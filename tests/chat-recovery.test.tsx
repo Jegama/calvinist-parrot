@@ -538,12 +538,16 @@ it("keeps a cached guest draft hidden until this mount verifies the guest scope"
   expect(editor().value).toBe("");
 });
 
-it("blocks submission during an automatic retry of a guest refetch", async () => {
+it("blocks submission while an explicit guest retry is pending, even with client retries configured", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 250 } } });
   await visit("home", client);
   await write(longQuestion);
   guest = "guest-two";
   transport.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await act(async () => { await client.invalidateQueries({ queryKey: ["chat-list"] }); });
+  expect(transport.mock.calls.filter(([url]) => url === "/api/user-chats")).toHaveLength(2);
+  const next = Promise.withResolvers<Response>();
+  transport.mockReturnValueOnce(next.promise);
   let refreshing!: Promise<void>;
   await act(async () => {
     refreshing = client.invalidateQueries({ queryKey: ["chat-list"] });
@@ -553,7 +557,11 @@ it("blocks submission during an automatic retry of a guest refetch", async () =>
   expect(editor().disabled).toBe(true);
   await submitTwice();
   expect(transport.mock.calls.some(([url]) => url === "/api/web/chats")).toBe(false);
-  await act(async () => { await refreshing; await new Promise(resolve => setTimeout(resolve, 5)); });
+  await act(async () => { next.resolve(await history()); await refreshing; });
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(editor()?.disabled).toBe(false);
+  });
   expect(editor().value).toBe("");
   expect(editor().disabled).toBe(false);
 });
@@ -621,7 +629,7 @@ it.each(["home", "conversation"] as const)("masks a cached %s until its owner is
 
   await transition("pagehide");
   guest = "guest-two";
-  history = () => Response.json({ chats: [] }, { headers: { "x-parrot-guest-scope": guest } });
+  history = () => Response.json({ chats: [] }, { headers: user ? {} : { "x-parrot-guest-scope": guest } });
   if (page === "conversation") {
     user = "account-two";
     transport.mockImplementation(async (url, options) =>
@@ -702,8 +710,46 @@ it.each(["follow-up", "edit"])("masks a guest %s rejected after transfer until a
   expect(router.push).not.toHaveBeenCalled();
 });
 
-it("reverifies a guest composer when a background transcript now belongs to an account", async () => {
+it.each([true, false])("suspends the transcript and draft when history confirms a changed owner (account %s)", async account => {
+  user = account ? "first" : null;
+  const client = newClient();
+  rows = [{ id: "first", sender: "user", content: "Previous reader", requestId: "question" }];
+  await visit("conversation", client);
+  await write("Previous draft");
+  const session = Promise.withResolvers<Response>();
+  const request = transport.getMockImplementation()!;
+  transport.mockImplementation((url, options) => url === "/api/auth/me" ? session.promise : request(url, options));
+  if (account) transport.mockResolvedValueOnce(new Response(null, { status: 412 }));
+  guest = "guest-two";
+  user = account ? "second" : null;
+  rows = [];
+  await act(async () => { await client.invalidateQueries({ queryKey: ["chat-list"] }); });
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(editor()).toBeNull();
+    expect(container.textContent).not.toContain("Previous reader");
+  });
+  expect(transport.mock.calls.filter(([url]) => url === "/api/auth/me")).toHaveLength(2);
+  await act(async () => { session.resolve(Response.json({ authenticated: account, user: user && { $id: user } })); });
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(editor()?.disabled).toBe(false);
+  });
+  expect(editor().value).toBe("");
+  expect(container.textContent).not.toContain("Previous reader");
+});
+
+it.each([false, true])("reverifies a guest composer when a background transcript now belongs to an account (prior mismatch %s)", async mismatch => {
+  let reads = 0;
+  if (mismatch) history = () => ++reads === 1
+    ? Response.json({ chats: [] }, { headers: { "x-parrot-guest-scope": "other" } })
+    : new Response(null, { status: 503 });
   await visit();
+  if (mismatch) await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(reads).toBe(2);
+    expect(editor()?.disabled).toBe(false);
+  });
   await write("Question during transfer");
   user = "account-two";
   const session = Promise.withResolvers<Response>();
@@ -739,8 +785,8 @@ it("bounds automatic owner checks and retries session verification on explicit r
   });
   await visit();
   expect(sessions).toBe(2);
-  expect(editor().disabled).toBe(true);
-  await act(async () => { button("Try again")!.click(); });
+  expect(editor()).toBeNull();
+  await recheckSession();
   expect(sessions).toBe(3);
   expect(editor().disabled).toBe(false);
   expect(transport.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(0);

@@ -31,10 +31,10 @@ function NewChat({ userId, loading, suspended, retrySession, reverify }: { userI
   const queryClient = useQueryClient();
   const [sessionChanged, setSessionChanged] = useState(false);
   const {
-    chats, history, guestScope, isLoading, createChat, upsertChat, renameChat, deleteChat,
+    chats, history, ownerChanged, guestScope, isLoading, createChat, upsertChat, renameChat, deleteChat,
   } = useChatList(userId, loading || sessionChanged || suspended, reverify);
 
-  const key = loading || sessionChanged || suspended ? null : questionDraftKey(userId, guestScope, undefined, draftGeneration);
+  const key = loading || sessionChanged || suspended || ownerChanged ? null : questionDraftKey(userId, guestScope, undefined, draftGeneration);
   const { restore, begin, settle, status, setStatus, composer, attempt } = useQuestionDraft(suspended);
   const [restoredKey, setRestoredKey] = useState<string | null>(null);
   const [savedChat, setSavedChat] = useState<{ key: string; id: string; href: string } | null>(null);
@@ -151,6 +151,7 @@ function NewChat({ userId, loading, suspended, retrySession, reverify }: { userI
   };
 
   if (suspended) return <ChatSessionCheck retry={retrySession} />;
+  if (ownerChanged) return <ChatSessionCheck retry={reverify} />;
   return (
     <ChatShell
       chats={chats}

@@ -7,6 +7,7 @@ import { type QueryFilters, useQuery, useQueryClient } from "@tanstack/react-que
 import { useRouter } from "next/navigation";
 import { z } from "zod";
 import { useAuth } from "@/hooks/use-auth";
+import { recordChatContinuation } from "@/lib/chat-list";
 import { useAutoGrowingTextarea } from "@/hooks/use-auto-growing-textarea";
 import { JournalDraftPrompt, JournalDraftStatus, useJournalDraft } from "@/hooks/use-journal-draft";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -671,7 +672,7 @@ function JournalContent() {
     if (!user?.$id) return;
     try {
       const result = await continueInChat(entryId);
-      queryClient.invalidateQueries({ queryKey: ["chat-list"] });
+      recordChatContinuation(queryClient, result.chatId);
       router.push(`/${result.chatId}`);
     } catch (err) {
       console.error("Failed to continue in chat:", err);

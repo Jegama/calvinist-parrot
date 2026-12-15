@@ -95,6 +95,8 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
   const {
     chats,
     history,
+    checkingOwner,
+    ownerChanged,
     title,
     invalidate: invalidateChatList,
     upsertChat,
@@ -103,12 +105,11 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
   } = useChatList(accountId, authLoading, reverify, chat);
   const { restore, settle, begin, composer, setStatus, status, attempt: pending } = useQuestionDraft(suspended);
 
-  const checkingOwner = useRef(false);
   const summary = chats.find(item => item.id === params.chatId);
   const readOnly = chat?.id === params.chatId
     ? chat.startedViaMcp
     : summary?.startedViaMcp;
-  const canWrite = !authLoading && chat?.id === params.chatId && !chat.startedViaMcp && Boolean(accountId || chat.guestScope);
+  const canWrite = !authLoading && !ownerChanged && chat?.id === params.chatId && !chat.startedViaMcp && Boolean(accountId || chat.guestScope);
   const [replyTarget, setReplyTarget] = useState<{ messageId: string; operation: string } | null>(null);
   const pendingVisibility = useRef<{ chatId: string; operation: string } | null>(null);
 
@@ -194,12 +195,13 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
           // Login can transfer a guest chat while another tab is open. Do
           // not bind the editor to an actor different from this transcript.
           if (accountId ? Boolean(guestScope) : !guestScope) {
-            if (checkingOwner.current) throw new Error("We couldn’t verify this chat session.");
+            // A background read follows a previously usable transcript.
+            // A new transfer must suspend it even if History is still down.
+            if (!background && checkingOwner.current) throw new Error("We couldn’t verify this chat session.");
             checkingOwner.current = true;
             void reverify();
             return;
           }
-          checkingOwner.current = false;
           const scope = questionDraftKey(accountId, guestScope, data.chat.id, draftGeneration);
           const edit = rejectedEdit.current;
           rejectedEdit.current = null;
@@ -245,7 +247,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
         }
       }
     },
-    [accountId, draftGeneration, params.chatId, restore, reverify, settle],
+    [accountId, checkingOwner, draftGeneration, params.chatId, restore, reverify, settle],
   );
 
   useEffect(() => {
@@ -714,6 +716,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
     chat?.effectiveDenomination || chat?.denomination || "reformed-baptist";
 
   if (suspended) return <ChatSessionCheck retry={retrySession} />;
+  if (ownerChanged) return <ChatSessionCheck retry={reverify} />;
   return (
     <>
       <ChatShell

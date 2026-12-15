@@ -59,16 +59,19 @@ type PendingAction =
 // including an explicit Clear search.
 const searchKey = ["chat-title-search"];
 
-function useTitleSearch(owner: string | null) {
+function useTitleSearch(owner: string | null, transcriptOwner: string | null) {
   const client = useQueryClient();
   const { data } = useQuery<{ owner: string; value: string }>({
     queryKey: searchKey, queryFn: skipToken, gcTime: Infinity,
   });
   const [edit, setQuery] = React.useState<string | null>(null);
   const query = edit ?? (owner && owner === data?.owner ? data.value : "");
+  // During a slow list read, the transcript can already identify the
+  // guest typing a new filter. Wait for history before restoring old text.
+  const writer = owner ?? (edit !== null ? transcriptOwner : null);
   React.useEffect(() => {
-    if (owner) client.setQueryData(searchKey, { owner, value: query });
-  }, [client, owner, query]);
+    if (writer) client.setQueryData(searchKey, { owner: writer, value: query });
+  }, [client, writer, query]);
   return [query, setQuery] as const;
 }
 
@@ -83,7 +86,7 @@ export function AppSidebar({
   style,
   ...props
 }: AppSidebarProps) {
-  const [query, setQuery] = useTitleSearch(history.searchOwner);
+  const [query, setQuery] = useTitleSearch(history.searchOwner, history.transcriptOwner);
   const [pendingAction, setPendingAction] = React.useState<PendingAction>(null);
   const [renameValue, setRenameValue] = React.useState("");
   const [isSaving, setIsSaving] = React.useState(false);
@@ -97,7 +100,7 @@ export function AppSidebar({
   // The list is loaded by the page, even with the drawer closed. Refresh
   // a cached result on opening, without restarting an in-flight lookup.
   React.useEffect(() => {
-    if (visible && !wasVisible.current && history.status === "ready") history.retry();
+    if (visible && !wasVisible.current && history.status === "ready") history.refreshIfStale();
     wasVisible.current = visible;
   }, [visible, history]);
   const locale =
