@@ -312,6 +312,53 @@ describe("chat interaction rendering", () => {
     expect(action("Jump to latest")).toBeUndefined();
   });
 
+  it.each([true, false])("keeps Sources & process visible when expanded at the end (focused %s)", async focused => {
+    let resize!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    fetchMock.mockResolvedValueOnce(Response.json({
+      ...transcript(), messages: [
+        messages[0], { id: "source", requestId: "r0", sender: "tool_summary", content: "A long note. ".repeat(100) },
+        { ...messages[1], content: "A short answer." },
+      ],
+    }, { headers: guestHeaders }));
+    await act(async () => { root.render(<ChatPageWithHeader />); });
+    const reader = container.querySelector<HTMLElement>('[aria-label="Conversation messages"]')!;
+    const trigger = [...reader.querySelectorAll("button")].find(button => button.textContent?.includes("Sources & process"))!;
+    const expanded = () => trigger.getAttribute("aria-expanded") === "true";
+    const latest = () => [...container.querySelectorAll("button")].find(button => button.textContent === "Jump to latest");
+    let height = 900;
+    let top = 0;
+    Object.defineProperties(reader, {
+      clientHeight: { value: 400 },
+      scrollHeight: { get: () => height + (expanded() ? 1400 : 0) },
+      scrollTop: {
+        get: () => Math.min(top, reader.scrollHeight - 400),
+        set: (value: number) => { top = Math.min(value, reader.scrollHeight - 400); },
+      },
+    });
+    reader.querySelector("article")!.getBoundingClientRect = () => new DOMRect(0, -reader.scrollTop, 400, reader.scrollHeight);
+    await act(async () => resize());
+    expect(reader.scrollTop).toBe(500);
+    if (focused) await act(async () => trigger.focus());
+    await act(async () => trigger.click());
+    await act(async () => resize());
+    expect(expanded()).toBe(true);
+    expect(reader.scrollTop).toBe(500);
+    expect(document.activeElement === trigger).toBe(focused);
+    expect(latest()).toBeTruthy();
+    await act(async () => trigger.click());
+    await act(async () => resize());
+    expect(expanded()).toBe(false);
+    expect(latest()).toBeUndefined();
+    height += 100;
+    await act(async () => resize());
+    expect(reader.scrollTop).toBe(600);
+  });
+
   it.each(["rail", "picker", "Back to reading"])("keeps a %s jump when the next token arrives before the scroll event", async route => {
     await act(async () => { root.render(<ChatPageWithHeader />); });
     await act(async () => { context.onChange!("Tell me a story"); });

@@ -13,6 +13,7 @@ import type { ChatMessageRecord } from "@/lib/chat-turns";
 
 type SourcesAndProcessProps = {
   sources: ChatMessageRecord[];
+  onToggle: () => void;
 };
 
 function sourceLabel(source: ChatMessageRecord) {
@@ -22,7 +23,7 @@ function sourceLabel(source: ChatMessageRecord) {
   return "Source";
 }
 
-export function SourcesAndProcess({ sources }: SourcesAndProcessProps) {
+export function SourcesAndProcess({ sources, onToggle }: SourcesAndProcessProps) {
   const [open, setOpen] = useState(false);
   const contentId = useId();
 
@@ -31,7 +32,10 @@ export function SourcesAndProcess({ sources }: SourcesAndProcessProps) {
   return (
     <Collapsible
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={next => {
+        onToggle();
+        setOpen(next);
+      }}
       className="max-w-[72ch] rounded-lg border border-border/70 bg-muted/25"
     >
       <CollapsibleTrigger

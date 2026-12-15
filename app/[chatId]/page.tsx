@@ -774,6 +774,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
                       turn={turn}
                       visibilityOperation={turn.assistant && replyTarget?.messageId === encodeURIComponent(turn.assistant.id) ? replyTarget.operation : undefined}
                       onReplyVisible={onReplyVisible}
+                      onSourcesToggle={reading.onSourcesToggle}
                       onEdit={canWrite ? setEditingMessage : undefined}
                       onRetry={canWrite && !busy && status === "idle" &&
                         turn === turns.at(-1) && turn.user && turn.requestId && !turn.assistant

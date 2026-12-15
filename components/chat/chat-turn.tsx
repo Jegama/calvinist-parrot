@@ -14,11 +14,12 @@ type ChatTurnProps = {
   turn: ChatTurnType;
   visibilityOperation?: string;
   onReplyVisible: (operation: string) => void;
+  onSourcesToggle: () => void;
   onEdit?: (message: ChatMessageRecord) => void;
   onRetry?: (turn: ChatTurnType) => void;
 };
 
-export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onReplyVisible, onEdit, onRetry }: ChatTurnProps) {
+export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onReplyVisible, onSourcesToggle, onEdit, onRetry }: ChatTurnProps) {
   const userContentRef = useRef<HTMLDivElement>(null);
   const assistantContentRef = useRef<HTMLDivElement>(null);
 
@@ -86,7 +87,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
         </section>
       ) : null}
 
-      <SourcesAndProcess sources={turn.sources} />
+      <SourcesAndProcess sources={turn.sources} onToggle={onSourcesToggle} />
 
       {turn.assistant ? (
         <section className="max-w-[72ch]">
@@ -173,6 +174,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
   return (
     previous.visibilityOperation === next.visibilityOperation &&
     previous.onReplyVisible === next.onReplyVisible &&
+    previous.onSourcesToggle === next.onSourcesToggle &&
     previous.onEdit === next.onEdit &&
     previous.onRetry === next.onRetry &&
     a.key === b.key &&

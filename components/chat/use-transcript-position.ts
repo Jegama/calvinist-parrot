@@ -123,6 +123,7 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
   const [currentTurn, setCurrentTurn] = useState<string>();
   const [away, setAway] = useState(false);
   const position = useRef<Anchor>(null);
+  const sourcesChanging = useRef(false);
   const restoredTop = useRef<number | undefined>(undefined);
   const [saved, setSaved] = useState<{ anchor: Anchor; focus: HTMLElement } | null>(null);
   const hasTurns = showingChat && turns.length > 0;
@@ -134,6 +135,14 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
     setAway(!pinned);
     setCurrentTurn(position.current?.turn.dataset.turnKey);
   }, []);
+
+  // Opening sources is an intentional change to the page. Even at the end,
+  // keep the passage above the disclosure in place as its contents appear.
+  const onSourcesToggle = useCallback(() => {
+    if (!ref.current) return;
+    position.current = capture(ref.current, null);
+    sourcesChanging.current = true;
+  }, [ref]);
 
   // A token may render before the browser dispatches a scroll event.
   const showResponse = useCallback((heading: HTMLElement | null) => {
@@ -170,7 +179,11 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
       if (position.current) restore(container, position.current);
       else container.scrollTop = container.scrollHeight;
       restoredTop.current = container.scrollTop;
-      setAway(!atEnd(container));
+      if (sourcesChanging.current) {
+        // Collapsing the disclosure can put the reader back at the end.
+        sourcesChanging.current = false;
+        update(container);
+      } else setAway(!atEnd(container));
     }
 
     container.scrollTop = container.scrollHeight;
@@ -191,6 +204,7 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
       container.removeEventListener("scroll", onScroll);
       document.removeEventListener("selectionchange", onSelection);
       position.current = null;
+      sourcesChanging.current = false;
     };
   }, [ref, hasTurns, update]);
 
@@ -232,6 +246,6 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
     ?? turns.find(turn => turn.assistant);
   return {
     current: current?.assistant?.id,
-    away, latest, save, back, showResponse, canReturn: Boolean(saved),
+    away, latest, save, back, showResponse, onSourcesToggle, canReturn: Boolean(saved),
   };
 }
