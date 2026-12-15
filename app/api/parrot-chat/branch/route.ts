@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { getChatActorId, resolveChatActor } from "@/lib/guest";
+import { checkChatDraftScope } from "@/lib/chat-draft-headers";
 import prisma from "@/lib/prisma";
 import { acquireChatCreationLocks } from "@/lib/api/handlers/request-persistence-lock";
 import { chatOperationId, derivedCreationRequestId, recordChatEvents } from "@/lib/chat-analytics";
@@ -51,6 +52,8 @@ export async function POST(request: Request) {
   }
 
   const actor = await resolveChatActor();
+  const mismatch = await checkChatDraftScope(request, actor);
+  if (mismatch) return mismatch;
   const actorId = getChatActorId(actor);
   if (browserGuestCannotAccess(actor, parsed.data.sourceChatId)) {
     return NextResponse.json({ error: "Chat not found" }, { status: 404 });

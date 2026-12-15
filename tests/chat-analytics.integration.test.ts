@@ -496,6 +496,38 @@ describe.skipIf(!databaseUrl)("chat analytics through server entry points and Po
     expect(result?.ordered).toBe(true);
   });
 
+  it("rejects an old guest's follow-up and edit after the chat transfers on sign-in", async () => {
+    signedInId = null;
+    guestCookies.clear();
+    const chatId = newChatId();
+    const params = Promise.resolve({ chatId });
+    const created = await createQuestion("web", chatId, randomUUID());
+    const { messageId } = await created.json();
+    const chat = await webTranscript(new Request("http://localhost/chat"), { params });
+    const guestScope = chat.headers.get("x-parrot-guest-scope")!;
+    expect(guestScope).toBeTruthy();
+    await transferGuestChatsToUser(guestCookies.get("guestId")!, accountId);
+    signedInId = accountId;
+    const privateEdit = post("/api/parrot-chat/branch", {
+      requestId: randomUUID(), sourceChatId: chatId, sourceMessageId: messageId, editedText: "Private edit",
+    });
+    privateEdit.headers.set("x-parrot-draft-scope", guestScope);
+    const question = { requestId: randomUUID(), message: "Private follow-up" };
+    const followup = post("/messages", question);
+    followup.headers.set("x-parrot-draft-scope", guestScope);
+    const calls = modelContexts.length;
+    const names = titleContexts.length;
+    expect((await sendWebMessage(followup, { params })).status).toBe(412);
+    expect((await branch(privateEdit)).status).toBe(412);
+    expect(await db.chatMessage.count({ where: { chatId } })).toBe(1);
+    expect(await db.mcpChatLease.count({ where: { chatId } })).toBe(0);
+    expect(modelContexts).toHaveLength(calls);
+    expect(titleContexts).toHaveLength(names);
+    const current = post("/messages", { ...question, message: "Typed after sign-in" });
+    current.headers.set("x-parrot-draft-scope", await accountDraftScope(accountId));
+    expect(await streamEvents(await sendWebMessage(current, { params }))).toContain("parrot");
+  });
+
   it("preserves guest provenance when an API retry after login finishes a stopped website turn", async () => {
     signedInId = null;
     guestCookies.clear();

@@ -31,8 +31,12 @@ vi.mock("@/components/chat/chat-shell", () => ({
 }));
 vi.mock("@/components/chat/denomination-context-menu", () => ({ DenominationContextMenu: () => null }));
 vi.mock("@/components/chat/edit-message-dialog", () => ({
-  EditMessageDialog: ({ onConfirm }: { onConfirm: (message: { id: string }, text: string) => Promise<void> }) =>
-    <button onClick={() => void onConfirm({ id: "first" }, "Edited")}>Branch test chat</button>,
+  EditMessageDialog: ({ onConfirm, open, initialValue }: {
+    onConfirm: (message: { id: string }, text: string) => Promise<void>; open: boolean; initialValue?: string;
+  }) => <>
+    <button onClick={() => void onConfirm({ id: "first" }, "  Edited\n")}>Branch test chat</button>
+    {open && <output>{initialValue}</output>}
+  </>,
 }));
 vi.mock("@/components/chat/message-actions", () => ({ MessageActions: () => null }));
 vi.mock("@/components/MarkdownWithBibleVerses", () => ({ MarkdownWithBibleVerses: ({ content }: { content: string }) => <p>{content}</p> }));
@@ -521,6 +525,74 @@ it("returns to normal session lookup when leaving a masked chat without retrying
   transport.mockClear();
   await act(async () => { root.render(null); });
   expect(transport).toHaveBeenCalledExactlyOnceWith("/api/auth/me", expect.anything());
+});
+
+it.each(["follow-up", "edit"])("masks a guest %s rejected after transfer until account verification succeeds", async action => {
+  rows.push({ id: "first", sender: "user", content: "First question", requestId: "first" });
+  await visit();
+  await write("Guest only");
+  user = "account-two";
+  const session = Promise.withResolvers<Response>();
+  transport.mockResolvedValueOnce(new Response(null, { status: 412 }))
+    .mockImplementationOnce(() => session.promise);
+  if (action === "edit") await act(async () => { button("Branch test chat")!.click(); });
+  else await submitTwice();
+  const posts = transport.mock.calls.filter(([, options]) => options?.method === "POST");
+  expect(posts).toHaveLength(1);
+  expect(new Headers(posts[0][1]?.headers).get("x-parrot-draft-scope")).toBe("guest-one");
+  expect(transport).toHaveBeenLastCalledWith("/api/auth/me", expect.anything());
+  expect(container.querySelector("textarea")).toBeNull();
+  expect(container.textContent).not.toContain("First question");
+  await act(async () => { session.resolve(new Response(null, { status: 503 })); });
+  expect(container.querySelector("textarea")).toBeNull();
+  await recheckSession();
+  expect(editor().value).toBe("");
+  expect(transport.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
+  expect(router.push).not.toHaveBeenCalled();
+});
+
+it("reverifies a guest composer when a background transcript now belongs to an account", async () => {
+  await visit();
+  await write("Question during transfer");
+  user = "account-two";
+  const session = Promise.withResolvers<Response>();
+  const request = transport.getMockImplementation()!;
+  transport.mockImplementation((url, options) =>
+    url === "/api/auth/me" ? session.promise : request(url, options));
+  await submitTwice();
+  expect(container.querySelector("textarea")).toBeNull();
+  await act(async () => { session.resolve(Response.json({ authenticated: true, user: { $id: user } })); });
+  expect(editor().value).toBe("");
+  expect(editor().disabled).toBe(false);
+  expect(transport.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
+});
+
+it.each(["same", "new guest", "missing source"])("restores a rejected edit only for its verified source (%s)", async owner => {
+  rows.push({ id: "first", sender: "user", content: "First question", requestId: "first" });
+  await visit();
+  if (owner === "new guest") guest = "guest-two";
+  if (owner === "missing source") rows = [];
+  transport.mockResolvedValueOnce(new Response(null, { status: 412 }));
+  await act(async () => { button("Branch test chat")!.click(); });
+  expect(container.querySelector("output")?.textContent).toBe(owner === "same" ? "  Edited\n" : undefined);
+  expect(router.push).not.toHaveBeenCalled();
+});
+
+it("bounds automatic owner checks and retries session verification on explicit request", async () => {
+  const request = transport.getMockImplementation()!;
+  let sessions = 0;
+  user = "account-two";
+  transport.mockImplementation(async (url, options) => {
+    if (url === "/api/auth/me" && ++sessions <= 2) return Response.json({ authenticated: false });
+    return request(url, options);
+  });
+  await visit();
+  expect(sessions).toBe(2);
+  expect(editor().disabled).toBe(true);
+  await act(async () => { button("Try again")!.click(); });
+  expect(sessions).toBe(3);
+  expect(editor().disabled).toBe(false);
+  expect(transport.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(0);
 });
 
 it("ignores both late branches after closing and submitting a second edit before Back", async () => {

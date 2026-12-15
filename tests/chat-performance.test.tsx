@@ -54,6 +54,7 @@ describe("chat interaction rendering", () => {
     { id: `a${i}`, sender: "parrot", content: `## Response ${i}\n\n${"Synthetic diagnostic paragraph. ".repeat(40)}`, requestId: `r${i}` },
   ]).flat();
   const transcript = () => ({ chat: { id: context.params.chatId, conversationName: "Test conversation", denomination: "reformed-baptist" }, messages });
+  const guestHeaders = { "x-parrot-guest-scope": "guest-one" };
   let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
 
   beforeEach(() => {
@@ -70,7 +71,7 @@ describe("chat interaction rendering", () => {
           options?.signal?.addEventListener("abort", () => controller.error(new DOMException("Aborted", "AbortError")), { once: true });
         } }), { headers: { "Content-Type": "application/x-ndjson" } });
       }
-      return Response.json(transcript());
+      return Response.json(transcript(), { headers: guestHeaders });
     });
     vi.stubGlobal("fetch", fetchMock);
     container = document.createElement("div");
@@ -128,7 +129,7 @@ describe("chat interaction rendering", () => {
   it("confirms only the eligible reply on screen and carries a pending receipt on the follow-up", async () => {
     const operation = "a".repeat(64);
     fetchMock.mockImplementationOnce(async () => Response.json(transcript(), {
-      headers: { "x-parrot-reply-operation": operation, "x-parrot-reply-target": "a0" },
+      headers: { ...guestHeaders, "x-parrot-reply-operation": operation, "x-parrot-reply-target": "a0" },
     }));
     let intersect!: (entries: { isIntersecting: boolean }[]) => void;
     const observe = vi.fn();
@@ -168,7 +169,7 @@ describe("chat interaction rendering", () => {
     const textarea = container.querySelector("textarea")!;
     const status = container.querySelector('[role="status"]');
     expect(textarea.disabled).toBe(true);
-    await act(async () => { resolve(Response.json(transcript())); });
+    await act(async () => { resolve(Response.json(transcript(), { headers: guestHeaders })); });
     expect(container.querySelector("textarea")).toBe(textarea);
     expect(container.querySelector('[role="status"]')).toBe(status);
     expect(textarea.disabled).toBe(false);

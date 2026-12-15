@@ -45,7 +45,7 @@ export function useChatList(userId?: string, authLoading = false) {
   const reverify = useCallback(async () => {
     const returning = Symbol();
     pendingCheck.current = returning;
-    setRestoration("checking");
+    flushSync(() => setRestoration("checking"));
     queryClient.removeQueries({ queryKey: ["chat-list"] });
     const confirmed = await refresh({ requireConfirmation: true });
     if (pendingCheck.current !== returning) return;
@@ -63,7 +63,6 @@ export function useChatList(userId?: string, authLoading = false) {
     };
     const resume = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
-      suspend(event);
       void reverify();
     };
     window.addEventListener("pagehide", suspend);
@@ -224,6 +223,7 @@ export function useChatList(userId?: string, authLoading = false) {
   const verified = Boolean(userId) || (query.data?.guestScope && query.isSuccess && query.fetchStatus === "idle");
   return {
     suspended,
+    reverify,
     retrySession: restoration === "failed" ? reverify : undefined,
     chats: verified ? query.data?.chats ?? [] : [],
     guestScope: verified ? query.data?.guestScope : null,

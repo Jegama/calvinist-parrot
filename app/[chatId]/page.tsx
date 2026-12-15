@@ -24,7 +24,7 @@ import { useHeaderConfig } from "@/components/providers/header-config-provider";
 import { useAuth } from "@/hooks/use-auth";
 import { useChatList } from "@/hooks/use-chat-list";
 import { useQuestionDraft } from "@/hooks/use-question-draft";
-import { canAutoSend, questionDraftKey, savedQuestion } from "@/lib/question-draft";
+import { accountDraftScope, canAutoSend, questionDraftKey, savedQuestion } from "@/lib/question-draft";
 import {
   groupChatMessagesIntoTurns,
   type ChatMessageRecord,
@@ -71,7 +71,7 @@ const TOOL_PROGRESS_TITLES: Record<string, string> = {
   search_by_strongs: "Searching by Strong's number",
 };
 
-type Chat = GetChatResponse["chat"] & { startedViaMcp: boolean };
+type Chat = GetChatResponse["chat"] & { startedViaMcp: boolean; guestScope: string | null };
 
 type ActiveReply = { requestId: string; generation: string | null };
 
@@ -88,25 +88,28 @@ function ChatPageContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const { user, loading } = useAuth();
+  const accountId = user?.$id;
   const { setConfig: setHeaderConfig } = useHeaderConfig();
   const {
     chats,
     suspended,
     retrySession,
+    reverify,
     invalidate: invalidateChatList,
     upsertChat,
     removeChat,
     renameChat,
     deleteChat,
-  } = useChatList(user?.$id, loading);
+  } = useChatList(accountId, loading);
   const authLoading = loading || suspended;
   const { restore, settle, begin, composer, setStatus, status, attempt: pending } = useQuestionDraft(suspended);
 
   const [chat, setChat] = useState<Chat | null>(null);
+  const checkingOwner = useRef(false);
   const readOnly = chat?.id === params.chatId
     ? chat.startedViaMcp
     : chats.find(summary => summary.id === params.chatId)?.startedViaMcp;
-  const canWrite = !authLoading && chat?.id === params.chatId && !chat.startedViaMcp;
+  const canWrite = !authLoading && chat?.id === params.chatId && !chat.startedViaMcp && Boolean(accountId || chat.guestScope);
   const [replyTarget, setReplyTarget] = useState<{ messageId: string; operation: string } | null>(null);
   const pendingVisibility = useRef<{ chatId: string; operation: string } | null>(null);
 
@@ -136,7 +139,8 @@ function ChatPageContent() {
   } | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [editingMessage, setEditingMessage] =
-    useState<ChatMessageRecord | null>(null);
+    useState<(ChatMessageRecord & { draft?: string }) | null>(null);
+  const rejectedEdit = useRef<{ scope: string; messageId: string; text: string } | null>(null);
 
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -186,8 +190,24 @@ function ChatPageContent() {
         const origin = response.headers.get("X-Parrot-Chat-Origin");
         // Older servers omit the header. Treat an MCP reference as read-only until upgraded.
         const startedViaMcp = origin === "mcp" || (origin === null && mcpConversationRefSchema.safeParse(data.chat.id).success);
+        const guestScope = response.headers.get("x-parrot-guest-scope");
         if (!startedViaMcp) {
-          const scope = questionDraftKey(user?.$id, response.headers.get("x-parrot-guest-scope"), data.chat.id);
+          // Login can transfer a guest chat while another tab is open. Do
+          // not bind the editor to an actor different from this transcript.
+          if (accountId ? Boolean(guestScope) : !guestScope) {
+            if (checkingOwner.current) throw new Error("We couldn’t verify this chat session.");
+            checkingOwner.current = true;
+            void reverify();
+            return;
+          }
+          checkingOwner.current = false;
+          const scope = questionDraftKey(accountId, guestScope, data.chat.id);
+          const edit = rejectedEdit.current;
+          rejectedEdit.current = null;
+          if (edit && edit.scope === scope) {
+            const source = data.messages.find(row => row.sender === "user" && row.id === edit.messageId);
+            if (source) setEditingMessage({ ...source, draft: edit.text });
+          }
           const submission = restore(scope);
           if (submission) {
             settle(submission, savedQuestion(data.messages, submission) ? "saved" : "missing");
@@ -201,7 +221,7 @@ function ChatPageContent() {
         const messageId = response.headers.get("x-parrot-reply-target");
         const operation = response.headers.get("x-parrot-reply-operation");
         setReplyTarget(messageId && operation ? { messageId, operation } : null);
-        setChat({ ...data.chat, startedViaMcp });
+        setChat({ ...data.chat, startedViaMcp, guestScope });
         setMessages(Array.isArray(data.messages) ? data.messages : []);
         upsertChat({
           id: data.chat.id,
@@ -232,7 +252,7 @@ function ChatPageContent() {
         }
       }
     },
-    [params.chatId, restore, settle, upsertChat, user?.$id],
+    [accountId, params.chatId, restore, reverify, settle, upsertChat],
   );
 
   useEffect(() => {
@@ -371,12 +391,15 @@ function ChatPageContent() {
       let failed = false;
       const timeout = window.setTimeout(() => controller.abort(), 30_000);
       try {
+        const scope = accountId ? await accountDraftScope(accountId) : chat?.guestScope;
+        if (!scope || controller.signal.aborted) return;
         const response = await fetch(
           `/api/web/chats/${encodeURIComponent(params.chatId)}/messages`,
           {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
+              "x-parrot-draft-scope": scope,
               ...(pendingVisibility.current?.chatId === params.chatId && {
                 "x-parrot-visible-operation": pendingVisibility.current.operation,
               }),
@@ -394,6 +417,14 @@ function ChatPageContent() {
 
         window.clearTimeout(timeout);
         if (controller.signal.aborted) return;
+        if (response.status === 412) {
+          // The question was rejected before persistence. Do not reconcile
+          // against a different owner's transcript in the finally block.
+          abortControllerRef.current = null;
+          if (submission) settle(submission, "missing");
+          void reverify();
+          return;
+        }
         if (!response.ok || !response.body ||
           response.headers.get("Content-Type")?.split(";")[0].trim() !== "application/x-ndjson") {
           return; // Even a 500 can follow a committed question. Reconcile below.
@@ -551,7 +582,7 @@ function ChatPageContent() {
         }
       }
     },
-    [begin, busy, canWrite, fetchChat, invalidateChatList, params.chatId, setStatus, settle, upsertChat],
+    [accountId, begin, busy, canWrite, chat?.guestScope, fetchChat, invalidateChatList, params.chatId, reverify, setStatus, settle, upsertChat],
   );
 
   useEffect(() => {
@@ -612,17 +643,26 @@ function ChatPageContent() {
   ) => {
     const controller = new AbortController();
     branchController.current = controller;
+    const scope = accountId ? await accountDraftScope(accountId) : chat?.guestScope;
+    if (!scope || branchController.current !== controller) return;
     const response = await fetch("/api/parrot-chat/branch", {
       method: "POST",
       signal: controller.signal,
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "x-parrot-draft-scope": scope },
       body: JSON.stringify({
         requestId: crypto.randomUUID(),
         sourceChatId: params.chatId,
         sourceMessageId: message.id,
-        editedText,
+        editedText: editedText.trim(),
       }),
     });
+    if (branchController.current !== controller) return;
+    if (response.status === 412) {
+      const owner = questionDraftKey(accountId, chat?.guestScope, params.chatId);
+      if (owner) rejectedEdit.current = { scope: owner, messageId: message.id, text: editedText };
+      void reverify();
+      return;
+    }
     if (!response.ok) {
       const body = (await response.json().catch(() => null)) as
         | { error?: string }
@@ -760,7 +800,10 @@ function ChatPageContent() {
                   role="alert"
                 >
                   {pageError}
-                  <Button className="ms-2" onClick={() => void fetchChat()}>Try again</Button>
+                  <Button className="ms-2" onClick={() => {
+                    checkingOwner.current = false;
+                    void fetchChat();
+                  }}>Try again</Button>
                 </div>
               ) : turns.length === 0 ? (
                 <p className="py-12 text-center text-muted-foreground">
@@ -824,6 +867,7 @@ function ChatPageContent() {
 
       <EditMessageDialog
         message={editingMessage}
+        initialValue={editingMessage?.draft}
         open={canWrite && Boolean(editingMessage)}
         onOpenChange={(open) => {
           if (!open) {

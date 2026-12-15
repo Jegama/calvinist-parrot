@@ -26,6 +26,7 @@ import type { ChatMessageRecord } from "@/lib/chat-turns";
 
 type EditMessageDialogProps = {
   message: ChatMessageRecord | null;
+  initialValue?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onConfirm: (message: ChatMessageRecord, editedText: string) => Promise<void>;
@@ -33,6 +34,7 @@ type EditMessageDialogProps = {
 
 export function EditMessageDialog({
   message,
+  initialValue,
   open,
   onOpenChange,
   onConfirm,
@@ -46,12 +48,12 @@ export function EditMessageDialog({
 
   useEffect(() => {
     if (!open) return;
-    setValue(message?.content ?? "");
+    setValue(initialValue ?? message?.content ?? "");
     setConfirming(false);
     setIsSubmitting(false);
     setError("");
     return () => { submission.current = null; };
-  }, [message, open]);
+  }, [initialValue, message, open]);
 
   const submitBranch = async () => {
     if (!message || !value.trim() || submission.current) return;
@@ -60,7 +62,7 @@ export function EditMessageDialog({
     setIsSubmitting(true);
     setError("");
     try {
-      await onConfirm(message, value.trim());
+      await onConfirm(message, value);
       if (submission.current === current) onOpenChange(false);
     } catch (branchError) {
       if (submission.current !== current) return;

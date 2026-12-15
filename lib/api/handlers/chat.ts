@@ -6,9 +6,8 @@ import type { Prisma } from "@prisma/client";
 import { after, NextResponse } from "next/server";
 import { z } from "zod";
 
-import { chatDraftHeaders } from "@/lib/chat-draft-headers";
+import { chatDraftHeaders, checkChatDraftScope } from "@/lib/chat-draft-headers";
 import { revokeWebGeneration, watchWebGeneration } from "@/lib/api/handlers/web-generation";
-import { accountDraftScope } from "@/lib/question-draft";
 import { sendError, sendProgress } from "@/lib/progressUtils";
 import prisma from "@/lib/prisma";
 import {
@@ -309,13 +308,9 @@ export async function executeChatCommand(
   } = command;
 
   const actor = mcpActor ?? await resolveChatActor();
-  if (channel === "web" && !chatId && request.headers.has("x-parrot-draft-scope")) {
-    const scope = actor.kind === "guest"
-      ? chatDraftHeaders(actor).get("x-parrot-guest-scope")
-      : await accountDraftScope(actor.userId);
-    if (request.headers.get("x-parrot-draft-scope") !== scope) {
-      return NextResponse.json({ error: "Chat session changed" }, { status: 412 });
-    }
+  if (channel === "web") {
+    const mismatch = await checkChatDraftScope(request, actor);
+    if (mismatch) return mismatch;
   }
   const isMcp = channel === "mcp";
   const isMcpGuest = isMcp && actor.kind === "guest";
