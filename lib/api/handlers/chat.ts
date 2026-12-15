@@ -7,6 +7,7 @@ import { after, NextResponse } from "next/server";
 import { z } from "zod";
 
 import { chatDraftHeaders, checkChatDraftScope } from "@/lib/chat-draft-headers";
+import { advanceChatRevision, updateGeneratedTitle } from "@/lib/chat-revision";
 import { revokeWebGeneration, watchWebGeneration } from "@/lib/api/handlers/web-generation";
 import { sendError, sendProgress } from "@/lib/progressUtils";
 import prisma from "@/lib/prisma";
@@ -384,10 +385,7 @@ export async function executeChatCommand(
             content: "Response stopped by the user.",
           },
         });
-        await tx.chatHistory.update({
-          where: { id: chatId },
-          data: { modifiedAt: new Date() },
-        });
+        await advanceChatRevision(tx, chatId);
         return "stopped" as const;
       },
     );
@@ -643,14 +641,16 @@ export async function executeChatCommand(
         return NextResponse.json({ error: "This request is already generating a reply." }, { status: 409 });
       }
       if (retry) {
-        await tx.chatMessage.deleteMany({
+        const removed = await tx.chatMessage.deleteMany({
           where: { chatId, requestId: resolvedRequestId, sender: { in: ["tool_summary", "system_error", "system_stopped"] } },
         });
+        if (removed.count) await advanceChatRevision(tx, chatId);
       }
       if (!submission) {
         await tx.chatMessage.create({
           data: { id: messageId?.trim() || undefined, chatId, requestId: resolvedRequestId, sender: "user", content: message },
         });
+        await advanceChatRevision(tx, chatId);
         await recordChatEvents(tx, chatId, resolvedRequestId, channel, actor, ["submission"]);
       }
     });
@@ -905,10 +905,7 @@ export async function executeChatCommand(
                 if (messagesToPersist.some(row => row.sender === "parrot")) {
                   await recordChatReply(tx, capturedChatId, capturedRequestId);
                 }
-                await tx.chatHistory.update({
-                  where: { id: capturedChatId },
-                  data: { modifiedAt: new Date() },
-                });
+                await advanceChatRevision(tx, capturedChatId);
               }
 
               return getRequestTerminalState([
@@ -1193,11 +1190,8 @@ export async function executeChatCommand(
                   // title in history even if this background task is interrupted.
                   const fallback = deterministicConversationTitle(transcript);
                   expectedName = fallback === "New Conversation" ? "Parrot conversation" : fallback;
-                  const claimed = await prisma.chatHistory.updateMany({
-                    where: { id: capturedChatId, conversationName: "New Conversation" },
-                    data: { conversationName: expectedName },
-                  });
-                  if (!claimed.count) return;
+                  const claimed = await updateGeneratedTitle(capturedChatId, "New Conversation", expectedName);
+                  if (!claimed) return;
                 } else {
                   // The owner may have renamed the chat while the answer streamed.
                   const unnamed = await prisma.chatHistory.findFirst({
@@ -1208,11 +1202,8 @@ export async function executeChatCommand(
                 }
                 const generated = await generateConversationName(transcript, chatUsage, signal);
                 const finalName = generated && generated !== "New Conversation" ? generated : expectedName;
-                const updated = await prisma.chatHistory.updateMany({
-                  where: { id: capturedChatId, conversationName: expectedName },
-                  data: { conversationName: finalName },
-                });
-                if (updated.count && !isMcp && !signal.aborted) sendProgress(
+                const updated = await updateGeneratedTitle(capturedChatId, expectedName, finalName);
+                if (updated && !isMcp && !signal.aborted) sendProgress(
                   { type: "conversationNameUpdated", chatId: capturedChatId, name: finalName, requestId: capturedRequestId },
                   controller,
                 );

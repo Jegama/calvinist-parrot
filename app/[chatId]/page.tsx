@@ -91,22 +91,31 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
   const accountId = user?.$id;
   const authLoading = loading || suspended;
   const { setConfig: setHeaderConfig } = useHeaderConfig();
+  const [chat, setChat] = useState<Chat | null>(null);
   const {
     chats,
+    history,
+    checkingOwner,
+    ownerChanged,
+    deleted,
+    title,
     invalidate: invalidateChatList,
     upsertChat,
-    removeChat,
     renameChat,
     deleteChat,
-  } = useChatList(accountId, authLoading);
+  } = useChatList(accountId, authLoading, reverify, chat, params.chatId);
   const { restore, settle, begin, composer, setStatus, status, attempt: pending } = useQuestionDraft(suspended);
 
-  const [chat, setChat] = useState<Chat | null>(null);
-  const checkingOwner = useRef(false);
+  const closing = deleted && !authLoading && !ownerChanged;
+  useEffect(() => {
+    if (closing) router.push("/");
+  }, [closing, router]);
+
+  const summary = chats.find(item => item.id === params.chatId);
   const readOnly = chat?.id === params.chatId
     ? chat.startedViaMcp
-    : chats.find(summary => summary.id === params.chatId)?.startedViaMcp;
-  const canWrite = !authLoading && chat?.id === params.chatId && !chat.startedViaMcp && Boolean(accountId || chat.guestScope);
+    : summary?.startedViaMcp;
+  const canWrite = !authLoading && !ownerChanged && !deleted && chat?.id === params.chatId && !chat.startedViaMcp && Boolean(accountId || chat.guestScope);
   const [replyTarget, setReplyTarget] = useState<{ messageId: string; operation: string } | null>(null);
   const pendingVisibility = useRef<{ chatId: string; operation: string } | null>(null);
 
@@ -192,12 +201,13 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
           // Login can transfer a guest chat while another tab is open. Do
           // not bind the editor to an actor different from this transcript.
           if (accountId ? Boolean(guestScope) : !guestScope) {
-            if (checkingOwner.current) throw new Error("We couldn’t verify this chat session.");
+            // A background read follows a previously usable transcript.
+            // A new transfer must suspend it even if History is still down.
+            if (!background && checkingOwner.current) throw new Error("We couldn’t verify this chat session.");
             checkingOwner.current = true;
             void reverify();
             return;
           }
-          checkingOwner.current = false;
           const scope = questionDraftKey(accountId, guestScope, data.chat.id, draftGeneration);
           const edit = rejectedEdit.current;
           rejectedEdit.current = null;
@@ -220,12 +230,6 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
         setReplyTarget(messageId && operation ? { messageId, operation } : null);
         setChat({ ...data.chat, startedViaMcp, guestScope });
         setMessages(Array.isArray(data.messages) ? data.messages : []);
-        upsertChat({
-          id: data.chat.id,
-          startedViaMcp,
-          conversationName: data.chat.conversationName,
-          modifiedAt: data.chat.modifiedAt,
-        });
         setPageError("");
         setRefreshError(false);
         setIsLoading(false);
@@ -249,7 +253,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
         }
       }
     },
-    [accountId, draftGeneration, params.chatId, restore, reverify, settle, upsertChat],
+    [accountId, checkingOwner, draftGeneration, params.chatId, restore, reverify, settle],
   );
 
   useEffect(() => {
@@ -514,15 +518,8 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
               setProgress(null);
               break;
             case "conversationNameUpdated":
-              upsertChat({
-                id: data.chatId,
-                conversationName: data.name,
-              });
-              setChat((current) =>
-                current?.id === data.chatId
-                  ? { ...current, conversationName: data.name }
-                  : current,
-              );
+              // This event has no revision and can arrive after a rename.
+              // The reads at stream completion supply the dated title.
               break;
             case "done":
               completed = true;
@@ -579,7 +576,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
         }
       }
     },
-    [accountId, begin, busy, canWrite, chat?.guestScope, fetchChat, invalidateChatList, params.chatId, reverify, setStatus, settle, upsertChat],
+    [accountId, begin, busy, canWrite, chat?.guestScope, fetchChat, invalidateChatList, params.chatId, reverify, setStatus, settle],
   );
 
   useEffect(() => {
@@ -673,7 +670,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
       editedMessageId: string;
     };
     if (controller.signal.aborted || branchController.current !== controller) return;
-    upsertChat({ id: data.chatId, conversationName: data.title });
+    upsertChat({ id: data.chatId, conversationName: data.title }, chat?.guestScope);
     router.push(
       `/${data.chatId}?autoSendMessageId=${encodeURIComponent(data.editedMessageId)}`,
     );
@@ -725,10 +722,13 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
     chat?.effectiveDenomination || chat?.denomination || "reformed-baptist";
 
   if (suspended) return <ChatSessionCheck retry={retrySession} />;
+  if (ownerChanged) return <ChatSessionCheck retry={reverify} />;
+  if (closing) return <main><p role="status">Conversation deleted.</p></main>;
   return (
     <>
       <ChatShell
         chats={chats}
+        history={history}
         currentChatId={params.chatId}
         title={
           isLoading ? (
@@ -737,7 +737,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
               aria-label="Loading conversation"
             />
           ) : (
-            chat?.conversationName || "Conversation"
+            title || "Conversation"
           )
         }
         toolbarEnd={
@@ -751,30 +751,12 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
             />}
           </>
         }
-        onDelete={(chatId) =>
-          deleteChat.mutateAsync(chatId).then(() => undefined)
+        onDelete={(chatId, version) =>
+          deleteChat.mutateAsync({ chatId, version }).then(() => undefined)
         }
-        onRename={(chatId, conversationName) =>
-          renameChat
-            .mutateAsync({ chatId, conversationName })
-            .then(({ chat: renamedChat }) => {
-              if (renamedChat.id === params.chatId) {
-                setChat((current) =>
-                  current
-                    ? {
-                        ...current,
-                        conversationName: renamedChat.conversationName,
-                        modifiedAt: renamedChat.modifiedAt,
-                      }
-                    : current,
-                );
-              }
-            })
+        onRename={(chatId, conversationName, version) =>
+          renameChat.mutateAsync({ chatId, conversationName, version }).then(() => undefined)
         }
-        onDeleted={(chatId) => {
-          removeChat(chatId);
-          if (chatId === params.chatId) router.push("/");
-        }}
       >
         <div className="flex h-full min-h-0 flex-col">
           <div

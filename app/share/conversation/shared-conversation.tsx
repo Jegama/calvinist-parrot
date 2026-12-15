@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { MarkdownWithBibleVerses } from "@/components/MarkdownWithBibleVerses";
 import { Button } from "@/components/ui/button";
+import { recordChatContinuation } from "@/lib/chat-list";
 import { clearShareContinuation, isShareToken, pendingShareToken, resumeSharePath, saveShareContinuation, shareAuthQuery } from "@/lib/share-continuation";
 import type { SharedMessage } from "@/lib/shared-transcript";
 import { sharedConversationText as text } from "./strings";
@@ -72,7 +73,7 @@ function Snapshot({ token, resume, ready }: { token: string | null; resume: bool
           setMessages(result.messages);
         } else {
           if (pendingShareToken() === token) clearShareContinuation();
-          void queryClient.invalidateQueries({ queryKey: ["chat-list"] });
+          recordChatContinuation(queryClient, result.chatId);
           router.replace(`/${encodeURIComponent(result.chatId)}`);
         }
       }

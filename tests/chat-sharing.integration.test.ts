@@ -10,7 +10,8 @@ import { POST as continueChat } from "@/app/api/web/shared/continue/route";
 import { GET as transcript } from "@/app/api/web/chats/[chatId]/route";
 import { POST as sendMessage } from "@/app/api/web/chats/[chatId]/messages/route";
 import { POST as branch } from "@/app/api/parrot-chat/branch/route";
-import { DELETE as deleteChat } from "@/app/api/user-chats/route";
+import { DELETE as deleteChat, GET as history, PATCH as renameChat } from "@/app/api/user-chats/route";
+import { accountDraftScope } from "@/lib/question-draft";
 import { transferGuestChatsToUser } from "@/lib/chat-transfer";
 
 if (process.env.RUN_DATABASE_INTEGRATION_TESTS === "1") config();
@@ -83,6 +84,112 @@ describe.skipIf(!databaseUrl)("sharing through the web routes and PostgreSQL", (
     await db.chatHistory.deleteMany({ where: { userId: { in: owners } } });
     await db.mcpAccountIdentity.deleteMany({ where: { userId: { in: owners } } });
     await db.$disconnect();
+  });
+
+  it("rejects a history refresh for a different account before returning any chat titles", async () => {
+    signedIn = owner;
+    const read = async (account: string) => history(new Request(endpoint, {
+      headers: { "x-parrot-draft-scope": await accountDraftScope(account) },
+    }));
+    const changed = await read(viewer);
+    expect(changed.status).toBe(412);
+    expect(await changed.text()).not.toContain("private-title");
+    expect(await (await read(owner)).json()).toMatchObject({ chats: [{ id: source, conversationName: "private-title" }] });
+    expect((await history(new Request(endpoint))).status).toBe(200);
+  });
+
+  it("keeps the saved conversation unchanged when a history edit outlasts the guest view", async () => {
+    const chatId = randomUUID();
+    await db.chatHistory.create({ data: {
+      id: chatId, userId: owner, conversationName: "Wednesday", category: "", issue_type: "", subcategory: "",
+    } });
+    signedIn = null;
+    const guest = (await history(new Request(endpoint))).headers.get("x-parrot-guest-scope")!;
+    const rename = (scope: string) => renameChat(new Request(endpoint, {
+      method: "PATCH", headers: { "x-parrot-draft-scope": scope },
+      body: JSON.stringify({ chatId, conversationName: "Friday" }),
+    }));
+    const remove = (scope: string) => deleteChat(new Request(`${endpoint}/api/user-chats?chatId=${chatId}`, {
+      method: "DELETE", headers: { "x-parrot-draft-scope": scope },
+    }));
+    signedIn = owner;
+    expect((await rename(guest)).status).toBe(412);
+    expect((await remove(guest)).status).toBe(412);
+    expect(await db.chatHistory.findUnique({ where: { id: chatId } })).toMatchObject({ conversationName: "Wednesday" });
+    const current = await accountDraftScope(owner);
+    expect(await (await rename(current)).json()).toMatchObject({ chat: { id: chatId, conversationName: "Friday" } });
+    expect(await (await remove(current)).json()).toEqual({ success: true, chatId });
+  });
+
+  it.each(["PATCH", "DELETE"].flatMap(method =>
+    ["absent", "deleted", "deleted legacy", "transferred"].map(state => ({ method, state })),
+  ))("distinguishes a missing $method target from an ownership change ($state)", async ({ method, state }) => {
+    signedIn = null;
+    const chatId = randomUUID();
+    const previous = await db.chatHistory.create({ data: {
+      id: chatId, userId: owner, conversationName: "Previous title", category: "", issue_type: "", subcategory: "",
+    } });
+    const guest = (await history(new Request(endpoint))).headers.get("x-parrot-guest-scope")!;
+    const headers = new Headers({ "x-parrot-draft-scope": guest });
+    if (state !== "deleted legacy") headers.set("x-parrot-chat-version", previous.modifiedAt.toISOString());
+    if (state === "transferred") {
+      await db.chatHistory.update({ where: { id: chatId }, data: { userId: viewer } });
+    } else {
+      await db.chatHistory.delete({ where: { id: chatId } });
+    }
+    // Replay only the initial ownership read from before the change. The
+    // conditional write and the subsequent lookup both use PostgreSQL.
+    const lookup = vi.spyOn(db.chatHistory, "findUnique");
+    if (state !== "absent") lookup.mockResolvedValueOnce(previous);
+    try {
+      const response = method === "PATCH"
+        ? await renameChat(new Request(endpoint, { method, headers, body: JSON.stringify({ chatId, conversationName: "After" }) }))
+        : await deleteChat(new Request(`${endpoint}/api/user-chats?chatId=${chatId}`, { method, headers }));
+      expect(response.status).toBe(state === "transferred" ? 412 : 404);
+      expect(await response.json()).toEqual({ error: state === "transferred" ? "Chat session changed" : "Chat not found" });
+    } finally {
+      lookup.mockRestore();
+    }
+    const result = await db.chatHistory.findUnique({ where: { id: chatId } });
+    if (state === "transferred") expect(result).toMatchObject({ userId: viewer, conversationName: "Previous title" });
+    else expect(result).toBeNull();
+  });
+
+  it.each([false, true])("accepts only one rename per observed version and rejects stale deletion (signed in %s)", async account => {
+    const chatId = randomUUID();
+    signedIn = account ? owner : null;
+    // A timestamp ahead of the handler clock forces a one-millisecond
+    // increment even if both competing requests run in the same clock tick.
+    const observed = new Date(Date.now() + 60_000);
+    await db.chatHistory.create({ data: {
+      id: chatId, userId: owner, conversationName: "Initial", modifiedAt: observed,
+      category: "", issue_type: "", subcategory: "",
+      messages: { create: { sender: "user", content: "Keep this message" } },
+    } });
+    const scope = account ? await accountDraftScope(owner)
+      : (await history(new Request(endpoint))).headers.get("x-parrot-guest-scope")!;
+    const headers = (version: string) => ({ "x-parrot-draft-scope": scope, "x-parrot-chat-version": version });
+    const rename = (version: string, conversationName: string) => renameChat(new Request(endpoint, {
+      method: "PATCH", headers: headers(version), body: JSON.stringify({ chatId, conversationName }),
+    }));
+    const remove = (version: string) => deleteChat(new Request(`${endpoint}/api/user-chats?chatId=${chatId}`, {
+      method: "DELETE", headers: headers(version),
+    }));
+    const original = observed.toISOString();
+    expect((await rename("not a date", "Invalid")).status).toBe(400);
+    expect((await remove("")).status).toBe(400);
+    const competing = await Promise.all([rename(original, "First name"), rename(original, "Second name")]);
+    expect(competing.map(response => response.status).sort()).toEqual([200, 409]);
+    const { chat } = await competing.find(response => response.ok)!.json();
+    expect(chat.modifiedAt).toBe(new Date(observed.getTime() + 1).toISOString());
+    expect((await rename(original, "Delayed change")).status).toBe(409);
+    expect((await remove(original)).status).toBe(409);
+    const saved = await db.chatHistory.findUniqueOrThrow({ where: { id: chatId }, include: { messages: true } });
+    expect(saved.conversationName).toBe(chat.conversationName);
+    expect(saved.messages.map(message => message.content)).toEqual(["Keep this message"]);
+    expect((await remove(chat.modifiedAt)).status).toBe(200);
+    expect(await db.chatMessage.count({ where: { chatId } })).toBe(0);
+    expect(await db.chatHistory.findUnique({ where: { id: chatId } })).toBeNull();
   });
 
   it("isolates the owner, freezes and rotates snapshots, and creates independent, replay-safe viewer copies", async () => {

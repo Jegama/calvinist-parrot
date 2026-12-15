@@ -1,4 +1,20 @@
 import type { ChatSummary } from "@/hooks/use-chat-list";
+import type { QueryClient } from "@tanstack/react-query";
+
+// A continuation confirms a chat ID, but its authoritative title arrives
+// on the destination page. Keep only the latest handoff in this tab.
+export const continuedChat = ["continued-chat"];
+
+export function recordChatContinuation(client: QueryClient, id: string) {
+  client.setQueryData(continuedChat, id);
+  void client.invalidateQueries({ queryKey: ["chat-list"] });
+}
+
+export function takeChatContinuation(client: QueryClient, id: string) {
+  if (client.getQueryData(continuedChat) !== id) return false;
+  client.removeQueries({ queryKey: continuedChat });
+  return true;
+}
 
 export type ChatDateGroup = {
   key: "today" | "previous-seven-days" | "older";
@@ -40,7 +56,7 @@ export function groupChatsByDate(
   ];
 
   for (const chat of chats) {
-    const modifiedAt = new Date(chat.modifiedAt);
+    const modifiedAt = chat.modifiedAt ? new Date(chat.modifiedAt) : now;
     if (!Number.isFinite(modifiedAt.getTime()) || modifiedAt < previousSevenDays) {
       groups[2].chats.push(chat);
     } else if (modifiedAt < startOfToday) {

@@ -25,16 +25,16 @@ export default function MainChatPage() {
   return <NewChat key={user ? `user:${user.$id}` : "guest"} userId={user?.$id} loading={loading} {...session} />;
 }
 
-function NewChat({ userId, loading, suspended, retrySession }: { userId?: string; loading: boolean } & ReturnType<typeof useChatSession>) {
+function NewChat({ userId, loading, suspended, retrySession, reverify, confirm }: { userId?: string; loading: boolean } & ReturnType<typeof useChatSession>) {
   const router = useRouter();
   const { refresh, draftGeneration } = useAuth();
   const queryClient = useQueryClient();
   const [sessionChanged, setSessionChanged] = useState(false);
   const {
-    chats, guestScope, isLoading, createChat, upsertChat, renameChat, deleteChat,
-  } = useChatList(userId, loading || sessionChanged || suspended);
+    chats, history, ownerChanged, guestScope, isLoading, createChat, upsertChat, renameChat, deleteChat,
+  } = useChatList(userId, loading || sessionChanged || suspended, reverify);
 
-  const key = loading || sessionChanged || suspended ? null : questionDraftKey(userId, guestScope, undefined, draftGeneration);
+  const key = loading || sessionChanged || suspended || ownerChanged ? null : questionDraftKey(userId, guestScope, undefined, draftGeneration);
   const { restore, begin, settle, status, setStatus, composer, attempt } = useQuestionDraft(suspended);
   const [restoredKey, setRestoredKey] = useState<string | null>(null);
   const [savedChat, setSavedChat] = useState<{ key: string; id: string; href: string } | null>(null);
@@ -45,7 +45,7 @@ function NewChat({ userId, loading, suspended, retrySession }: { userId?: string
   const open = useCallback((pending: QuestionAttempt, messageId?: string, conversationName = "New Conversation") => {
     const saved = settle(pending, "saved");
     if (!saved || !key) return;
-    upsertChat({ id: pending.clientId, conversationName });
+    upsertChat({ id: pending.clientId, conversationName }, guestScope);
     const query = messageId ? `?autoSendMessageId=${encodeURIComponent(messageId)}` : "";
     const href = `/${pending.clientId}${query}`;
     if (saved.memoryOnly) {
@@ -54,7 +54,7 @@ function NewChat({ userId, loading, suspended, retrySession }: { userId?: string
     } else {
       router.push(href);
     }
-  }, [key, router, settle, upsertChat]);
+  }, [guestScope, key, router, settle, upsertChat]);
 
   const check = useCallback(async (pending: QuestionAttempt) => {
     if (active.current) return;
@@ -111,7 +111,8 @@ function NewChat({ userId, loading, suspended, retrySession }: { userId?: string
   }, [check, key, restore, restoredKey, suspended]);
 
   const checkSession = async () => {
-    await refresh();
+    if (sessionChanged) await confirm();
+    else await refresh();
     setSessionChanged(false);
   };
 
@@ -144,23 +145,28 @@ function NewChat({ userId, loading, suspended, retrySession }: { userId?: string
           // Reverify immediately so client navigation cannot reopen the
           // previous account's history or draft before the user checks again.
           queryClient.removeQueries({ queryKey: ["chat-list"] });
-          void refresh();
+          void confirm();
         },
       },
     );
   };
 
-  if (suspended) return <ChatSessionCheck retry={retrySession} />;
+  if (suspended) return <ChatSessionCheck retry={retrySession && (() => {
+    setSessionChanged(false);
+    void retrySession();
+  })} />;
+  if (ownerChanged) return <ChatSessionCheck retry={reverify} />;
   return (
     <ChatShell
-      chats={loading || sessionChanged ? [] : chats}
+      chats={chats}
+      history={sessionChanged && !loading ? { ...history, status: "error", retry: checkSession } : history}
       title="New chat"
       onDeleted={id => setSavedChat(current => current?.id === id ? null : current)}
-      onDelete={(chatId) =>
-        deleteChat.mutateAsync(chatId).then(() => undefined)
+      onDelete={(chatId, version) =>
+        deleteChat.mutateAsync({ chatId, version }).then(() => undefined)
       }
-      onRename={(chatId, conversationName) =>
-        renameChat.mutateAsync({ chatId, conversationName }).then(() => undefined)
+      onRename={(chatId, conversationName, version) =>
+        renameChat.mutateAsync({ chatId, conversationName, version }).then(() => undefined)
       }
       contentClassName="overflow-y-auto"
     >

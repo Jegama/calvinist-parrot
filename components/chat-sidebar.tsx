@@ -2,10 +2,11 @@
 
 import * as React from "react";
 import type { CSSProperties } from "react";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { MoreHorizontal, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { MoreHorizontal, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 
-import type { ChatSummary } from "@/hooks/use-chat-list";
+import { ChatVersionChanged, type ChatHistory, type ChatSummary } from "@/hooks/use-chat-list";
 import { chatTitleMatches, groupChatsByDate } from "@/lib/chat-list";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,6 +24,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { SheetClose } from "@/components/ui/sheet";
 import {
   Sidebar,
   SidebarContent,
@@ -35,23 +37,63 @@ import {
   SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from "@/components/ui/sidebar";
 
 interface AppSidebarProps extends React.ComponentProps<typeof Sidebar> {
   chats: ChatSummary[];
+  history: ChatHistory;
   currentChatId?: string;
-  onDelete: (chatId: string) => Promise<void>;
-  onRename: (chatId: string, conversationName: string) => Promise<void>;
+  onDelete: (chatId: string, version: string) => Promise<void>;
+  onRename: (chatId: string, conversationName: string, version: string) => Promise<void>;
   onDeleted?: (chatId: string) => void;
 }
 
-type PendingAction =
-  | { type: "rename"; chat: ChatSummary }
-  | { type: "delete"; chat: ChatSummary }
-  | null;
+type PendingAction = { type: "rename" | "delete"; chat: ChatSummary; conflict?: boolean } | null;
+
+// Keep a single filter in the tab across chat routes. A fresh guest page
+// must confirm its owner before restoring it. Edits while waiting win,
+// including an explicit Clear search.
+const searchKey = ["chat-title-search"];
+
+// A guest refresh can remove a focused control. A stable callback ref
+// hands focus back before removal without moving it on other updates.
+function useFocusOnRemoval(target: React.RefObject<HTMLElement | null>) {
+  return React.useCallback((node: HTMLElement | null) => {
+    if (!node) return;
+    return () => {
+      if (node.contains(document.activeElement)) target.current?.focus();
+    };
+  }, [target]);
+}
+
+function useTitleSearch(owner: string | null, transcriptOwner: string | null) {
+  const client = useQueryClient();
+  const { data } = useQuery<{ owner: string; value: string } | null>({
+    queryKey: searchKey, queryFn: skipToken, gcTime: Infinity,
+  });
+  const [edit, setQuery] = React.useState<string | null>(null);
+  const [previousOwner, setPreviousOwner] = React.useState(owner);
+  // Mask the local copy immediately when verification lapses. The cache
+  // can restore it after a match, unless a new edit was made while waiting.
+  if (owner !== previousOwner) {
+    setPreviousOwner(owner);
+    if (previousOwner) setQuery(null);
+  }
+  const query = edit ?? (owner && owner === data?.owner ? data.value : "");
+  // During the initial list read, a confirmed transcript can identify the
+  // guest typing a new filter. After verification lapses the prior transcript
+  // cannot bind a new search, so retire the old filter and keep edits local.
+  const writer = owner ?? (edit !== null ? transcriptOwner : null);
+  React.useEffect(() => {
+    if (writer || edit !== null) client.setQueryData(searchKey, writer ? { owner: writer, value: query } : null);
+  }, [client, writer, query, edit]);
+  return [query, setQuery] as const;
+}
 
 export function AppSidebar({
   chats,
+  history,
   currentChatId,
   onDelete,
   onRename,
@@ -60,13 +102,34 @@ export function AppSidebar({
   style,
   ...props
 }: AppSidebarProps) {
-  const [query, setQuery] = React.useState("");
+  const [query, setQuery] = useTitleSearch(history.searchOwner, history.transcriptOwner);
   const [pendingAction, setPendingAction] = React.useState<PendingAction>(null);
   const [renameValue, setRenameValue] = React.useState("");
   const [isSaving, setIsSaving] = React.useState(false);
   const [announcement, setAnnouncement] = React.useState("");
-  const locale =
-    typeof navigator === "undefined" ? "en" : navigator.language || "en";
+  const searchId = React.useId();
+  const search = React.useRef<HTMLInputElement>(null);
+  const dialog = React.useRef<HTMLDivElement>(null);
+  const cancel = React.useRef<HTMLButtonElement>(null);
+  const restoreSearch = useFocusOnRemoval(search);
+  const restoreCancel = useFocusOnRemoval(cancel);
+  const { isMobile, open, openMobile } = useSidebar();
+  const visible = isMobile ? openMobile : open;
+  const wasVisible = React.useRef(visible);
+
+  // The list is loaded by the page, even with the drawer closed. Refresh
+  // a cached result on opening, without restarting an in-flight lookup.
+  React.useEffect(() => {
+    if (visible && !wasVisible.current && history.status === "ready") history.refreshIfStale();
+    wasVisible.current = visible;
+  }, [visible, history]);
+  // Some WebKit hosts expose a system name such as "C" in navigator.language.
+  // Use the runtime's supported locale for both formatting and title search.
+  const dateFormatter = React.useMemo(
+    () => new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }),
+    [],
+  );
+  const locale = dateFormatter.resolvedOptions().locale;
 
   const visibleChats = React.useMemo(
     () =>
@@ -76,11 +139,28 @@ export function AppSidebar({
     [chats, locale, query],
   );
   const groups = React.useMemo(() => groupChatsByDate(visibleChats), [visibleChats]);
-  const dateFormatter = React.useMemo(
-    () => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }),
-    [locale],
-  );
-
+  const failed = history.status === "error" || history.status === "stale";
+  const unverified = history.status === "loading" || history.status === "error";
+  // A dropped response can hide a successful write. Allow another explicit
+  // submission only after a fresh read confirms the original row is intact.
+  const target = pendingAction?.chat;
+  const checkedTarget = history.status === "ready" && history.checkedAfterFailure && target?.modifiedAt &&
+    chats.some(chat => chat.id === target.id && chat.modifiedAt === target.modifiedAt &&
+      chat.conversationName === target.conversationName);
+  const blocked = isSaving || unverified || !!pendingAction?.conflict || (!!announcement && !checkedTarget) ||
+    (pendingAction?.type === "rename" && !renameValue.trim());
+  // The modal hides the sidebar's status. Announce recovery here only
+  // if this dialog actually stayed open through a guest check.
+  const [dialogChecked, setDialogChecked] = React.useState(false);
+  if (pendingAction && unverified && !dialogChecked) setDialogChecked(true);
+  if (!pendingAction && dialogChecked) setDialogChecked(false);
+  const notice = {
+    loading: "Loading conversations…",
+    refreshing: "Refreshing saved results…",
+    error: "We couldn’t load your conversations.",
+    stale: chats.length ? "Showing saved results. We couldn’t refresh your conversations." : "We couldn’t refresh your conversations.",
+    ready: chats.length ? "" : "No conversations yet. Start a chat to see it here.",
+  }[history.status];
   const mergedStyle = {
     ...style,
     top: "var(--app-header-height)",
@@ -90,31 +170,42 @@ export function AppSidebar({
   } as CSSProperties;
 
   const openRename = (chat: ChatSummary) => {
+    setAnnouncement("");
     setRenameValue(chat.conversationName);
     setPendingAction({ type: "rename", chat });
   };
 
+  const cancelAction = () => {
+    if (isSaving) return;
+    setAnnouncement("");
+    setPendingAction(null);
+  };
+
   const finishAction = async () => {
-    if (!pendingAction) return;
+    if (!pendingAction?.chat.modifiedAt || blocked) return;
+    setAnnouncement("");
     setIsSaving(true);
     try {
       if (pendingAction.type === "rename") {
-        const name = renameValue.trim();
-        if (!name) return;
-        await onRename(pendingAction.chat.id, name);
-        setAnnouncement(`Renamed conversation to ${name}.`);
+        await onRename(pendingAction.chat.id, renameValue.trim(), pendingAction.chat.modifiedAt);
+        setAnnouncement("Conversation renamed.");
       } else {
-        await onDelete(pendingAction.chat.id);
-        onDeleted?.(pendingAction.chat.id);
+        await onDelete(pendingAction.chat.id, pendingAction.chat.modifiedAt);
+        // The reader may have gone Back to another chat during the write.
+        if (dialog.current?.isConnected) onDeleted?.(pendingAction.chat.id);
         setAnnouncement("Conversation deleted.");
       }
       setPendingAction(null);
     } catch (error) {
-      console.error("Conversation action failed:", error);
+      if (error instanceof ChatVersionChanged) {
+        setPendingAction({ ...pendingAction, conflict: true });
+        setAnnouncement("This conversation changed. Close this dialog and select the updated conversation in History to try again.");
+        return;
+      }
       setAnnouncement(
         pendingAction.type === "rename"
-          ? "The conversation could not be renamed."
-          : "The conversation could not be deleted.",
+          ? "We couldn’t confirm the rename. Check history before trying again."
+          : "We couldn’t confirm the deletion. Check history before trying again.",
       );
     } finally {
       setIsSaving(false);
@@ -128,28 +219,69 @@ export function AppSidebar({
         className={`${className ?? ""} transition-[top,height] duration-200 motion-reduce:transition-none`}
         style={mergedStyle}
       >
-        <SidebarHeader className="gap-3 p-3">
-          <Button asChild className="w-full justify-start">
-            <Link href="/" prefetch={false}>
-              <Plus className="h-4 w-4" />
-              New chat
-            </Link>
-          </Button>
+        <SidebarHeader className="gap-1 p-3">
+          <div className="flex gap-2">
+            <Button asChild className="min-h-11 flex-1 justify-start">
+              <Link href="/" prefetch={false}>
+                <Plus className="h-4 w-4" />
+                New chat
+              </Link>
+            </Button>
+            {isMobile && (
+              <SheetClose asChild>
+                <Button variant="ghost" size="icon" className="size-11" aria-label="Close history">
+                  <X />
+                </Button>
+              </SheetClose>
+            )}
+          </div>
+          <div className="flex min-h-11 items-center justify-between gap-1">
+            <label htmlFor={searchId} className="text-sm font-medium">Search chat titles</label>
+            {query && (
+              <Button ref={restoreSearch} type="button" variant="ghost" size="sm" className="min-h-11 px-1" onClick={() => {
+                setQuery("");
+                search.current?.focus();
+              }}>
+                Clear search
+              </Button>
+            )}
+          </div>
           <div className="relative">
             <Search
               aria-hidden="true"
               className="pointer-events-none absolute inset-s-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
             />
             <SidebarInput
+              id={searchId}
+              ref={search}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search conversations"
-              aria-label="Search conversations"
-              className="h-10 bg-input-bg ps-8"
+              className="h-11 bg-input-bg ps-8"
             />
           </div>
+          <div role="status" aria-atomic="true" className="text-sm">
+            {notice}
+            {notice && chats.length > 0 && " "}
+            {chats.length > 0 && visibleChats.length === 0 && <p>No titles match your search.</p>}
+            {visibleChats.length > 0 && (
+              <span className="sr-only">
+                {visibleChats.length} {query.trim()
+                  ? visibleChats.length === 1 ? "matching title." : "matching titles."
+                  : visibleChats.length === 1 ? "conversation." : "conversations."}
+              </span>
+            )}
+          </div>
+          {failed && (
+            <Button ref={restoreSearch} type="button" variant="outline" className="min-h-11" onClick={() => {
+              search.current?.focus();
+              history.retry();
+            }}>
+              Retry
+            </Button>
+          )}
         </SidebarHeader>
-        <SidebarContent>
+        {/* In landscape the warning can fill the panel. Scroll it with the results. */}
+        <SidebarContent className="[@media(max-height:32rem)]:flex-none [@media(max-height:32rem)]:overflow-visible">
           {groups.map((group) => (
             <SidebarGroup key={group.key} className="pt-1">
               <SidebarGroupLabel className="font-semibold">
@@ -158,7 +290,7 @@ export function AppSidebar({
               <SidebarGroupContent>
                 <SidebarMenu>
                   {group.chats.map((chat) => (
-                    <SidebarMenuItem key={chat.id}>
+                    <SidebarMenuItem key={chat.id} ref={restoreSearch}>
                       <SidebarMenuButton
                         asChild
                         isActive={chat.id === currentChatId}
@@ -168,7 +300,9 @@ export function AppSidebar({
                         <Link
                           href={`/${chat.id}`}
                           prefetch={false}
-                          title={`${chat.conversationName || "Unnamed Conversation"} — ${dateFormatter.format(new Date(chat.modifiedAt))}`}
+                          title={chat.modifiedAt
+                            ? `${chat.conversationName || "Unnamed Conversation"} — ${dateFormatter.format(new Date(chat.modifiedAt))}`
+                            : chat.conversationName}
                         >
                           <span className="min-w-0 text-start leading-snug">
                             <span className="line-clamp-2 whitespace-normal wrap-break-word">
@@ -189,8 +323,21 @@ export function AppSidebar({
                             <MoreHorizontal className="h-4 w-4" />
                           </SidebarMenuAction>
                         </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="max-w-64">
-                          {!chat.startedViaMcp && (
+                        <DropdownMenuContent align="end" className="max-w-64" onCloseAutoFocus={event => {
+                          // The portalled menu may have lost its trigger in the same refresh.
+                          const trigger = (event.currentTarget as HTMLElement).getAttribute("aria-labelledby");
+                          if (!trigger || document.getElementById(trigger)) return;
+                          event.preventDefault();
+                          if (document.activeElement === document.body || document.activeElement === search.current?.closest('[data-sidebar="sidebar"]')) {
+                            search.current?.focus();
+                          }
+                        }}>
+                          {!chat.modifiedAt && (
+                            <DropdownMenuItem onSelect={history.retry}>
+                              Refresh history to manage this conversation
+                            </DropdownMenuItem>
+                          )}
+                          {chat.modifiedAt && !chat.startedViaMcp && (
                             <DropdownMenuItem
                               className="whitespace-normal"
                               onSelect={() => openRename(chat)}
@@ -199,13 +346,18 @@ export function AppSidebar({
                               Rename
                             </DropdownMenuItem>
                           )}
-                          <DropdownMenuItem
-                            className="whitespace-normal text-destructive focus:text-destructive"
-                            onSelect={() => setPendingAction({ type: "delete", chat })}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                            Delete
-                          </DropdownMenuItem>
+                          {chat.modifiedAt && (
+                            <DropdownMenuItem
+                              className="whitespace-normal text-destructive focus:text-destructive"
+                              onSelect={() => {
+                                setAnnouncement("");
+                                setPendingAction({ type: "delete", chat });
+                              }}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                              Delete
+                            </DropdownMenuItem>
+                          )}
                         </DropdownMenuContent>
                       </DropdownMenu>
                     </SidebarMenuItem>
@@ -214,21 +366,19 @@ export function AppSidebar({
               </SidebarGroupContent>
             </SidebarGroup>
           ))}
-          {visibleChats.length === 0 ? (
-            <p className="px-4 py-6 text-sm text-muted-foreground">
-              {query ? "No conversations match your search." : "Your conversations will appear here."}
-            </p>
-          ) : null}
         </SidebarContent>
       </Sidebar>
 
       <Dialog
         open={Boolean(pendingAction)}
         onOpenChange={(open) => {
-          if (!open && !isSaving) setPendingAction(null);
+          if (!open) cancelAction();
         }}
       >
-        <DialogContent>
+        <DialogContent ref={dialog} tabIndex={-1} onCloseAutoFocus={event => {
+          event.preventDefault();
+          search.current?.focus();
+        }}>
           <DialogHeader>
             <DialogTitle>
               {pendingAction?.type === "rename"
@@ -244,7 +394,8 @@ export function AppSidebar({
           {pendingAction?.type === "rename" ? (
             <Input
               autoFocus
-              value={renameValue}
+              value={unverified ? "" : renameValue}
+              readOnly={unverified || isSaving || pendingAction.conflict}
               onChange={(event) => setRenameValue(event.target.value)}
               maxLength={120}
               aria-label="Conversation name"
@@ -257,23 +408,34 @@ export function AppSidebar({
               }}
             />
           ) : null}
+          <p role="status" className={unverified ? "text-sm" : "sr-only"}>
+            {unverified ? notice : dialogChecked ? "History loaded." : ""}
+          </p>
+          {pendingAction && announcement && <p role="alert" className="text-sm">{announcement}</p>}
           <DialogFooter className="gap-2">
             <Button
+              ref={cancel}
               type="button"
               variant="outline"
-              onClick={() => setPendingAction(null)}
+              onClick={cancelAction}
               disabled={isSaving}
             >
-              Cancel
+              {pendingAction?.conflict ? "Close" : "Cancel"}
             </Button>
+            {failed && (unverified || announcement) && !isSaving && (
+              <Button ref={restoreCancel} type="button" onClick={history.retry}>Retry</Button>
+            )}
             <Button
+              key={unverified ? "checking" : "confirm"}
+              ref={restoreCancel}
               type="button"
               variant={pendingAction?.type === "delete" ? "destructive" : "default"}
-              onClick={() => void finishAction()}
-              disabled={
-                isSaving ||
-                (pendingAction?.type === "rename" && !renameValue.trim())
-              }
+              onClick={() => {
+                // Both action buttons become disabled during the request.
+                dialog.current?.focus();
+                void finishAction();
+              }}
+              disabled={blocked}
             >
               {isSaving
                 ? "Saving…"
@@ -285,7 +447,7 @@ export function AppSidebar({
         </DialogContent>
       </Dialog>
       <p className="sr-only" aria-live="polite">
-        {announcement}
+        {!pendingAction && announcement}
       </p>
     </>
   );
