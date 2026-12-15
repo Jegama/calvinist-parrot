@@ -528,6 +528,87 @@ it.each(["PATCH", "DELETE"].flatMap(method => [
   expect(fetchHistory.mock.calls.filter(([, options]) => options?.method === method)).toHaveLength(1);
 });
 
+it.each(["one", "two"].flatMap(first => [false, true].map(away => ({ first, away }))))(
+  "keeps each reader’s delayed rejection through navigation (first $first, away $away)", async ({ first, away }) => {
+    const rename = Promise.withResolvers<Response>();
+    const remove = Promise.withResolvers<Response>();
+    const lookup = Promise.withResolvers<Response>();
+    const mismatch = () => new Response(null, { status: 412 });
+    const leave = () => act(async () => { root.render(null); });
+    const second = first === "one" ? "two" : "one";
+    fetchHistory.mockResolvedValueOnce(guest("one")).mockReturnValueOnce(rename.promise)
+      .mockResolvedValueOnce(guest("two")).mockReturnValueOnce(remove.promise)
+      .mockReturnValueOnce(lookup.promise);
+    await render("");
+    await wait(() => expect(list.history.status).toBe("ready"));
+    await act(async () => { list.renameChat.mutate({ chatId: "0", version: date, conversationName: "Later title" }); });
+    await wait(() => expect(fetchHistory).toHaveBeenCalledTimes(2));
+    await leave();
+    await render("");
+    await wait(() => expect(list.history.status).toBe("ready"));
+    await act(async () => { list.deleteChat.mutate({ chatId: "0", version: date }); });
+    await wait(() => expect(fetchHistory).toHaveBeenCalledTimes(4));
+    await leave();
+    if (!away) await render("");
+    await act(async () => { (first === "one" ? rename : remove).resolve(mismatch()); });
+    await wait(() => expect(client.isMutating()).toBe(1));
+    await act(async () => { (first === "one" ? remove : rename).resolve(mismatch()); });
+    await wait(() => expect(client.isMutating()).toBe(0));
+    expect(reverify).not.toHaveBeenCalled();
+    if (away) await render("");
+    await act(async () => { lookup.resolve(guest(first)); });
+    await wait(() => expect(list.history.status).toBe("ready"));
+    expect(reverify).toHaveBeenCalledOnce();
+    expect(links()).toHaveLength(0);
+    // Starting this check must not consume the other guest's rejection.
+    await render("", undefined, true);
+    await leave();
+    fetchHistory.mockResolvedValueOnce(guest(second)).mockResolvedValueOnce(guest(first));
+    await render("");
+    await wait(() => expect(list.history.status).toBe("ready"));
+    expect(reverify).toHaveBeenCalledTimes(2);
+    expect(links()).toHaveLength(0);
+    await render("", undefined, true);
+    await leave();
+    await render("");
+    await wait(() => expect(links()).toHaveLength(50));
+    expect(reverify).toHaveBeenCalledTimes(2);
+    expect(fetchHistory.mock.calls.filter(([, request]) => request?.method)).toHaveLength(2);
+  },
+);
+
+it.each(["reader", ""])("checks a second rejection that arrived during a prior check (account %s)", async user => {
+  const rename = Promise.withResolvers<Response>();
+  const remove = Promise.withResolvers<Response>();
+  fetchHistory.mockImplementation(async (_url, options) => {
+    if (options?.method === "PATCH") return rename.promise;
+    if (options?.method === "DELETE") return remove.promise;
+    return user ? Response.json({ chats }) : guest("one");
+  });
+  await render(user);
+  await wait(() => expect(list.history.status).toBe("ready"));
+  await act(async () => { list.renameChat.mutate({ chatId: "0", version: date, conversationName: "Later title" }); });
+  await wait(() => expect(fetchHistory).toHaveBeenCalledTimes(2));
+  await act(async () => { root.render(null); });
+  await render(user);
+  await wait(() => expect(list.history.status).toBe("ready"));
+  await act(async () => { list.deleteChat.mutate({ chatId: "1", version: date }); });
+  await wait(() => expect(fetchHistory.mock.calls.some(([, request]) => request?.method === "DELETE")).toBe(true));
+  await act(async () => { rename.resolve(new Response(null, { status: 412 })); });
+  await wait(() => expect(reverify).toHaveBeenCalledOnce());
+  await render(user, undefined, true);
+  await act(async () => { remove.resolve(new Response(null, { status: 412 })); });
+  await wait(() => expect(client.isMutating()).toBe(0));
+  await render(user);
+  await wait(() => expect(reverify).toHaveBeenCalledTimes(2));
+  expect(links()).toHaveLength(0);
+  await render(user, undefined, true);
+  await render(user);
+  await wait(() => expect(links()).toHaveLength(50));
+  expect(reverify).toHaveBeenCalledTimes(2);
+  expect(fetchHistory.mock.calls.filter(([, request]) => request?.method)).toHaveLength(2);
+});
+
 it.each(["PATCH", "DELETE"])("settles %s while offline and only repeats the list read on reconnect", async method => {
   fetchHistory.mockImplementation(async (_url, init) => {
     if (!onlineManager.isOnline()) throw new TypeError("Offline");
@@ -760,6 +841,43 @@ it.each(["Rename", "Delete"])("uses the original row version for a stale %s and 
   expect(reverify).not.toHaveBeenCalled();
   expect(list.chats).toEqual([updated]);
   expect(fetchHistory.mock.calls.filter(([, request]) => !!request?.method)).toHaveLength(1);
+  const alert = document.querySelector('[role="alert"]')!;
+  expect(alert.textContent).toContain("This conversation changed.");
+  expect(alert.textContent).toContain("select the updated conversation");
+  expect(alert.textContent).not.toContain("couldn’t confirm");
+  await click(button("Close"));
+  await wait(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+  expect(document.activeElement).toBe(input());
+});
+
+it.each(["Rename", "Delete"])("keeps the rejected %s blocked through an outage and an unchanged retry", async action => {
+  fetchHistory.mockResolvedValueOnce(guest("one")).mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(error()).mockResolvedValueOnce(guest("one"));
+  await render("");
+  await wait(() => expect(list.history.status).toBe("ready"));
+  await act(async () => {
+    const actions = document.querySelector<HTMLElement>('[aria-label="Actions for Psalm 23 part 0"]')!;
+    actions.focus();
+    actions.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await click(document.querySelectorAll<HTMLElement>('[role="menuitem"]')[action === "Rename" ? 0 : 1]);
+  await click(button(action));
+  await wait(() => expect(list.history.status).toBe("error"));
+  const dialog = button(action).closest('[role="dialog"]')!;
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("This conversation changed.");
+  await click([...dialog.querySelectorAll("button")].find(node => node.textContent === "Retry")!);
+  await wait(() => expect(list.history.status).toBe("ready"));
+  expect(button(action).disabled).toBe(true);
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("select the updated conversation");
+  if (action === "Rename") {
+    const field = dialog.querySelector<HTMLInputElement>('[aria-label="Conversation name"]')!;
+    expect(field.readOnly).toBe(true);
+    await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  }
+  await click(button("Close"));
+  await wait(() => expect(document.activeElement).toBe(input()));
+  expect(fetchHistory.mock.calls.filter(([, request]) => request?.method)).toHaveLength(1);
+  expect(reverify).not.toHaveBeenCalled();
 });
 
 it("does not unlock a failed write on an older pending response or manual row update", async () => {

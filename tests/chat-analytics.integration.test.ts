@@ -11,6 +11,7 @@ import { POST as createPublicChat } from "@/app/api/v1/chats/route";
 import { POST as createWebChat } from "@/app/api/web/chats/route";
 import { chatDraftHeaders } from "@/lib/chat-draft-headers";
 import { accountDraftScope } from "@/lib/question-draft";
+import { DELETE as deleteChat, PATCH as renameChat } from "@/app/api/user-chats/route";
 import { POST as branch } from "@/app/api/parrot-chat/branch/route";
 import { POST as handoff } from "@/app/api/journal/entries/[id]/continue-chat/route";
 import { GET as webTranscript } from "@/app/api/web/chats/[chatId]/route";
@@ -348,6 +349,65 @@ describe.skipIf(!databaseUrl)("chat analytics through server entry points and Po
       ["combined", 3, 3], ["web", 1, 1], ["public_api", 1, 1], ["mcp", 1, 1], ["unknown", 0, 0],
     ]);
     expect(report.guest).toMatchObject({ newChats: 1, userMessages: 1, activeChats: 1, averageMessages: 2 });
+  });
+
+  it("rejects deletion from an old History row while a saved follow-up awaits its reply", async () => {
+    signedInId = null;
+    guestCookies.clear();
+    const chatId = newChatId();
+    await createQuestion("web", chatId, randomUUID());
+    const original = await db.chatHistory.findUniqueOrThrow({ where: { id: chatId } });
+    const requestId = randomUUID();
+    const message = "How could I practice this at home?";
+    const release = Promise.withResolvers<void>();
+    beforeGeneration = () => release.promise;
+    try {
+      const pending = await sendMessage("web", chatId, { requestId, message });
+      expect(pending.status).toBe(200);
+      const remove = await deleteChat(new Request(`http://localhost/api/user-chats?chatId=${chatId}`, {
+        method: "DELETE", headers: { "x-parrot-chat-version": original.modifiedAt.toISOString() },
+      }));
+      release.resolve();
+      const events = await streamEvents(pending);
+      expect(remove.status).toBe(409);
+      expect(events).toContain("parrot");
+      expect(await db.chatMessage.count({ where: { chatId, requestId, sender: "user", content: message } })).toBe(1);
+    } finally {
+      release.resolve();
+      beforeGeneration = undefined;
+    }
+  });
+
+  it("keeps a newer rename when the reply clock returns to an old History version", async () => {
+    signedInId = accountId;
+    const chatId = newChatId();
+    const requestId = randomUUID();
+    await createQuestion("web", chatId, requestId);
+    const original = await db.chatHistory.findUniqueOrThrow({ where: { id: chatId } });
+    const rename = (conversationName: string) => renameChat(new Request("http://localhost/api/user-chats", {
+      method: "PATCH", headers: { "x-parrot-chat-version": original.modifiedAt.toISOString() },
+      body: JSON.stringify({ chatId, conversationName }),
+    }));
+    const release = Promise.withResolvers<void>();
+    beforeGeneration = () => release.promise;
+    try {
+      const pending = await sendMessage("web", chatId, { requestId, message: fixtureQuestion, isAutoTrigger: true });
+      const confirmed = await rename("Sunday school");
+      expect(confirmed.status).toBe(200);
+      const { chat } = await confirmed.json();
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(original.modifiedAt);
+      release.resolve();
+      expect(await streamEvents(pending)).toContain("parrot");
+      expect((await rename("Delayed rename")).status).toBe(409);
+      const saved = await db.chatHistory.findUniqueOrThrow({ where: { id: chatId } });
+      expect(saved.conversationName).toBe("Sunday school");
+      expect(saved.modifiedAt.getTime()).toBeGreaterThan(Date.parse(chat.modifiedAt));
+    } finally {
+      vi.useRealTimers();
+      release.resolve();
+      beforeGeneration = undefined;
+    }
   });
 
   it("fences a stopped website worker and delayed Stop before retrying the same turn", { timeout: 30_000 }, async () => {

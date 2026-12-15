@@ -10,6 +10,7 @@ import { continuedChat, takeChatContinuation } from "@/lib/chat-list";
 import { accountDraftScope } from "@/lib/question-draft";
 
 export class ChatSessionChanged extends Error {}
+export class ChatVersionChanged extends Error {}
 
 class HistoryOwnerChanged extends ChatSessionChanged {
   constructor(readonly owner: string) { super(); }
@@ -48,6 +49,7 @@ type HistoryTarget = { chatId: string; version: string };
 // A deletion (null) supersedes any rename for that reader.
 type ChatReceipts = Record<string, SavedChat | null>;
 const receiptKey = (id?: string) => ["chat-receipts", id];
+const rejectionKey = (owner: string | null) => ["chat-owner-recheck", owner];
 
 async function loadChats(userId: string | undefined, signal: AbortSignal) {
   const response = await fetch("/api/user-chats", {
@@ -252,18 +254,14 @@ export function useChatList(
       return { ...receipts, [owner]: rename };
     });
   };
-  // The submitting page can unmount before a 412 arrives. Let the active
-  // page receive the rejection, even while its first guest read is pending.
-  const [rejectedOwner, setRejectedOwner] = useState<string | null>(null);
-  useEffect(() => queryClient.getMutationCache().subscribe(event => {
-    if (event.type === "updated" && event.action.type === "error" && event.action.error instanceof HistoryOwnerChanged) {
-      setRejectedOwner(event.action.error.owner);
-    }
-  }), [queryClient]);
+  // A write can finish between pages, before the next page knows its guest.
+  // Keep each reader's pending check until that reader starts a new lookup.
   const pageGuest = guest ?? transcript?.guestScope;
   const pageOwner = userId ? actorKey : pageGuest ? `guest:${pageGuest}` : null;
-  const writeMismatch = rejectedOwner !== null && rejectedOwner === pageOwner;
-  if (rejectedOwner && !authLoading && pageOwner && !writeMismatch) setRejectedOwner(null);
+  const { data: rejection } = useQuery<string | null>({
+    queryKey: rejectionKey(pageOwner), queryFn: skipToken, gcTime: Infinity,
+  });
+  const checkingWrite = useRef<{ owner: string; id: string } | null>(null);
   const writeHistory = async (url: string, version: string, options: RequestInit) => {
     if (!version) throw new Error("Refresh history before changing this conversation");
     const scope = userId ? await accountDraftScope(userId) : guest;
@@ -273,9 +271,14 @@ export function useChatList(
     headers.set("x-parrot-chat-version", version);
     const response = await fetch(url, { ...options, headers, signal: AbortSignal.timeout(15_000) });
     if (response.status === 412) throw new HistoryOwnerChanged(userId ? actorKey : `guest:${scope}`);
+    if (response.status === 409) throw new ChatVersionChanged();
     return response;
   };
   const refreshAfterWrite = (error: Error | null, guestScope?: string | null) => {
+    if (error instanceof HistoryOwnerChanged) {
+      queryClient.setQueryData(rejectionKey(error.owner), crypto.randomUUID());
+      return;
+    }
     if (error instanceof ChatSessionChanged) return;
     // Capture the last good read before superseding any older request.
     if (error) setReadBeforeFailure(queryClient.getQueryData<ChatList>(queryKey)?.readCount);
@@ -340,15 +343,18 @@ export function useChatList(
 
   // A signed-in list can survive an outage. A guest cookie can change
   // between reads, so only show guest titles after a successful check.
-  const changed = writeMismatch || query.error instanceof ChatSessionChanged ||
+  const changed = !!rejection || query.error instanceof ChatSessionChanged ||
     !!(guest && transcript?.guestScope && guest !== transcript.guestScope);
   // Mask the whole page immediately. Allow one automatic check before
   // requiring an explicit retry if the two reads still disagree.
   useEffect(() => {
     if (authLoading) {
-      // A check already pending when the rejection arrived can be stale.
-      // Consume the rejection only when its own recheck starts.
-      if (checkingOwner.current) setRejectedOwner(null);
+      // A later rejection still needs its own check, even for the same owner.
+      const checking = checkingWrite.current;
+      if (checking) {
+        checkingWrite.current = null;
+        queryClient.setQueryData<string | null>(rejectionKey(checking.owner), id => id === checking.id ? null : id);
+      }
       return;
     }
     if (!changed) {
@@ -357,12 +363,13 @@ export function useChatList(
     }
     let active = true;
     queueMicrotask(() => {
-      if (!active || checkingOwner.current) return;
+      if (!active || (checkingOwner.current && (!rejection || rejection === checkingWrite.current?.id))) return;
+      if (pageOwner && rejection) checkingWrite.current = { owner: pageOwner, id: rejection };
       checkingOwner.current = true;
       reverify();
     });
     return () => { active = false; };
-  }, [authLoading, changed, query.isSuccess, query.isFetching, transcript, reverify]);
+  }, [authLoading, changed, pageOwner, query.isSuccess, query.isFetching, queryClient, rejection, transcript, reverify]);
   const verified = !authLoading && !changed && (userId || (query.data?.guestScope && !query.failureCount && query.isSuccess && query.fetchStatus === "idle"));
   const saved = verified && query.data;
   const receipt = pageOwner && !authLoading && !changed && (transcript?.guestScope || verified)

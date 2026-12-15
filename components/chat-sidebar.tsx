@@ -6,7 +6,7 @@ import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { MoreHorizontal, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 
-import type { ChatHistory, ChatSummary } from "@/hooks/use-chat-list";
+import { ChatVersionChanged, type ChatHistory, type ChatSummary } from "@/hooks/use-chat-list";
 import { chatTitleMatches, groupChatsByDate } from "@/lib/chat-list";
 import { Button } from "@/components/ui/button";
 import {
@@ -49,10 +49,7 @@ interface AppSidebarProps extends React.ComponentProps<typeof Sidebar> {
   onDeleted?: (chatId: string) => void;
 }
 
-type PendingAction =
-  | { type: "rename"; chat: ChatSummary }
-  | { type: "delete"; chat: ChatSummary }
-  | null;
+type PendingAction = { type: "rename" | "delete"; chat: ChatSummary; conflict?: boolean } | null;
 
 // Keep a single filter in the tab across chat routes. A fresh guest page
 // must confirm its owner before restoring it. Edits while waiting win,
@@ -150,7 +147,7 @@ export function AppSidebar({
   const checkedTarget = history.status === "ready" && history.checkedAfterFailure && target?.modifiedAt &&
     chats.some(chat => chat.id === target.id && chat.modifiedAt === target.modifiedAt &&
       chat.conversationName === target.conversationName);
-  const blocked = isSaving || unverified || (!!announcement && !checkedTarget) ||
+  const blocked = isSaving || unverified || !!pendingAction?.conflict || (!!announcement && !checkedTarget) ||
     (pendingAction?.type === "rename" && !renameValue.trim());
   // The modal hides the sidebar's status. Announce recovery here only
   // if this dialog actually stayed open through a guest check.
@@ -199,7 +196,12 @@ export function AppSidebar({
         setAnnouncement("Conversation deleted.");
       }
       setPendingAction(null);
-    } catch {
+    } catch (error) {
+      if (error instanceof ChatVersionChanged) {
+        setPendingAction({ ...pendingAction, conflict: true });
+        setAnnouncement("This conversation changed. Close this dialog and select the updated conversation in History to try again.");
+        return;
+      }
       setAnnouncement(
         pendingAction.type === "rename"
           ? "We couldn’t confirm the rename. Check history before trying again."
@@ -393,7 +395,7 @@ export function AppSidebar({
             <Input
               autoFocus
               value={unverified ? "" : renameValue}
-              readOnly={unverified || isSaving}
+              readOnly={unverified || isSaving || pendingAction.conflict}
               onChange={(event) => setRenameValue(event.target.value)}
               maxLength={120}
               aria-label="Conversation name"
@@ -418,7 +420,7 @@ export function AppSidebar({
               onClick={cancelAction}
               disabled={isSaving}
             >
-              Cancel
+              {pendingAction?.conflict ? "Close" : "Cancel"}
             </Button>
             {failed && (unverified || announcement) && !isSaving && (
               <Button ref={restoreCancel} type="button" onClick={history.retry}>Retry</Button>

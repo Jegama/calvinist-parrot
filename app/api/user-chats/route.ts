@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
 import prisma from '@/lib/prisma';
 import { chatDraftHeaders, checkChatDraftScope } from '@/lib/chat-draft-headers';
+import { nextChatRevision } from '@/lib/chat-revision';
 import { getChatActorId, resolveChatActor } from '@/lib/guest';
 import { z } from 'zod';
 import { browserGuestCannotAccess, browserGuestChatFilter, mcpReadOnlyMessage } from '@/lib/mcp/ownership';
@@ -72,19 +73,14 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: mcpReadOnlyMessage }, { status: 403 });
   }
 
-  const chat = await prisma.chatHistory.update({
-    where: { id: parsed.data.chatId, userId: effectiveUserId, ...(version.data && { modifiedAt: version.data }) },
-    data: {
-      conversationName: parsed.data.conversationName,
-      // Two requests can reach the server in one clock tick. A successful
-      // rename must consume its version even if the server clock moved back.
-      ...(version.data && { modifiedAt: new Date(Math.max(Date.now(), version.data.getTime() + 1)) }),
-    },
-    select: { id: true, conversationName: true, modifiedAt: true },
-  }).catch(error => {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') return null;
-    throw error;
-  });
+  const observed = version.data
+    ? Prisma.sql`AND "modifiedAt" = (${version.data.toISOString()}::timestamptz AT TIME ZONE 'UTC')`
+    : Prisma.empty;
+  const [chat] = await prisma.$queryRaw<{ id: string; conversationName: string; modifiedAt: Date }[]>`
+    UPDATE "chatHistory" SET "conversationName" = ${parsed.data.conversationName}, "modifiedAt" = ${nextChatRevision}
+    WHERE id = ${parsed.data.chatId} AND "userId" = ${effectiveUserId} ${observed}
+    RETURNING id, "conversationName", "modifiedAt"
+  `;
   if (!chat) return writeConflict(parsed.data.chatId, effectiveUserId, version.data);
 
   return NextResponse.json({ chat });

@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { getChatActorId, resolveChatActor } from "@/lib/guest";
 import { checkChatDraftScope } from "@/lib/chat-draft-headers";
+import { updateGeneratedTitle } from "@/lib/chat-revision";
 import prisma from "@/lib/prisma";
 import { acquireChatCreationLocks } from "@/lib/api/handlers/request-persistence-lock";
 import { chatOperationId, derivedCreationRequestId, recordChatEvents } from "@/lib/chat-analytics";
@@ -170,11 +171,8 @@ export async function POST(request: Request) {
     });
     const generatedTitle = ensureDistinctTitle(generated, sourceChat.conversationName, parsed.data.editedText);
     if (generatedTitle !== fallbackTitle) {
-      const updated = await prisma.chatHistory.updateMany({
-        where: { id: result.branchedChat.id, conversationName: fallbackTitle },
-        data: { conversationName: generatedTitle },
-      });
-      if (updated.count) title = generatedTitle;
+      const updated = await updateGeneratedTitle(result.branchedChat.id, fallbackTitle, generatedTitle);
+      if (updated) title = generatedTitle;
       else {
         const current = await prisma.chatHistory.findUnique({
           where: { id: result.branchedChat.id }, select: { conversationName: true },
