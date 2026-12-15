@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.4.3 — December 15, 2026
+
+- In chat and devotionals, tap or focus just the Scripture reference in a line like “Read Psalm 23:4.” If the passage fails to load, choose Try again. Press Escape to return to the verse. [#207](https://github.com/Jegama/calvinist-parrot/pull/207)
+
 ## 4.4.2 — December 15, 2026
 
 - Chat history now explains when conversations are loading or unavailable. Retry a failed refresh without losing your search, and keep seeing saved results for the same account. Search chat titles or clear the filter to see all conversations. [#206](https://github.com/Jegama/calvinist-parrot/pull/206)
