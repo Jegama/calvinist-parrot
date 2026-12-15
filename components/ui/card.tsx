@@ -41,6 +41,21 @@ const CardTitle = React.forwardRef<
 ))
 CardTitle.displayName = "CardTitle"
 
+// Stretch the title button over its relative card for pointer users. Give
+// separate actions (Retry, Edit) their own position above the hit area.
+export function CardTitleButton({ className, ...props }: React.ComponentProps<"button">) {
+  return (
+    <button
+      type="button"
+      className={cn(
+        "min-h-11 w-full cursor-pointer rounded-sm text-left [overflow-wrap:anywhere] after:absolute after:inset-0 hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
 const CardDescription = React.forwardRef<
   HTMLDivElement,
   React.HTMLAttributes<HTMLDivElement>

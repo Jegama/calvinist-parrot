@@ -3,6 +3,7 @@
 // POST: Create log + stream AI results progressively
 
 import { NextResponse } from "next/server";
+import { journalWordError } from "@/lib/journal-words";
 import { leaseExpiry, reflectionStatus, reflectionStream } from "@/lib/journal-reflection";
 import { checkJournalScope, createJournalEntry } from "@/lib/journal-write";
 import prisma from "@/lib/prisma";
@@ -134,7 +135,7 @@ export async function POST(request: Request) {
   const body = await request.json();
   const { memberId, category, entryText, gospelConnection } = body;
 
-  if (!memberId || !category || !entryText) {
+  if (!memberId || !category || typeof entryText !== "string" || !entryText) {
     return NextResponse.json(
       { error: "Missing required fields: memberId, category, entryText" },
       { status: 400 }
@@ -148,19 +149,8 @@ export async function POST(request: Request) {
     );
   }
 
-  const wordCount = entryText.trim().split(/\s+/).filter(Boolean).length;
-  if (wordCount < 15) {
-    return NextResponse.json(
-      { error: "Entry text is too short. Please write at least a few words describing what happened." },
-      { status: 400 }
-    );
-  }
-  if (wordCount > 2000) {
-    return NextResponse.json(
-      { error: "Entry text is too long. Please keep it under 2,000 words." },
-      { status: 400 }
-    );
-  }
+  const error = journalWordError(entryText);
+  if (error) return NextResponse.json({ error }, { status: 400 });
 
   const { userId, errorResponse } = await requireAuthenticatedUser();
   if (errorResponse) return errorResponse;

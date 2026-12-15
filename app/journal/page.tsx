@@ -3,7 +3,7 @@
 "use client";
 
 import { useEffect, useEffectEvent, useRef, useState, useCallback } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryFilters, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { z } from "zod";
 import { useAuth } from "@/hooks/use-auth";
@@ -11,12 +11,13 @@ import { useAutoGrowingTextarea } from "@/hooks/use-auto-growing-textarea";
 import { JournalDraftPrompt, JournalDraftStatus, useJournalDraft } from "@/hooks/use-journal-draft";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { journalHeaders, verifyJournalResponse } from "@/lib/journal-draft";
+import { journalWordError } from "@/lib/journal-words";
+import { JournalSaveInfo } from "@/components/journal-save-info";
 import { JournalRemovalWarning, JournalSession } from "@/components/journal-session";
 import { ProtectedView } from "@/components/ProtectedView";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -41,7 +42,7 @@ import {
 } from "lucide-react";
 import { ReflectionCard } from "./components/ReflectionCard";
 import { SuggestedRequestsPanel } from "./components/SuggestedRequestsPanel";
-import { JournalEntryCard } from "./components/JournalEntryCard";
+import { JournalEntryCard, JournalTags } from "./components/JournalEntryCard";
 import { RecentFocusSection } from "./components/RecentFocusSection";
 import type {
   Call1Output,
@@ -248,8 +249,13 @@ function JournalContent() {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const filtered = !!search.trim() || selectedTags.length > 0;
+  const searchInput = useRef<HTMLInputElement>(null);
+  const detailHeading = useRef<HTMLHeadingElement>(null);
+  const closingEntry = useRef<string | null>(null);
   const draft = useJournalDraft({ userId: user?.$id ?? "", kind: "personal", schema: personalDraft });
   const newEntryText = draft.fields?.entryText ?? "";
+  const wordError = journalWordError(newEntryText);
   const {
     textareaRef: journalEntryTextareaRef,
     handleInput: handleJournalEntryInput,
@@ -265,6 +271,11 @@ function JournalContent() {
     selected: JournalEntry | null;
     reflections: Map<string, ActiveEntry>;
   }>({ selected: null, reflections: new Map() });
+  // A desktop detail can sit behind the editor. On a phone it would open
+  // a second modal over the draft and steal focus from the writer.
+  if (isMobile && draft.editing && view.selected) {
+    setView({ ...view, selected: null });
+  }
   const attempts = useRef(new Map<string, ReflectionAttempt>());
   const activeEntry: ActiveEntry | null = view.selected && (view.reflections.get(view.selected.id) ?? view.selected);
   const streamProgress = activeEntry?.progress;
@@ -279,11 +290,12 @@ function JournalContent() {
 
   const entriesKey = ["journal", "entries", user?.$id];
   const { data, isLoading, error } = useQuery({
-    queryKey: [...entriesKey, page, search, selectedTags],
+    queryKey: [...entriesKey, page, search.trim(), selectedTags],
+    meta: { filtered },
     queryFn: async ({ signal }) => {
       const knownReceipts = new Set(Array.from(attempts.current.values(), attempt => attempt.confirmed));
       const result = await fetchEntries(
-        { headers: await journalHeaders(user!.$id), signal }, page, search || undefined, selectedTags,
+        { headers: await journalHeaders(user!.$id), signal }, page, search.trim(), selectedTags,
       );
       // A read that started before a partial receipt can still report
       // pending. Only a later read can identify a retry in another tab.
@@ -315,6 +327,18 @@ function JournalContent() {
     setSubmissionError(null);
     draft.start({ entryText: "" });
   };
+
+  const refresh = async (filter: QueryFilters) => {
+    await queryClient.cancelQueries(filter);
+    await queryClient.invalidateQueries(filter);
+  };
+  const refreshFocus = () => refresh({ queryKey: ["journal", "focus", user?.$id] });
+
+  // The body and title become searchable at separate saves. Refresh the
+  // current search and mark earlier searches stale, even during a long stream.
+  const refreshSearches = () => refresh({
+    queryKey: entriesKey, predicate: query => query.meta?.filtered === true,
+  });
 
   // The same immutable entry may appear on several filtered pages. Keep
   // their reflection state in sync even when a list refetch fails.
@@ -372,7 +396,30 @@ function JournalContent() {
     });
   };
 
+  // A late stream update can change the title, but should never move focus.
+  useEffect(() => {
+    if (activeEntry?.id) {
+      closingEntry.current = null;
+      detailHeading.current?.focus();
+    }
+  }, [activeEntry?.id, isMobile]);
+
+  const returnToList = () => {
+    const id = closingEntry.current;
+    if (!id) return;
+    closingEntry.current = null;
+    (document.getElementById(`journal-title-${id}`) ?? searchInput.current)?.focus();
+  };
+
+  const closeEntry = () => {
+    closingEntry.current = activeEntry?.id ?? null;
+    setView(current => ({ ...current, selected: null }));
+    // A dialog releases its focus trap asynchronously, after it closes.
+    if (!isMobile) returnToList();
+  };
+
   const handleEntryClick = (entry: JournalEntry) => {
+    if (activeEntry?.id === entry.id) detailHeading.current?.focus();
     if (entry.generationStatus === "pending" && !attempts.current.has(entry.id)) {
       startReflection(entry);
       return;
@@ -388,6 +435,7 @@ function JournalContent() {
 
   const confirmReflection = (attempt: ReflectionAttempt, patch: ReflectionPatch) => {
     if (attempts.current.get(attempt.id) !== attempt) return;
+    if (!attempt.confirmed) void refreshFocus();
     attempt.confirmed = patch;
     cacheReflection(attempt.id, patch);
   };
@@ -424,6 +472,7 @@ function JournalContent() {
       case "call1a_complete":
       case "call1b_complete":
       case "call1c_complete": {
+        if (event.type === "call1a_complete") void refreshSearches();
         const section = event.type === "call1a_complete" ? event.call1a
           : event.type === "call1b_complete" ? event.call1b : event.call1c;
         Object.assign(attempt.call1, section);
@@ -574,7 +623,7 @@ function JournalContent() {
   }, [polling]);
 
   const handleSubmitEntry = async () => {
-    if (!newEntryText.trim() || !user?.$id || isSubmitting) return;
+    if (wordError || !user?.$id || isSubmitting) return;
     setIsSubmitting(true);
     setSubmissionError(null);
     let attempt: ReflectionAttempt | undefined;
@@ -595,6 +644,8 @@ function JournalContent() {
           throw new Error(event.type === "error" ? event.message : "Please try saving again.");
         }
         confirm();
+        void refreshFocus();
+        void refreshSearches();
         setIsSubmitting(false);
         attempt = startReflection(event.entry, event.replayed ? undefined : "Preparing your reflection…");
         if (event.replayed && event.entry.generationStatus === "complete") {
@@ -629,6 +680,7 @@ function JournalContent() {
 
   const handleReprocessEntry = async (entry: JournalEntry) => {
     if (!user?.$id || !hasGenerationFailure(entry)) return;
+    if (activeEntry?.id === entry.id) detailHeading.current?.focus();
     const attempt = startReflection(entry, "Preparing your reflection…");
     let interrupted = false;
     try {
@@ -684,6 +736,7 @@ function JournalContent() {
       );
       forgetEntry(entryId);
       setPendingDeleteEntry(null);
+      void refreshFocus();
       await queryClient.invalidateQueries({ queryKey: entriesKey });
     } catch (err) {
       console.error("Failed to delete journal entry:", err);
@@ -805,16 +858,8 @@ function JournalContent() {
             </div>
           </CardHeader>
           <CardContent>
-            <p className="whitespace-pre-wrap">{activeEntry.entryText}</p>
-            {activeEntry.tags.length > 0 && (
-              <div className="flex flex-wrap gap-1 mt-4">
-                {activeEntry.tags.map(tag => (
-                  <Badge key={tag} variant="secondary" className="text-xs">
-                    {formatTagLabel(tag)}
-                  </Badge>
-                ))}
-              </div>
-            )}
+            <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{activeEntry.entryText}</p>
+            <JournalTags tags={activeEntry.tags} />
           </CardContent>
         </Card>
 
@@ -868,6 +913,7 @@ function JournalContent() {
   }
 
   const showMobileDetail = isMobile && !!activeEntry && !pendingDeleteEntry;
+  const detailTitle = activeEntry?.aiOutput?.call1?.title || "Journal Entry";
   return (
     <div className="flex flex-col min-h-[calc(100vh-var(--app-header-height))] bg-background">
       {!showMobileDetail && <JournalRemovalWarning />}
@@ -903,20 +949,18 @@ function JournalContent() {
             <CardContent className="pt-4">
               <div className="flex items-center gap-2">
                 <BookOpen className="h-4 w-4 text-muted-foreground" />
-                <span className="text-sm text-muted-foreground">Total Entries</span>
+                <span className="text-sm text-muted-foreground">{filtered ? "Matching entries" : "Total Entries"}</span>
               </div>
-              {data?.total === 0 ? (
-                <p className="text-sm text-muted-foreground italic mt-1">Start your first entry above</p>
-              ) : (
-                <p className="text-2xl font-semibold mt-1">{data?.total || 0}</p>
-              )}
+              <p className="text-2xl font-semibold mt-1">{data?.total ?? "–"}</p>
             </CardContent>
           </Card>
           <Card>
             <CardContent className="pt-4">
               <div className="flex items-center gap-2">
                 <Calendar className="h-4 w-4 text-muted-foreground" />
-                <span className="text-sm text-muted-foreground">This Month</span>
+                <span className="text-sm text-muted-foreground">
+                  This month{(filtered || page > 1 || (data?.totalPages ?? 0) > 1) && ` · Page ${page}`}
+                </span>
               </div>
               <p className="text-2xl font-semibold mt-1">
                 {data?.entries.filter(e => {
@@ -932,26 +976,33 @@ function JournalContent() {
         </div>
 
         {/* Search and Filters */}
-        <div className="flex gap-4 mb-6">
-          <div className="relative flex-1">
+        <div className="flex gap-2 mb-6">
+          <div className="relative min-w-0 flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
-              placeholder="Search entries..."
+              ref={searchInput}
+              aria-label="Search titles and entries"
+              placeholder="Search titles and entries"
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              className="pl-10 bg-card border-border shadow-xs"
+              className="h-11 pl-10 bg-card border-border shadow-xs"
             />
           </div>
-          {selectedTags.length > 0 && (
+          {(search || selectedTags.length > 0) && (
             <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setSelectedTags([])}
+              variant="outline"
+              className="min-h-11"
+              onClick={() => {
+                setSearch("");
+                setSelectedTags([]);
+                setPage(1);
+                searchInput.current?.focus();
+              }}
             >
-              Clear filters
+              Clear search
             </Button>
           )}
         </div>
@@ -974,7 +1025,11 @@ function JournalContent() {
                   Failed to load entries
                 </CardContent>
               </Card>
-            ) : data?.entries.length === 0 ? (
+            ) : data?.entries.length === 0 && data.total > 0 ? (
+              <Button variant="outline" onClick={() => setPage(1)}>Return to the first page</Button>
+            ) : data?.entries.length === 0 && filtered ? (
+              <p role="status" className="py-8 text-center text-sm">No entries match your search.</p>
+            ) : data?.entries.length === 0 && !activeEntry && !view.reflections.size ? (
               <Card>
                 <CardContent className="py-8 text-center">
                   <BookOpen className="h-12 w-12 mx-auto mb-4 text-muted-foreground opacity-50" />
@@ -1001,7 +1056,6 @@ function JournalContent() {
                       isActive={activeEntry?.id === entry.id}
                       onClick={() => handleEntryClick(entry)}
                       onReprocess={hasGenerationFailure(entry) ? () => handleReprocessEntry(entry) : undefined}
-                      isReprocessing={!!reflection?.progress}
                     />
                   );
                 })}
@@ -1035,27 +1089,52 @@ function JournalContent() {
           </div>
 
           {/* Detail View */}
-          <div className="hidden lg:col-span-2 lg:block space-y-4">
-            {!isMobile && renderDetailContent()}
-          </div>
+          {!isMobile && (
+            <section
+              className="hidden min-w-0 space-y-4 [overflow-wrap:anywhere] lg:col-span-2 lg:block"
+              aria-labelledby={activeEntry ? "entry-title" : undefined}
+              onKeyDown={event => {
+                if (event.key === "Escape" && !event.defaultPrevented && activeEntry) closeEntry();
+              }}
+            >
+              {activeEntry && (
+                <div className="flex items-center justify-between gap-3">
+                  <h2 id="entry-title" ref={detailHeading} tabIndex={-1} className="font-serif text-xl font-semibold">
+                    {detailTitle}
+                  </h2>
+                  <Button variant="outline" className="min-h-11" onClick={closeEntry}>Close entry</Button>
+                </div>
+              )}
+              {renderDetailContent()}
+            </section>
+          )}
         </div>
 
         {/* Mobile detail dialog */}
         {isMobile && (
           <Dialog open={showMobileDetail} onOpenChange={open => {
-            if (!open) setView(current => ({ ...current, selected: null }));
+            if (!open) closeEntry();
           }}>
-            <DialogContent className="max-w-3xl w-[95vw] max-h-[90vh] overflow-y-auto rounded-2xl">
-              <DialogHeader className="flex flex-row items-center justify-between space-y-0">
-                <DialogTitle className="font-serif text-xl">
-                  {activeEntry?.aiOutput?.call1?.title || "Journal Entry"}
+            <DialogContent
+              className="flex max-h-[90dvh] w-[95vw] max-w-3xl flex-col overflow-hidden rounded-2xl p-0 [overflow-wrap:anywhere] [&>button]:right-2 [&>button]:top-2 [&>button]:grid [&>button]:size-11 [&>button]:place-items-center"
+              onOpenAutoFocus={event => {
+                event.preventDefault();
+                detailHeading.current?.focus();
+              }}
+              onCloseAutoFocus={returnToList}
+            >
+              <DialogHeader className="shrink-0 px-5 pt-5 pr-14 text-left">
+                <DialogTitle ref={detailHeading} tabIndex={-1} className="font-serif text-xl">
+                  {detailTitle}
                 </DialogTitle>
                 <DialogDescription className="sr-only">
                   Journal entry details and AI reflection.
                 </DialogDescription>
               </DialogHeader>
-              {showMobileDetail && <JournalRemovalWarning inline />}
-              <div className="space-y-4">{notices}{renderDetailContent()}</div>
+              <div className="space-y-4 overflow-y-auto overscroll-contain px-4 pb-4">
+                {showMobileDetail && <JournalRemovalWarning inline />}
+                {notices}{renderDetailContent()}
+              </div>
             </DialogContent>
           </Dialog>
         )}
@@ -1069,7 +1148,10 @@ function JournalContent() {
             }
           }}
         >
-          <DialogContent className="max-w-md rounded-2xl">
+          <DialogContent
+            className="max-w-md rounded-2xl"
+            onCloseAutoFocus={() => (detailHeading.current ?? searchInput.current)?.focus()}
+          >
             <DialogHeader>
               <DialogTitle>Delete journal entry?</DialogTitle>
               <DialogDescription>
@@ -1158,6 +1240,9 @@ function JournalContent() {
               )}
               <Textarea
                 ref={journalEntryTextareaRef}
+                aria-label="Journal entry"
+                aria-describedby="entry-save-info"
+                aria-invalid={!!newEntryText && !!wordError}
                 placeholder="Write your journal entry..."
                 value={newEntryText}
                 onInput={handleJournalEntryInput}
@@ -1185,7 +1270,8 @@ function JournalContent() {
               )}
             </div>
 
-            <DialogFooter className="shrink-0 flex-row justify-end gap-2 border-t bg-background px-5 py-4 sm:px-6 sm:space-x-0">
+            <JournalSaveInfo id="entry-save-info" error={wordError} audience="Your journal entry stays private." />
+            <DialogFooter className="shrink-0 flex-row justify-end gap-2 bg-background px-5 py-3 sm:px-6 sm:space-x-0">
               <Button
                 variant="outline"
                 className="flex-1 sm:flex-none"
@@ -1197,7 +1283,8 @@ function JournalContent() {
               <Button
                 className="flex-1 sm:flex-none"
                 onClick={handleSubmitEntry}
-                disabled={!newEntryText.trim() || isSubmitting}
+                aria-describedby="entry-save-info"
+                disabled={!!wordError || isSubmitting}
               >
                 {isSubmitting ? (
                   <>
@@ -1223,11 +1310,4 @@ function JournalContent() {
       </main>
     </div>
   );
-}
-
-// Helper functions
-function formatTagLabel(tag: string): string {
-  // Convert "category:Value" to just "Value"
-  const parts = tag.split(":");
-  return parts.length > 1 ? parts[1] : tag;
 }

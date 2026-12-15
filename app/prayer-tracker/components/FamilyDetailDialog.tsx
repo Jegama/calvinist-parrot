@@ -1,5 +1,6 @@
 "use client";
 
+import { useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
@@ -26,15 +27,26 @@ export function FamilyDetailDialog({
   onEditRequest,
   onMarkAnswered,
 }: FamilyDetailDialogProps) {
+  const heading = useRef<HTMLHeadingElement>(null);
   if (!family) return null;
 
   const familyRequests = requests.filter((req) => req.familyId === family.id);
 
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl max-h-[85vh] overflow-y-auto bg-card">
+      <DialogContent
+        className="sm:max-w-2xl max-h-[85vh] overflow-y-auto bg-card"
+        aria-describedby={undefined}
+        onOpenAutoFocus={event => {
+          event.preventDefault();
+          heading.current?.focus();
+        }}
+        onCloseAutoFocus={() => document.getElementById(`family-title-${family.id}`)?.focus()}
+      >
         <DialogHeader>
-          <DialogTitle className="text-xl">{family.familyName}</DialogTitle>
+          <DialogTitle ref={heading} tabIndex={-1} className="mr-8 text-xl [overflow-wrap:anywhere]">
+            {family.familyName}
+          </DialogTitle>
         </DialogHeader>
 
         <div className="space-y-6 py-4">

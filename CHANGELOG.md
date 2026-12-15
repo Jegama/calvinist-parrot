@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.4.1 — December 15, 2026
+
+- Open Personal Journal entries and Prayer Tracker family cards by keyboard. Closing the details returns focus to the title. Search your journal by title or entry text and keep your search while reading. Recent focus now explains its 30-day window. [#205](https://github.com/Jegama/calvinist-parrot/pull/205)
+- Both journals show the 15–2,000 word range, how many words to add or remove, and who can read what you save. Personal entries stay private. Everyone in your household can read saved Heritage logs.
+
 ## 4.4.0 — December 15, 2026
 
 - Start a new Heritage Journal plan with a blank page or preview and copy last year’s goals for the same child. Edit the copy before saving. The earlier plan stays unchanged. [#204](https://github.com/Jegama/calvinist-parrot/pull/204)
