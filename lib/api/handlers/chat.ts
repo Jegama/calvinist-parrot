@@ -6,6 +6,8 @@ import type { Prisma } from "@prisma/client";
 import { after, NextResponse } from "next/server";
 import { z } from "zod";
 
+import { chatDraftHeaders, checkChatDraftScope } from "@/lib/chat-draft-headers";
+import { revokeWebGeneration, watchWebGeneration } from "@/lib/api/handlers/web-generation";
 import { sendError, sendProgress } from "@/lib/progressUtils";
 import prisma from "@/lib/prisma";
 import {
@@ -225,9 +227,15 @@ function getIdempotentChatCreationResult(
   };
 }
 
+// Website generations share the existing per-conversation lease table. A
+// fresh nonce distinguishes a retry from a delayed Stop for the same turn.
+function webLeasePrefix(chatId: string, requestId: string) {
+  return `web:${chatOperationId(chatId, requestId)}:`;
+}
+
 // A newly created MCP chat reserves its first request in the creation transaction.
 // Only a matching delivery can exchange the reservation for a unique worker lease.
-async function acquireMcpChatLease(tx: Prisma.TransactionClient, chatId: string, requestId: string, holder?: string) {
+async function acquireChatLease(tx: Prisma.TransactionClient, chatId: string, requestId: string, holder?: string) {
   const reservation = `initial:${requestId}`;
   return tx.$executeRaw`
     INSERT INTO "McpChatLease" ("chatId", holder, "expiresAt")
@@ -300,6 +308,10 @@ export async function executeChatCommand(
   } = command;
 
   const actor = mcpActor ?? await resolveChatActor();
+  if (channel === "web") {
+    const mismatch = await checkChatDraftScope(request, actor);
+    if (mismatch) return mismatch;
+  }
   const isMcp = channel === "mcp";
   const isMcpGuest = isMcp && actor.kind === "guest";
   const effectiveUserId = getChatActorId(actor);
@@ -324,6 +336,7 @@ export async function executeChatCommand(
       return NextResponse.json({ error: mcpReadOnlyMessage }, { status: 403 });
     }
 
+    let revokedHolder: string | undefined;
     const stopResult = await withRequestPersistenceLock(
       chatId,
       resolvedRequestId,
@@ -351,6 +364,18 @@ export async function executeChatCommand(
           return "failed" as const;
         }
 
+        if (!chatRecord.startedViaMcp) {
+          const prefix = webLeasePrefix(chatId, resolvedRequestId);
+          const generation = request.headers.get("x-parrot-generation");
+          const holder = generation ? prefix + generation : (await tx.mcpChatLease.findFirst({
+            where: { chatId, holder: { startsWith: prefix } }, select: { holder: true },
+          }))?.holder;
+          if (holder) {
+            const revoked = await tx.mcpChatLease.deleteMany({ where: { chatId, holder } });
+            if (generation && !revoked.count) return "superseded" as const;
+            if (revoked.count) revokedHolder = holder;
+          }
+        }
         await tx.chatMessage.create({
           data: {
             chatId,
@@ -367,6 +392,10 @@ export async function executeChatCommand(
       },
     );
 
+    if (revokedHolder) revokeWebGeneration(revokedHolder);
+    if (stopResult === "superseded") {
+      return NextResponse.json({ error: "The reply has changed. Refresh this conversation." }, { status: 409 });
+    }
     if (stopResult === "missing_user") {
       return NextResponse.json(
         { error: "The original request could not be found" },
@@ -484,7 +513,7 @@ export async function executeChatCommand(
         },
       });
 
-      if (channel === "mcp") await acquireMcpChatLease(tx, createdChat.id, resolvedRequestId);
+      if (channel === "mcp") await acquireChatLease(tx, createdChat.id, resolvedRequestId);
 
       // An initial answer imports an existing Q&A exchange into a new chat.
       await recordChatEvents(tx, createdChat.id, resolvedRequestId, channel, actor,
@@ -558,10 +587,15 @@ export async function executeChatCommand(
       if (pending === visible) await recordEngagement("chat", "reply_visible", visible);
     }
 
-    // Hold the MCP lease until the stream has persisted its last event.
-    const holder = chatRecord.startedViaMcp ? crypto.randomUUID() : undefined;
+    // Hold the lease until the stream has persisted its last event.
+    const generation = channel === "web" ? crypto.randomUUID() : undefined;
+    const holder = generation ? webLeasePrefix(chatId, resolvedRequestId) + generation
+      : chatRecord.startedViaMcp ? crypto.randomUUID() : undefined;
     // Finish generation before a crashed worker's five-minute lease can expire.
-    const signal = holder ? AbortSignal.any([request.signal, AbortSignal.timeout(240_000)]) : request.signal;
+    const revocation = generation ? new AbortController() : undefined;
+    const signal = holder ? AbortSignal.any([
+      request.signal, AbortSignal.timeout(240_000), ...(revocation ? [revocation.signal] : []),
+    ]) : request.signal;
     let leaseReleased = false;
     const releaseLease = async () => {
       if (holder && !leaseReleased) await prisma.mcpChatLease.deleteMany({ where: { chatId, holder } });
@@ -576,7 +610,7 @@ export async function executeChatCommand(
       if (decision === "already_succeeded") {
         return NextResponse.json({ error: "This request already has a successful response" }, { status: 409 });
       }
-      if (retry && decision === "missing_user") {
+      if ((retry || (generation && isAutoTrigger)) && decision === "missing_user") {
         return NextResponse.json({ error: "The original request could not be found" }, { status: 404 });
       }
       if (submission && submission.content !== message) {
@@ -587,10 +621,26 @@ export async function executeChatCommand(
         return NextResponse.json({ error: "Set retry to true to restart this request" }, { status: 409 });
       }
       if (holder) {
-        const acquired = await acquireMcpChatLease(tx, chatId, resolvedRequestId, holder);
+        const acquired = await acquireChatLease(tx, chatId, resolvedRequestId, holder);
         if (!acquired) return NextResponse.json({
           error: "Another turn is running in this conversation. Retry shortly with the same requestId.",
         }, { status: 409 });
+        if (generation && submission) {
+          const latest = await tx.chatMessage.findFirst({
+            where: { chatId, sender: "user" },
+            orderBy: [{ timestamp: "desc" }, { id: "desc" }],
+            select: { requestId: true },
+          });
+          if (latest?.requestId !== resolvedRequestId) {
+            await tx.mcpChatLease.deleteMany({ where: { chatId, holder } });
+            return NextResponse.json({ error: "A newer question exists. Refresh this conversation." }, { status: 409 });
+          }
+        }
+      } else if (submission && await tx.mcpChatLease.findFirst({
+        where: { chatId, holder: { startsWith: webLeasePrefix(chatId, resolvedRequestId) }, expiresAt: { gt: new Date() } },
+        select: { chatId: true },
+      })) {
+        return NextResponse.json({ error: "This request is already generating a reply." }, { status: 409 });
       }
       if (retry) {
         await tx.chatMessage.deleteMany({
@@ -814,6 +864,7 @@ export async function executeChatCommand(
               // A worker replaced after expiry must never overwrite its successor.
               if (holder) {
                 const owned = await tx.mcpChatLease.deleteMany({ where: { chatId: capturedChatId, holder } });
+                if (!owned.count && generation) return "stopped" as const;
                 if (!owned.count) throw new Error("The chat generation lease has expired.");
               }
               const existingMessages = await tx.chatMessage.findMany({
@@ -882,13 +933,22 @@ export async function executeChatCommand(
           );
           void isAutoTrigger;
 
+          const monitor = revocation && holder ? watchWebGeneration(capturedChatId, holder, signal, revocation, () => {
+            try { controller.close(); } catch { /* Already disconnected. */ }
+          }) : undefined;
+
           // Parrot's answer
           try {
+            signal.throwIfAborted();
             // Build message history with system prompt (Prisma context already injected)
             const parrotHistory = buildParrotHistory(conversationMessages, newParrotSysPrompt);
 
             // Start streaming LLM response using .stream() API with multiple modes
             const workflow = await (isMcpGuest ? getMcpGuestWorkflow() : getParrotWorkflow(isMcp ? "none" : "account"));
+            if (monitor) {
+              await monitor.check();
+              signal.throwIfAborted();
+            }
             const eventStream = await workflow.stream(
               { messages: parrotHistory },
               {
@@ -908,6 +968,7 @@ export async function executeChatCommand(
             );
 
             for await (const [streamMode, chunk] of eventStream) {
+              signal.throwIfAborted();
               // Handle custom events from tools
               if (streamMode === "custom") {
                 const customData = chunk as { toolName?: string; message?: string; content?: string };
@@ -1088,6 +1149,8 @@ export async function executeChatCommand(
                 capturedRequestId,
               );
             }
+          } finally {
+            monitor?.dispose();
           }
 
           // Stop and completion use the same transaction-scoped lock. Whichever
@@ -1222,6 +1285,7 @@ export async function executeChatCommand(
       headers: {
         "Content-Type": "application/x-ndjson; charset=utf-8",
         "Cache-Control": "no-store",
+        ...(generation && { "x-parrot-generation": generation }),
       },
     });
   }
@@ -1244,7 +1308,10 @@ export async function executeGetChat(
     return NextResponse.json({ error: "Missing chatId" }, { status: 400 });
   }
 
-  const chat = await prisma.chatHistory.findUnique({ where: { id: chatId } });
+  const chat = await prisma.chatHistory.findUnique({
+    where: { id: chatId },
+    include: { mcpLease: options.website === true },
+  });
   if (!chat) {
     return NextResponse.json({ error: "Chat not found" }, { status: 404 });
   }
@@ -1342,8 +1409,17 @@ export async function executeGetChat(
     );
   }
 
-  const response = NextResponse.json(parsedResponse.data);
+  const response = NextResponse.json(parsedResponse.data, options.website ? { headers: chatDraftHeaders(actor) } : undefined);
   if (options.website) response.headers.set("X-Parrot-Chat-Origin", chat.startedViaMcp ? "mcp" : "other");
+  const lease = options.website && chat.mcpLease;
+  if (lease && lease.expiresAt > new Date() && lease.holder.startsWith("web:")) {
+    const active = messages.find(row => row.sender === "user" && row.requestId &&
+      lease.holder.startsWith(webLeasePrefix(chatId, row.requestId)));
+    if (active?.requestId) {
+      response.headers.set("x-parrot-active-request", encodeURIComponent(active.requestId));
+      response.headers.set("x-parrot-generation", lease.holder.slice(lease.holder.lastIndexOf(":") + 1));
+    }
+  }
   if (options.website && messages.some(row => row.sender === "parrot" && row.requestId)) {
     const operation = await pendingVisibleReply(chatId, prisma).catch(() => undefined);
     if (!operation) return response;

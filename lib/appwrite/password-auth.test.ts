@@ -270,6 +270,9 @@ it("creates a sermon upload JWT and signs out using only the current session", a
   const { POST } = await import("@/app/api/auth/logout/route");
   const response = await POST();
   expect(response.cookies.get("a_session_synthetic-project")?.value).toBe("");
+  expect(response.cookies.get("parrot_chat_logout")).toMatchObject({
+    value: expect.stringMatching(/^[0-9a-f-]{36}$/), path: "/", sameSite: "lax",
+  });
   expect(api.mock.calls.map(([method, url]) => [method, url.pathname])).toEqual([
     ["post", "/v1/account/jwts"], ["delete", "/v1/account/sessions/current"],
   ]);

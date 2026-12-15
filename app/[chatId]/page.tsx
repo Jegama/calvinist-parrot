@@ -11,8 +11,9 @@ import {
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { ArrowDown } from "lucide-react";
 
-import { ConversationComposer } from "@/components/chat/conversation-composer";
+import { ChatComposer } from "@/components/chat/chat-composer";
 import { ChatShell } from "@/components/chat/chat-shell";
+import { ChatSessionCheck } from "@/components/chat/chat-session-check";
 import { ChatTurn } from "@/components/chat/chat-turn";
 import { DenominationContextMenu } from "@/components/chat/denomination-context-menu";
 import { EditMessageDialog } from "@/components/chat/edit-message-dialog";
@@ -21,7 +22,9 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useHeaderConfig } from "@/components/providers/header-config-provider";
 import { useAuth } from "@/hooks/use-auth";
-import { useChatList } from "@/hooks/use-chat-list";
+import { useChatList, useChatSession } from "@/hooks/use-chat-list";
+import { useQuestionDraft } from "@/hooks/use-question-draft";
+import { accountDraftScope, canAutoSend, questionDraftKey, savedQuestion } from "@/lib/question-draft";
 import {
   groupChatMessagesIntoTurns,
   type ChatMessageRecord,
@@ -68,7 +71,9 @@ const TOOL_PROGRESS_TITLES: Record<string, string> = {
   search_by_strongs: "Searching by Strong's number",
 };
 
-type Chat = GetChatResponse["chat"] & { startedViaMcp: boolean };
+type Chat = GetChatResponse["chat"] & { startedViaMcp: boolean; guestScope: string | null };
+
+type ActiveReply = { requestId: string; generation: string | null };
 
 type SendOptions = {
   message?: string;
@@ -78,11 +83,13 @@ type SendOptions = {
   retry?: boolean;
 };
 
-function ChatPageContent() {
+function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeof useChatSession>) {
   const params = useParams() as { chatId: string };
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { user, loading: authLoading } = useAuth();
+  const { user, loading, draftGeneration } = useAuth();
+  const accountId = user?.$id;
+  const authLoading = loading || suspended;
   const { setConfig: setHeaderConfig } = useHeaderConfig();
   const {
     chats,
@@ -91,13 +98,15 @@ function ChatPageContent() {
     removeChat,
     renameChat,
     deleteChat,
-  } = useChatList(user?.$id ?? "guest");
+  } = useChatList(accountId, authLoading);
+  const { restore, settle, begin, composer, setStatus, status, attempt: pending } = useQuestionDraft(suspended);
 
   const [chat, setChat] = useState<Chat | null>(null);
+  const checkingOwner = useRef(false);
   const readOnly = chat?.id === params.chatId
     ? chat.startedViaMcp
     : chats.find(summary => summary.id === params.chatId)?.startedViaMcp;
-  const canWrite = chat?.id === params.chatId && !chat.startedViaMcp;
+  const canWrite = !authLoading && chat?.id === params.chatId && !chat.startedViaMcp && Boolean(accountId || chat.guestScope);
   const [replyTarget, setReplyTarget] = useState<{ messageId: string; operation: string } | null>(null);
   const pendingVisibility = useRef<{ chatId: string; operation: string } | null>(null);
 
@@ -115,21 +124,27 @@ function ChatPageContent() {
 
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
   const [pageError, setPageError] = useState("");
-  const [composerError, setComposerError] = useState("");
+  const [refreshError, setRefreshError] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [startingReply, setStartingReply] = useState(false);
+  const [remoteReply, setRemoteReply] = useState<ActiveReply | null>(null);
+  const busy = isStreaming || startingReply || Boolean(remoteReply);
   const [progress, setProgress] = useState<{
     title: string;
     content: string;
   } | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [editingMessage, setEditingMessage] =
-    useState<ChatMessageRecord | null>(null);
+    useState<(ChatMessageRecord & { draft?: string }) | null>(null);
+  const rejectedEdit = useRef<{ scope: string; messageId: string; text: string } | null>(null);
 
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
-  const activeRequestRef = useRef<{ requestId: string } | null>(null);
+  const activeRequestRef = useRef<ActiveReply | null>(null);
+  const stopControllerRef = useRef<AbortController | null>(null);
   const fetchControllerRef = useRef<AbortController | null>(null);
+  const branchController = useRef<AbortController | null>(null);
   const fetchRetryTimeoutRef = useRef<number | null>(null);
   const isFetchingRef = useRef(false);
   const nearBottomRef = useRef(true);
@@ -143,7 +158,7 @@ function ChatPageContent() {
   );
 
   const fetchChat = useCallback(
-    async (attempt = 0) => {
+    async (attempt = 0, background = false) => {
       if (isFetchingRef.current) return;
       isFetchingRef.current = true;
       const fetchController = new AbortController();
@@ -151,10 +166,10 @@ function ChatPageContent() {
       try {
         const response = await fetch(
           `/api/web/chats/${encodeURIComponent(params.chatId)}`,
-          { cache: "no-store", signal: fetchController.signal },
+          { cache: "no-store", signal: AbortSignal.any([fetchController.signal, AbortSignal.timeout(15_000)]) },
         );
         if (!response.ok) {
-          if (response.status === 404 && attempt < 4) {
+          if (!background && response.status === 404 && attempt < 4) {
             fetchRetryTimeoutRef.current = window.setTimeout(() => {
               void fetchChat(attempt + 1);
             }, 150 * 2 ** attempt);
@@ -167,13 +182,43 @@ function ChatPageContent() {
         }
 
         const data = getChatResponseSchema.parse(await response.json());
+        if (fetchController.signal.aborted) return;
+        if (data.chat.id !== params.chatId) throw new Error("We could not verify this conversation.");
         const origin = response.headers.get("X-Parrot-Chat-Origin");
         // Older servers omit the header. Treat an MCP reference as read-only until upgraded.
         const startedViaMcp = origin === "mcp" || (origin === null && mcpConversationRefSchema.safeParse(data.chat.id).success);
+        const guestScope = response.headers.get("x-parrot-guest-scope");
+        if (!startedViaMcp) {
+          // Login can transfer a guest chat while another tab is open. Do
+          // not bind the editor to an actor different from this transcript.
+          if (accountId ? Boolean(guestScope) : !guestScope) {
+            if (checkingOwner.current) throw new Error("We couldn’t verify this chat session.");
+            checkingOwner.current = true;
+            void reverify();
+            return;
+          }
+          checkingOwner.current = false;
+          const scope = questionDraftKey(accountId, guestScope, data.chat.id, draftGeneration);
+          const edit = rejectedEdit.current;
+          rejectedEdit.current = null;
+          if (edit && edit.scope === scope) {
+            const source = data.messages.find(row => row.sender === "user" && row.id === edit.messageId);
+            if (source) setEditingMessage({ ...source, draft: edit.text });
+          }
+          const submission = restore(scope);
+          if (submission) {
+            settle(submission, savedQuestion(data.messages, submission) ? "saved" : "missing");
+          }
+        }
+        const activeId = response.headers.get("x-parrot-active-request");
+        const generation = response.headers.get("x-parrot-generation");
+        const active = activeId && data.messages.find(row =>
+          row.sender === "user" && row.requestId && encodeURIComponent(row.requestId) === activeId);
+        setRemoteReply(active && active.requestId && generation ? { requestId: active.requestId, generation } : null);
         const messageId = response.headers.get("x-parrot-reply-target");
         const operation = response.headers.get("x-parrot-reply-operation");
         setReplyTarget(messageId && operation ? { messageId, operation } : null);
-        setChat({ ...data.chat, startedViaMcp });
+        setChat({ ...data.chat, startedViaMcp, guestScope });
         setMessages(Array.isArray(data.messages) ? data.messages : []);
         upsertChat({
           id: data.chat.id,
@@ -182,9 +227,14 @@ function ChatPageContent() {
           modifiedAt: data.chat.modifiedAt,
         });
         setPageError("");
+        setRefreshError(false);
         setIsLoading(false);
       } catch (error) {
         if (fetchController.signal.aborted) return;
+        if (background) {
+          setRefreshError(true);
+          return false;
+        }
         console.error("Error fetching chat:", error);
         setPageError(
           error instanceof Error
@@ -199,7 +249,7 @@ function ChatPageContent() {
         }
       }
     },
-    [params.chatId, upsertChat],
+    [accountId, draftGeneration, params.chatId, restore, reverify, settle, upsertChat],
   );
 
   useEffect(() => {
@@ -210,23 +260,31 @@ function ChatPageContent() {
     }
     isFetchingRef.current = false;
     setChat(null);
+    setEditingMessage(null);
     setReplyTarget(null);
     pendingVisibility.current = null;
     setMessages([]);
     setPageError("");
-    setComposerError("");
+    setRefreshError(false);
     setIsLoading(true);
     setIsStreaming(false);
+    setStartingReply(false);
+    setRemoteReply(null);
     setProgress(null);
     setShowJumpToLatest(false);
     nearBottomRef.current = true;
     initialScrollCompleteRef.current = false;
     autoSentMessageIdRef.current = null;
-    void fetchChat();
+    if (!authLoading) void fetchChat();
 
     return () => {
+      branchController.current?.abort();
+      branchController.current = null;
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
+      activeRequestRef.current = null;
+      stopControllerRef.current?.abort();
+      stopControllerRef.current = null;
       fetchControllerRef.current?.abort();
       fetchControllerRef.current = null;
       isFetchingRef.current = false;
@@ -235,7 +293,7 @@ function ChatPageContent() {
         fetchRetryTimeoutRef.current = null;
       }
     };
-  }, [fetchChat, params.chatId]);
+  }, [authLoading, fetchChat, params.chatId]);
 
   useEffect(() => {
     const container = messagesContainerRef.current;
@@ -255,7 +313,7 @@ function ChatPageContent() {
       container.removeEventListener("scroll", updateScrollState);
       setHeaderConfig({ scrollContainer: null });
     };
-  }, [setHeaderConfig]);
+  }, [setHeaderConfig, suspended]);
 
   useEffect(() => {
     const container = messagesContainerRef.current;
@@ -277,42 +335,33 @@ function ChatPageContent() {
     return () => window.cancelAnimationFrame(frame);
   }, [messages]);
 
-  const appendFailure = useCallback((requestId: string, content: string) => {
-    setMessages((current) => {
-      if (
-        current.some(
-          (message) =>
-            message.requestId === requestId && message.sender === "system_error",
-        )
-      ) {
-        return current;
-      }
-      return [
-        ...current,
-        {
-          id: `error:${requestId}`,
-          sender: "system_error",
-          content,
-          requestId,
-          timestamp: new Date().toISOString(),
-        },
-      ];
-    });
-  }, []);
+  // After a reload, another worker may still be finishing this reply.
+  // Poll only while the server reports a live generation.
+  useEffect(() => {
+    if (!remoteReply) return;
+    const timer = window.setInterval(() => { void fetchChat(0, true); }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [fetchChat, remoteReply]);
+
+  const checkSend = useCallback(async () => {
+    if (!pending || isFetchingRef.current) return;
+    setStatus("checking");
+    if (await fetchChat(0, true) === false) settle(pending, "unknown");
+  }, [fetchChat, pending, setStatus, settle]);
 
   const handleSendMessage = useCallback(
     async (options: SendOptions = {}) => {
-      if (!canWrite || isStreaming) return;
-      const outgoingMessage = (options.message ?? "").trim();
+      if (!canWrite || busy || abortControllerRef.current || isFetchingRef.current) return;
+      const submission = options.isAutoTrigger ? undefined : begin();
+      const outgoingMessage = (submission?.text ?? options.message ?? "").trim();
       if (!outgoingMessage) return;
 
-      const requestId = options.requestId ?? crypto.randomUUID();
-      const messageId = options.messageId ?? crypto.randomUUID();
+      const requestId = submission?.requestId ?? options.requestId ?? crypto.randomUUID();
+      const messageId = submission?.clientId ?? options.messageId ?? crypto.randomUUID();
       const controller = new AbortController();
       abortControllerRef.current = controller;
-      activeRequestRef.current = { requestId };
-      setComposerError("");
-      setIsStreaming(true);
+      setRefreshError(false);
+      if (!submission) setStartingReply(true);
       setProgress({
         title: options.retry ? "Retrying your answer" : "Preparing your answer",
         content: "Thinking through your question to give a clear reply.",
@@ -332,26 +381,22 @@ function ChatPageContent() {
               ].includes(existing.sender),
           ),
         );
-      } else if (!options.isAutoTrigger) {
-        setMessages((current) => [
-          ...current,
-          {
-            id: messageId,
-            sender: "user",
-            content: outgoingMessage,
-            requestId,
-            timestamp: new Date().toISOString(),
-          },
-        ]);
       }
 
+      let acknowledged = !submission;
+      let completed = false;
+      let failed = false;
+      const timeout = window.setTimeout(() => controller.abort(), 30_000);
       try {
+        const scope = accountId ? await accountDraftScope(accountId) : chat?.guestScope;
+        if (!scope || controller.signal.aborted) return;
         const response = await fetch(
           `/api/web/chats/${encodeURIComponent(params.chatId)}/messages`,
           {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
+              "x-parrot-draft-scope": scope,
               ...(pendingVisibility.current?.chatId === params.chatId && {
                 "x-parrot-visible-operation": pendingVisibility.current.operation,
               }),
@@ -367,15 +412,33 @@ function ChatPageContent() {
           },
         );
 
-        if (!response.ok || !response.body) {
-          if (response.status === 409) {
-            await fetchChat();
-            return;
-          }
-          const body = (await response.json().catch(() => null)) as
-            | { error?: string }
-            | null;
-          throw new Error(body?.error || "The response could not be started.");
+        window.clearTimeout(timeout);
+        if (controller.signal.aborted) return;
+        if (response.status === 412) {
+          // The question was rejected before persistence. Do not reconcile
+          // against a different owner's transcript in the finally block.
+          abortControllerRef.current = null;
+          if (submission) settle(submission, "missing");
+          void reverify();
+          return;
+        }
+        if (!response.ok || !response.body ||
+          response.headers.get("Content-Type")?.split(";")[0].trim() !== "application/x-ndjson") {
+          return; // Even a 500 can follow a committed question. Reconcile below.
+        }
+
+        activeRequestRef.current = { requestId, generation: response.headers.get("x-parrot-generation") };
+        setStartingReply(false);
+        setIsStreaming(true);
+        if (submission) {
+          // The website endpoint starts the NDJSON response only after the
+          // transaction has persisted the question for this requestId.
+          acknowledged = true;
+          settle(submission, "saved");
+          setMessages(current => [...current, {
+            id: messageId, sender: "user", content: outgoingMessage,
+            requestId, timestamp: new Date().toISOString(),
+          }]);
         }
 
         const reader = response.body.getReader();
@@ -446,8 +509,9 @@ function ChatPageContent() {
               appendAssistantToken(eventRequestId, data.content);
               break;
             case "error":
+              // The server can still emit "done" after an in-band error.
+              failed = true;
               setProgress(null);
-              appendFailure(eventRequestId, data.message);
               break;
             case "conversationNameUpdated":
               upsertChat({
@@ -461,6 +525,7 @@ function ChatPageContent() {
               );
               break;
             case "done":
+              completed = true;
               break;
           }
         };
@@ -488,61 +553,33 @@ function ChatPageContent() {
             console.error("Failed to parse final chat event:", error);
           }
         }
-
-        await fetchChat();
-        invalidateChatList();
-      } catch (error) {
-        if (controller.signal.aborted) {
-          setMessages((current) => {
-            if (
-              current.some(
-                (message) =>
-                  message.requestId === requestId &&
-                  message.sender === "system_stopped",
-              )
-            ) {
-              return current;
-            }
-            return [
-              ...current,
-              {
-                id: `stopped:${requestId}`,
-                sender: "system_stopped",
-                content: "Response stopped by the user.",
-                requestId,
-                timestamp: new Date().toISOString(),
-              },
-            ];
-          });
-        } else {
-          console.error("Error processing message:", error);
-          const errorMessage =
-            error instanceof Error
-              ? error.message
-              : "We couldn't finish this response.";
-          setComposerError(errorMessage);
-          appendFailure(requestId, errorMessage);
-        }
+      } catch {
+        // A transport failure cannot tell us which rows reached the server.
       } finally {
+        window.clearTimeout(timeout);
         if (abortControllerRef.current === controller) {
-          abortControllerRef.current = null;
+          if (!acknowledged) setStatus("checking");
+          if (!completed || failed) {
+            // Never mistake locally streamed tokens for a saved answer.
+            setMessages(current => current.filter(row =>
+              row.requestId !== requestId || row.sender !== "parrot"));
+          }
+          const refreshed = await fetchChat(0, true);
+          if (refreshed === false && submission && !acknowledged) {
+            settle(submission, "unknown");
+          }
+          if (abortControllerRef.current === controller) {
+            invalidateChatList();
+            abortControllerRef.current = null;
+            activeRequestRef.current = null;
+            setProgress(null);
+            setStartingReply(false);
+            setIsStreaming(false);
+          }
         }
-        if (activeRequestRef.current?.requestId === requestId) {
-          activeRequestRef.current = null;
-        }
-        setProgress(null);
-        setIsStreaming(false);
       }
     },
-    [
-      appendFailure,
-      canWrite,
-      fetchChat,
-      invalidateChatList,
-      isStreaming,
-      params.chatId,
-      upsertChat,
-    ],
+    [accountId, begin, busy, canWrite, chat?.guestScope, fetchChat, invalidateChatList, params.chatId, reverify, setStatus, settle, upsertChat],
   );
 
   useEffect(() => {
@@ -551,6 +588,7 @@ function ChatPageContent() {
       !canWrite ||
       isLoading ||
       isStreaming ||
+      startingReply ||
       autoSentMessageIdRef.current === autoSendMessageId
     ) {
       return;
@@ -562,18 +600,13 @@ function ChatPageContent() {
     );
     if (!userMessage) return;
 
-    const alreadyFinished = messages.some(
-      (message) =>
-        message.requestId === userMessage.requestId &&
-        ["parrot", "system_error", "system_stopped"].includes(message.sender),
-    );
     autoSentMessageIdRef.current = autoSendMessageId;
     router.replace(`/${params.chatId}`);
-    if (!alreadyFinished) {
+    if (!remoteReply && userMessage.requestId && canAutoSend(messages, userMessage)) {
       void handleSendMessage({
         message: userMessage.content,
         messageId: userMessage.id,
-        requestId: userMessage.requestId ?? crypto.randomUUID(),
+        requestId: userMessage.requestId,
         isAutoTrigger: true,
       });
     }
@@ -585,7 +618,9 @@ function ChatPageContent() {
     isStreaming,
     messages,
     params.chatId,
+    remoteReply,
     router,
+    startingReply,
   ]);
 
   const handleRetry = useCallback((turn: ChatTurnType) => {
@@ -603,16 +638,28 @@ function ChatPageContent() {
     message: ChatMessageRecord,
     editedText: string,
   ) => {
+    const controller = new AbortController();
+    branchController.current = controller;
+    const scope = accountId ? await accountDraftScope(accountId) : chat?.guestScope;
+    if (!scope || branchController.current !== controller) return;
     const response = await fetch("/api/parrot-chat/branch", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      headers: { "Content-Type": "application/json", "x-parrot-draft-scope": scope },
       body: JSON.stringify({
         requestId: crypto.randomUUID(),
         sourceChatId: params.chatId,
         sourceMessageId: message.id,
-        editedText,
+        editedText: editedText.trim(),
       }),
     });
+    if (branchController.current !== controller) return;
+    if (response.status === 412) {
+      const owner = questionDraftKey(accountId, chat?.guestScope, params.chatId, draftGeneration);
+      if (owner) rejectedEdit.current = { scope: owner, messageId: message.id, text: editedText };
+      void reverify();
+      return;
+    }
     if (!response.ok) {
       const body = (await response.json().catch(() => null)) as
         | { error?: string }
@@ -625,6 +672,7 @@ function ChatPageContent() {
       title: string;
       editedMessageId: string;
     };
+    if (controller.signal.aborted || branchController.current !== controller) return;
     upsertChat({ id: data.chatId, conversationName: data.title });
     router.push(
       `/${data.chatId}?autoSendMessageId=${encodeURIComponent(data.editedMessageId)}`,
@@ -640,33 +688,43 @@ function ChatPageContent() {
   };
 
   const stopActiveResponse = async () => {
-    const activeRequest = activeRequestRef.current;
-    abortControllerRef.current?.abort();
-    if (!activeRequest) return;
-
+    const activeRequest = activeRequestRef.current ?? remoteReply;
+    const controller = abortControllerRef.current;
+    if (!activeRequest || stopControllerRef.current) return;
+    const stopController = new AbortController();
+    stopControllerRef.current = stopController;
     try {
       const response = await fetch(
         `/api/web/chats/${encodeURIComponent(params.chatId)}/requests/${encodeURIComponent(activeRequest.requestId)}/stop`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(activeRequest.generation && { "x-parrot-generation": activeRequest.generation }),
+          },
           body: JSON.stringify({}),
+          signal: AbortSignal.any([stopController.signal, AbortSignal.timeout(10_000)]),
         },
       );
       if (!response.ok) {
         console.error("Unable to persist stopped response state");
         return;
       }
-      await fetchChat();
-      invalidateChatList();
     } catch (error) {
       console.error("Unable to persist stopped response state:", error);
+    } finally {
+      if (stopControllerRef.current === stopController) {
+        stopControllerRef.current = null;
+        if (controller) controller.abort();
+        else void fetchChat(0, true);
+      }
     }
   };
 
   const currentDenomination =
     chat?.effectiveDenomination || chat?.denomination || "reformed-baptist";
 
+  if (suspended) return <ChatSessionCheck retry={retrySession} />;
   return (
     <>
       <ChatShell
@@ -722,7 +780,7 @@ function ChatPageContent() {
           <div
             ref={messagesContainerRef}
             className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-5 scroll-smooth sm:px-6 sm:py-7"
-            aria-busy={isStreaming}
+            aria-busy={busy}
           >
             <div className="mx-auto w-full max-w-4xl space-y-8 pb-5">
               {isLoading ? (
@@ -739,6 +797,10 @@ function ChatPageContent() {
                   role="alert"
                 >
                   {pageError}
+                  <Button className="ms-2" onClick={() => {
+                    checkingOwner.current = false;
+                    void fetchChat();
+                  }}>Try again</Button>
                 </div>
               ) : turns.length === 0 ? (
                 <p className="py-12 text-center text-muted-foreground">
@@ -752,7 +814,9 @@ function ChatPageContent() {
                     visibilityOperation={turn.assistant && replyTarget?.messageId === encodeURIComponent(turn.assistant.id) ? replyTarget.operation : undefined}
                     onReplyVisible={onReplyVisible}
                     onEdit={canWrite ? setEditingMessage : undefined}
-                    onRetry={canWrite ? handleRetry : undefined}
+                    onRetry={canWrite && !busy && status === "idle" &&
+                      turn === turns.at(-1) && turn.user && turn.requestId && !turn.assistant
+                      ? handleRetry : undefined}
                   />
                 ))
               )}
@@ -781,14 +845,16 @@ function ChatPageContent() {
                   <p className="text-muted-foreground">Continue this conversation in your connected MCP client.</p>
                 </div>
               ) : (
-                <ConversationComposer
-                  key={params.chatId}
-                  onSend={(message) => void handleSendMessage({ message })}
-                  onStop={() => void stopActiveResponse()}
+                <ChatComposer
+                  {...(canWrite ? composer : { value: "", onChange: () => {} })}
+                  onCheck={canWrite && status === "unknown" ? checkSend : undefined}
+                  onSubmit={() => void handleSendMessage()}
+                  onStop={isStreaming || remoteReply ? () => void stopActiveResponse() : undefined}
+                  isSubmitting={composer.isSubmitting || startingReply || Boolean(remoteReply)}
                   isLoading={isLoading || !canWrite}
                   isStreaming={isStreaming}
-                  progress={progress}
-                  error={composerError}
+                  progress={remoteReply ? { title: "Parrot is still replying.", content: "Checking for the saved answer…" } : progress}
+                  error={canWrite ? composer.error || (refreshError ? "We couldn’t refresh this conversation." : "") : ""}
                 />
               )}
             </div>
@@ -798,27 +864,38 @@ function ChatPageContent() {
 
       <EditMessageDialog
         message={editingMessage}
+        initialValue={editingMessage?.draft}
         open={canWrite && Boolean(editingMessage)}
         onOpenChange={(open) => {
-          if (!open) setEditingMessage(null);
+          if (!open) {
+            branchController.current = null;
+            setEditingMessage(null);
+          }
         }}
         onConfirm={handleCreateBranch}
       />
       <p className="sr-only" aria-live="polite">
-        {isStreaming ? "Parrot is responding." : ""}
+        {busy ? "Parrot is responding." : ""}
       </p>
     </>
   );
 }
 
+function Conversation() {
+  const { user } = useAuth();
+  const session = useChatSession();
+  return <ChatPageContent key={user ? `user:${user.$id}` : "guest"} {...session} />;
+}
+
 export default function ChatPage() {
+  const { chatId } = useParams() as { chatId: string };
   return (
     <Suspense
       fallback={
         <div className="min-h-[calc(100vh-var(--app-header-height))]" />
       }
     >
-      <ChatPageContent />
+      <Conversation key={chatId} />
     </Suspense>
   );
 }

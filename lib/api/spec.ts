@@ -275,7 +275,7 @@ export function buildSpec(): OpenApiDocument {
           operationId: "sendChatMessage",
           summary: "Stream a chat response",
           description:
-            "Starts a LangGraph response. Reusing a request ID with a different message, or retrying a request that already completed, returns 409 before streaming begins. To resume a failed or stopped request, set retry to true; otherwise the API returns 409 without a provider call.",
+            "Starts a LangGraph response. Reusing a request ID with a different message, for an active website reply, or for a completed response returns 409 before streaming begins. To resume a failed or stopped request, set retry to true; otherwise the API returns 409 without a provider call.",
           parameters: [chatIdParameter],
           requestBody: {
             required: true,
@@ -295,7 +295,7 @@ export function buildSpec(): OpenApiDocument {
             },
             "409": {
               description:
-                "The request ID conflicts with an existing message or completed response.",
+                "The request ID conflicts with an existing message, active website reply, or completed response.",
               content: jsonBody(schemaRef("ErrorResponse")),
             },
             ...errorResponses,

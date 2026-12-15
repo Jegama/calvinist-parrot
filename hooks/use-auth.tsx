@@ -11,6 +11,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
+import { chatLogoutKey, clearQuestionDrafts, currentChatLogout, publishChatLogout } from "@/lib/question-draft";
 import { useQueryClient } from "@tanstack/react-query";
 
 export type AppwriteUser = Models.User<Models.Preferences>;
@@ -27,7 +29,8 @@ type SessionIdentity = {
 type AuthContextValue = SessionIdentity & {
   displayName: string;
   loading: boolean;
-  refresh: () => Promise<void>;
+  draftGeneration: string | null;
+  refresh: (options?: { requireConfirmation?: boolean }) => Promise<boolean>;
   setUser: (nextUser: AppwriteUser | null, profile?: ProfileSnapshot | null, verificationEmailSent?: boolean) => void;
   updateProfile: (userId: string, profile: ProfileSnapshot) => void;
   updateCredentials: (userId: string, update: AccountUpdate) => void;
@@ -44,7 +47,15 @@ export type AuthResponse = {
   error?: string;
 };
 
+async function readSession(signal?: AbortSignal): Promise<AuthResponse> {
+  const response = await fetch("/api/auth/me", { method: "GET", cache: "no-store", signal });
+  if (!response.ok) throw new Error("Failed to load auth state.");
+  return response.json();
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const [draftGeneration] = useState(currentChatLogout);
+  const [retired, setRetired] = useState(false);
   const [identity, setIdentity] = useState<SessionIdentity>({ user: null, profile: null, verificationEmailSent: false });
   const [loading, setLoading] = useState(true);
   const queryClient = useQueryClient();
@@ -78,24 +89,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       : current);
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (options?: { requireConfirmation?: boolean }) => {
     const revision = ++authRevision.current;
     setLoading(true);
     try {
-      const response = await fetch("/api/auth/me", {
-        method: "GET",
-        cache: "no-store",
-      });
-
-      if (!response.ok) {
-        throw new Error("Failed to load auth state.");
-      }
-
-      const payload = (await response.json()) as AuthResponse;
-      if (revision !== authRevision.current) return;
+      const payload = await readSession(options?.requireConfirmation ? AbortSignal.timeout(15_000) : undefined);
+      if (revision !== authRevision.current) return false;
+      if (options?.requireConfirmation &&
+        payload.authenticated !== false && !(payload.authenticated === true && payload.user?.$id)) return false;
       setUser(payload.authenticated ? payload.user ?? null : null, payload.profile, payload.verificationEmailSent);
+      return true;
     } catch {
-      if (revision === authRevision.current) setUser(null);
+      // An interrupted lookup on Back is not a sign-out. Leave the chat
+      // masked and mounted until its owner can be checked again.
+      if (revision === authRevision.current && !options?.requireConfirmation) setUser(null);
+      return false;
     }
   }, [setUser]);
 
@@ -103,32 +111,73 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
-  const logout = useCallback(async () => {
+  useEffect(() => {
+    if (retired) return;
+    // A newer document in the same tab can already have its own edits.
+    // Clear only older generations, and never unmask this document's memory.
     try {
-      const response = await fetch("/api/auth/logout", {
-        method: "POST",
-      });
-
-      if (!response.ok) {
-        throw new Error("Failed to log out.");
+      if (draftGeneration && window.sessionStorage.getItem(chatLogoutKey) !== draftGeneration) {
+        clearQuestionDrafts(draftGeneration);
+        window.sessionStorage.setItem(chatLogoutKey, draftGeneration);
       }
-    } catch (error) {
-      console.warn("Failed to delete session", error);
-    } finally {
-      queryClient.clear();
-      window.location.href = "/";
+    } catch { /* Storage may be disabled. */ }
+    const check = () => {
+      const current = currentChatLogout();
+      if (current === draftGeneration) return;
+      flushSync(() => setRetired(true));
+      clearQuestionDrafts(current);
+      window.location.reload();
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === chatLogoutKey) check();
+    };
+    const onShow = (event: PageTransitionEvent) => { if (event.persisted) check(); };
+    let channel: BroadcastChannel | undefined;
+    try {
+      channel = new window.BroadcastChannel(chatLogoutKey);
+      channel.onmessage = check;
+    } catch { /* Storage and focus listeners still apply. */ }
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("pageshow", onShow);
+    window.addEventListener("focus", check);
+    return () => {
+      channel?.close();
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("pageshow", onShow);
+      window.removeEventListener("focus", check);
+    };
+  }, [draftGeneration, retired]);
+
+  const logout = useCallback(async () => {
+    let signedOut = false;
+    try {
+      const response = await fetch("/api/auth/logout", { method: "POST" });
+      if (!response.ok) throw new Error("Failed to log out.");
+      signedOut = true;
+    } catch {
+      // The session may have been revoked even if its response was lost.
+      // Preserve drafts unless the server confirms the sign-out.
+      const session = await readSession(AbortSignal.timeout(10_000)).catch(() => null);
+      signedOut = session?.authenticated === false;
     }
-  }, [queryClient]);
+    if (signedOut) {
+      flushSync(() => setRetired(true));
+      const confirmed = publishChatLogout(draftGeneration);
+      clearQuestionDrafts(confirmed);
+    }
+    queryClient.clear();
+    window.location.href = "/";
+  }, [draftGeneration, queryClient]);
 
   const value = useMemo(
     () => ({
       ...identity, displayName: identity.profile?.displayName || identity.user?.name || "",
-      loading, refresh, setUser, updateProfile, updateCredentials, logout,
+      loading, draftGeneration, refresh, setUser, updateProfile, updateCredentials, logout,
     }),
-    [identity, loading, refresh, setUser, updateProfile, updateCredentials, logout],
+    [identity, loading, draftGeneration, refresh, setUser, updateProfile, updateCredentials, logout],
   );
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return retired ? null : <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {

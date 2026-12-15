@@ -8,6 +8,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { POST as legacyChat } from "@/app/api/parrot-chat/route";
 import { POST as createPublicChat } from "@/app/api/v1/chats/route";
+import { POST as createWebChat } from "@/app/api/web/chats/route";
+import { chatDraftHeaders } from "@/lib/chat-draft-headers";
+import { accountDraftScope } from "@/lib/question-draft";
 import { POST as branch } from "@/app/api/parrot-chat/branch/route";
 import { POST as handoff } from "@/app/api/journal/entries/[id]/continue-chat/route";
 import { GET as webTranscript } from "@/app/api/web/chats/[chatId]/route";
@@ -34,6 +37,8 @@ let pool: Pool;
 const guestCookies = new Map<string, string>();
 let signedInId: string | null = null;
 let failGeneration = false;
+let beforeSetup: (() => Promise<void>) | undefined;
+let beforeGeneration: ((signal: AbortSignal) => Promise<void>) | undefined;
 type TurnContext = { operationId: string; isRetry: boolean };
 const modelContexts: TurnContext[] = [];
 const titleContexts: Array<TurnContext | undefined> = [];
@@ -90,16 +95,20 @@ vi.mock("@/utils/memoryExtraction", () => ({ updateUserMemoriesFromConversation:
 vi.mock("@/utils/langChainAgents/tools", () => ({ toolsArray: [] }));
 vi.mock("@/utils/langChainAgents/mainAgent", () => ({
   getMcpGuestWorkflow: async () => (await vi.importActual<typeof import("@/utils/langChainAgents/mainAgent")>("@/utils/langChainAgents/mainAgent")).getMcpGuestWorkflow(),
-  getParrotWorkflow: async () => ({
-    async *stream(_input: unknown, { configurable }: { configurable: { chatUsage: TurnContext } }) {
-      modelContexts.push(configurable.chatUsage);
-      await recordFixtureCall(configurable.chatUsage, "agent", failGeneration);
-      if (failGeneration) throw new Error("Synthetic provider failure");
-      yield ["updates", { tools: { messages: [{ name: "lookup", content: "Synthetic result" }] } }];
-      await recordFixtureCall(configurable.chatUsage, "agent");
-      yield ["messages", [{ contentBlocks: [{ text: "A patient person listens carefully." }] }, { langgraph_node: "model" }]];
-    },
-  }),
+  getParrotWorkflow: async () => {
+    if (beforeSetup) await beforeSetup();
+    return {
+      async *stream(_input: unknown, { configurable, signal }: { configurable: { chatUsage: TurnContext }; signal: AbortSignal }) {
+        modelContexts.push(configurable.chatUsage);
+        if (beforeGeneration) await beforeGeneration(signal);
+        await recordFixtureCall(configurable.chatUsage, "agent", failGeneration);
+        if (failGeneration) throw new Error("Synthetic provider failure");
+        yield ["updates", { tools: { messages: [{ name: "lookup", content: "Synthetic result" }] } }];
+        await recordFixtureCall(configurable.chatUsage, "agent");
+        yield ["messages", [{ contentBlocks: [{ text: "A patient person listens carefully." }] }, { langgraph_node: "model" }]];
+      },
+    };
+  },
 }));
 
 function newChatId() {
@@ -142,6 +151,31 @@ describe.skipIf(!databaseUrl)("chat analytics through server entry points and Po
     await db.userProfile.deleteMany({ where: { appwriteUserId: accountId } });
     await db.$disconnect();
     await pool.end();
+  });
+
+  it("prevents a stale website draft from creating a guest or account chat under another actor", async () => {
+    signedInId = null;
+    const guestId = randomUUID();
+    const guestScope = chatDraftHeaders({ kind: "guest", guestId }).get("x-parrot-guest-scope")!;
+    const accountScope = await accountDraftScope(accountId);
+    const chatId = newChatId();
+    const submit = (scope: string) => {
+      const request = post("/api/web/chats", {
+        initialQuestion: fixtureQuestion, clientChatId: chatId, requestId: randomUUID(),
+      });
+      request.headers.set("x-parrot-draft-scope", scope);
+      return createWebChat(request);
+    };
+    guestCookies.set("guestId", randomUUID());
+    expect((await submit(guestScope)).status).toBe(412);
+    expect((await submit(accountScope)).status).toBe(412);
+    signedInId = randomUUID();
+    expect((await submit(guestScope)).status).toBe(412);
+    expect((await submit(accountScope)).status).toBe(412);
+    expect(await db.chatHistory.findUnique({ where: { id: chatId } })).toBeNull();
+    signedInId = accountId;
+    expect((await submit(accountScope)).status).toBe(201);
+    expect(await db.chatHistory.findUnique({ where: { id: chatId } })).toMatchObject({ userId: accountId });
   });
 
   it("records one genuine turn per channel and three combined when the same question is replayed", { timeout: 30_000 }, async () => {
@@ -316,6 +350,129 @@ describe.skipIf(!databaseUrl)("chat analytics through server entry points and Po
     expect(report.guest).toMatchObject({ newChats: 1, userMessages: 1, activeChats: 1, averageMessages: 2 });
   });
 
+  it("fences a stopped website worker and delayed Stop before retrying the same turn", { timeout: 30_000 }, async () => {
+    signedInId = null;
+    guestCookies.clear();
+    const chatId = newChatId();
+    const requestId = randomUUID();
+    const body = { requestId, message: fixtureQuestion, isAutoTrigger: true };
+    const params = Promise.resolve({ chatId, requestId });
+    await createQuestion("web", chatId, requestId);
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<AbortSignal>();
+    const retried = Promise.withResolvers<AbortSignal>();
+    const transcript = () => webTranscript(new Request("http://localhost/chat"), { params });
+    const stopped = (generation: string) => {
+      const request = post("/stop", {});
+      request.headers.set("x-parrot-generation", generation);
+      return stop(request, { params });
+    };
+    try {
+      beforeGeneration = async signal => {
+        entered.resolve(signal);
+        await first.promise;
+      };
+      const original = await sendMessage("web", chatId, body);
+      const originalSignal = await entered.promise;
+      const generation = original.headers.get("x-parrot-generation")!;
+      expect(generation).toBeTruthy();
+      const active = await transcript();
+      expect(active.headers.get("x-parrot-active-request")).toBe(requestId);
+      expect(active.headers.get("x-parrot-generation")).toBe(generation);
+      for (const channel of httpChatChannels) {
+        expect((await sendMessage(channel, chatId, { ...body, retry: true })).status).toBe(409);
+      }
+      expect(await (await stopped(generation)).json()).toEqual({ stopped: true, completed: false });
+      expect(originalSignal.aborted).toBe(true);
+      beforeGeneration = async signal => {
+        retried.resolve(signal);
+        await second.promise;
+      };
+      const retry = await sendMessage("web", chatId, { ...body, retry: true });
+      const retrySignal = await retried.promise;
+      const replacement = retry.headers.get("x-parrot-generation");
+      expect(replacement).toBeTruthy();
+      expect(replacement).not.toBe(generation);
+      expect((await stopped(generation)).status).toBe(409);
+
+      first.resolve();
+      expect(await streamEvents(original)).toEqual(["progress"]);
+      expect(retrySignal.aborted).toBe(false);
+      expect((await transcript()).headers.get("x-parrot-generation")).toBe(replacement);
+      expect(await db.chatMessage.count({ where: { chatId, sender: "system_stopped" } })).toBe(0);
+      second.resolve();
+      expect(await streamEvents(retry)).toContain("parrot");
+      expect((await transcript()).headers.has("x-parrot-active-request")).toBe(false);
+      for (const sender of ["user", "parrot"]) {
+        expect(await db.chatMessage.count({ where: { chatId, requestId, sender } })).toBe(1);
+      }
+    } finally {
+      first.resolve();
+      second.resolve();
+      beforeGeneration = undefined;
+    }
+  });
+
+  it.each(["setup", "provider"])("closes a silent %s stream when another worker revokes the lease", { timeout: 10_000 }, async stage => {
+    signedInId = null;
+    guestCookies.clear();
+    const chatId = newChatId();
+    const requestId = randomUUID();
+    await createQuestion("web", chatId, requestId);
+    const entered = Promise.withResolvers<AbortSignal | undefined>();
+    const release = Promise.withResolvers<void>();
+    if (stage === "setup") beforeSetup = async () => {
+      entered.resolve(undefined);
+      await release.promise;
+    };
+    beforeGeneration = async signal => {
+      entered.resolve(signal);
+      await release.promise;
+    };
+    try {
+      const response = await sendMessage("web", chatId, { requestId, message: fixtureQuestion, isAutoTrigger: true });
+      const signal = await entered.promise;
+      // Simulate a committed Stop on another instance, with no access to
+      // this worker's local cancellation callback.
+      await db.$transaction([
+        db.mcpChatLease.delete({ where: { chatId } }),
+        db.chatMessage.create({ data: { chatId, requestId, sender: "system_stopped", content: "Stopped" } }),
+      ]);
+      expect(await streamEvents(response)).toEqual(["progress"]);
+      if (stage === "provider") expect(signal?.aborted).toBe(true);
+      else expect(signal).toBeUndefined();
+    } finally {
+      release.resolve();
+      beforeSetup = undefined;
+      beforeGeneration = undefined;
+    }
+  });
+
+  it("recovers after a worker lease expires and refuses stale website retries once the chat moves on", async () => {
+    signedInId = null;
+    guestCookies.clear();
+    const chatId = newChatId();
+    const requestId = randomUUID();
+    const body = { requestId, message: fixtureQuestion, retry: true };
+    await createQuestion("web", chatId, requestId);
+    await db.mcpChatLease.create({
+      data: { chatId, holder: `web:${chatOperationId(chatId, requestId)}:${randomUUID()}`, expiresAt: new Date(0) },
+    });
+    const transcript = await webTranscript(new Request("http://localhost/chat"), { params: Promise.resolve({ chatId }) });
+    expect(transcript.headers.has("x-parrot-active-request")).toBe(false);
+    failGeneration = true;
+    try {
+      expect(await streamEvents(await sendMessage("web", chatId, body))).toContain("error");
+    } finally {
+      failGeneration = false;
+    }
+    await streamEvents(await sendMessage("web", chatId, { requestId: randomUUID(), message: "A later question" }));
+    expect((await sendMessage("web", chatId, body)).status).toBe(409);
+    expect(await db.mcpChatLease.count({ where: { chatId } })).toBe(0);
+    expect(await db.chatMessage.count({ where: { chatId, requestId, sender: "system_error" } })).toBe(1);
+  });
+
   it("confirms a visible answer before a fast follow-up and rejects a different owner's acknowledgment", async () => {
     signedInId = null;
     guestCookies.clear();
@@ -337,6 +494,38 @@ describe.skipIf(!databaseUrl)("chat analytics through server entry points and Po
       WHERE v.feature = 'chat' AND v.step = 'reply_visible' AND v."flowId" = ${operation}
         AND f.kind = 'submission' AND f."operationId" = ${chatOperationId(chatId, followupId)}`;
     expect(result?.ordered).toBe(true);
+  });
+
+  it("rejects an old guest's follow-up and edit after the chat transfers on sign-in", async () => {
+    signedInId = null;
+    guestCookies.clear();
+    const chatId = newChatId();
+    const params = Promise.resolve({ chatId });
+    const created = await createQuestion("web", chatId, randomUUID());
+    const { messageId } = await created.json();
+    const chat = await webTranscript(new Request("http://localhost/chat"), { params });
+    const guestScope = chat.headers.get("x-parrot-guest-scope")!;
+    expect(guestScope).toBeTruthy();
+    await transferGuestChatsToUser(guestCookies.get("guestId")!, accountId);
+    signedInId = accountId;
+    const privateEdit = post("/api/parrot-chat/branch", {
+      requestId: randomUUID(), sourceChatId: chatId, sourceMessageId: messageId, editedText: "Private edit",
+    });
+    privateEdit.headers.set("x-parrot-draft-scope", guestScope);
+    const question = { requestId: randomUUID(), message: "Private follow-up" };
+    const followup = post("/messages", question);
+    followup.headers.set("x-parrot-draft-scope", guestScope);
+    const calls = modelContexts.length;
+    const names = titleContexts.length;
+    expect((await sendWebMessage(followup, { params })).status).toBe(412);
+    expect((await branch(privateEdit)).status).toBe(412);
+    expect(await db.chatMessage.count({ where: { chatId } })).toBe(1);
+    expect(await db.mcpChatLease.count({ where: { chatId } })).toBe(0);
+    expect(modelContexts).toHaveLength(calls);
+    expect(titleContexts).toHaveLength(names);
+    const current = post("/messages", { ...question, message: "Typed after sign-in" });
+    current.headers.set("x-parrot-draft-scope", await accountDraftScope(accountId));
+    expect(await streamEvents(await sendWebMessage(current, { params }))).toContain("parrot");
   });
 
   it("preserves guest provenance when an API retry after login finishes a stopped website turn", async () => {

@@ -116,7 +116,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
         </section>
       ) : null}
 
-      {turn.failure ? (
+      {turn.failure || onRetry ? (
         <section
           className="max-w-[72ch] rounded-lg border border-destructive/50 bg-destructive/10 p-4"
           role="alert"
@@ -128,20 +128,17 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
             />
             <div className="min-w-0 flex-1">
               <p className="font-semibold text-foreground">
-                We couldn&apos;t finish this response.
-              </p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Your question is preserved.{onRetry ? " You can try this request again." : ""}
+                {onRetry ? "Your question was saved. The reply stopped." : "We couldn’t finish this response."}
               </p>
               {onRetry && (
                 <Button
                   type="button"
                   size="sm"
-                  className="mt-3 min-h-9"
+                  className="mt-3 min-h-11"
                   onClick={() => onRetry(turn)}
                   disabled={!turn.requestId}
                 >
-                  Retry
+                  Retry reply
                 </Button>
               )}
             </div>
@@ -149,14 +146,14 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
         </section>
       ) : null}
 
-      {turn.stopped ? (
+      {turn.stopped && !onRetry ? (
         <section
           className="max-w-[72ch] rounded-lg border border-border bg-muted/35 p-4"
           aria-live="polite"
         >
           <div className="flex items-center gap-3 text-sm text-muted-foreground">
             <CircleStop className="h-5 w-5 shrink-0" aria-hidden="true" />
-            Response stopped.{onRetry ? " You can send a new message when you are ready." : ""}
+            Response stopped.
           </div>
         </section>
       ) : null}

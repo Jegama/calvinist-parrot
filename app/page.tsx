@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 
@@ -9,56 +10,152 @@ import {
   LANDING_CHAT_DISCLAIMER,
 } from "@/components/chat/chat-composer";
 import { ChatShell } from "@/components/chat/chat-shell";
+import { ChatSessionCheck } from "@/components/chat/chat-session-check";
 import { ChatShortcuts } from "@/components/chat/chat-shortcuts";
 import { SuggestedQuestions } from "@/components/chat/suggested-questions";
 import { useAuth } from "@/hooks/use-auth";
-import { useChatList } from "@/hooks/use-chat-list";
+import { ChatSessionChanged, useChatList, useChatSession } from "@/hooks/use-chat-list";
+import { useQuestionDraft } from "@/hooks/use-question-draft";
+import { getChatResponseSchema } from "@/lib/api/contracts/chat";
+import { canAutoSend, questionDraftKey, savedQuestion, type QuestionAttempt } from "@/lib/question-draft";
 
 export default function MainChatPage() {
-  const [initialQuestion, setInitialQuestion] = useState("");
-  const [errorMessage, setErrorMessage] = useState("");
+  const { user, loading } = useAuth();
+  const session = useChatSession();
+  return <NewChat key={user ? `user:${user.$id}` : "guest"} userId={user?.$id} loading={loading} {...session} />;
+}
+
+function NewChat({ userId, loading, suspended, retrySession }: { userId?: string; loading: boolean } & ReturnType<typeof useChatSession>) {
   const router = useRouter();
-  const { user } = useAuth();
+  const { refresh, draftGeneration } = useAuth();
+  const queryClient = useQueryClient();
+  const [sessionChanged, setSessionChanged] = useState(false);
   const {
-    chats,
-    createChat,
-    upsertChat,
-    renameChat,
-    deleteChat,
-  } = useChatList(user?.$id ?? "guest");
+    chats, guestScope, isLoading, createChat, upsertChat, renameChat, deleteChat,
+  } = useChatList(userId, loading || sessionChanged || suspended);
+
+  const key = loading || sessionChanged || suspended ? null : questionDraftKey(userId, guestScope, undefined, draftGeneration);
+  const { restore, begin, settle, status, setStatus, composer, attempt } = useQuestionDraft(suspended);
+  const [restoredKey, setRestoredKey] = useState<string | null>(null);
+  const [savedChat, setSavedChat] = useState<{ key: string; id: string; href: string } | null>(null);
+  const ready = key !== null && key === restoredKey;
+  const unavailable = !key && !loading && !isLoading;
+  const active = useRef<AbortController | null>(null);
+
+  const open = useCallback((pending: QuestionAttempt, messageId?: string, conversationName = "New Conversation") => {
+    const saved = settle(pending, "saved");
+    if (!saved || !key) return;
+    upsertChat({ id: pending.clientId, conversationName });
+    const query = messageId ? `?autoSendMessageId=${encodeURIComponent(messageId)}` : "";
+    const href = `/${pending.clientId}${query}`;
+    if (saved.memoryOnly) {
+      // Leaving would unmount the only copy of the next question.
+      setSavedChat({ key, href, id: pending.clientId });
+    } else {
+      router.push(href);
+    }
+  }, [key, router, settle, upsertChat]);
+
+  const check = useCallback(async (pending: QuestionAttempt) => {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setStatus("checking");
+    try {
+      const response = await fetch(`/api/web/chats/${pending.clientId}`, {
+        cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+      });
+      if (controller.signal.aborted) return;
+      if (response.status === 404) {
+        settle(pending, "missing");
+        return;
+      }
+      if (response.ok) {
+        const data = getChatResponseSchema.parse(await response.json());
+        if (controller.signal.aborted) return;
+        const message = savedQuestion(data.messages, pending);
+        if (message && data.chat.id === pending.clientId) {
+          const autoSend = !response.headers.has("x-parrot-active-request") && canAutoSend(data.messages, message);
+          open(pending, autoSend ? message.id : undefined, data.chat.conversationName);
+          return;
+        }
+      }
+      settle(pending, "unknown");
+    } catch {
+      if (!controller.signal.aborted) settle(pending, "unknown");
+    } finally {
+      if (active.current === controller) active.current = null;
+    }
+  }, [open, setStatus, settle]);
+
+  useEffect(() => () => {
+    active.current?.abort();
+    active.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (suspended) {
+      active.current?.abort();
+      active.current = null;
+      setRestoredKey(null);
+      return;
+    }
+    // Hide the form during a background check without discarding in-memory
+    // edits or cancelling a pending creation unless the verified owner changed.
+    if (!key || key === restoredKey) return;
+    active.current?.abort();
+    active.current = null;
+    const pending = restore(key);
+    setRestoredKey(key);
+    if (pending) void check(pending);
+  }, [check, key, restore, restoredKey, suspended]);
+
+  const checkSession = async () => {
+    await refresh();
+    setSessionChanged(false);
+  };
 
   const handleStartNewChat = () => {
-    const question = initialQuestion.trim();
-    if (!question || createChat.isPending) return;
-
-    const clientChatId = crypto.randomUUID();
-    const requestId = crypto.randomUUID();
-    setErrorMessage("");
-
+    if (!ready || active.current || createChat.isPending) return;
+    const pending = begin();
+    if (!pending) return;
+    const controller = new AbortController();
+    active.current = controller;
+    const recheck = () => {
+      if (controller.signal.aborted) return;
+      active.current = null;
+      void check(pending);
+    };
     createChat.mutate(
-      { initialQuestion: question, clientChatId, requestId },
+      { initialQuestion: pending.text.trim(), clientChatId: pending.clientId, requestId: pending.requestId, guestScope },
       {
-        onSuccess: ({ chatId, messageId }) => {
-          upsertChat({
-            id: chatId,
-            conversationName: "New Conversation",
-          });
-          router.push(`/${chatId}?autoSendMessageId=${encodeURIComponent(messageId)}`);
+        onSuccess: ({ chatId, messageId, requestId }) => {
+          if (controller.signal.aborted) return;
+          if (chatId !== pending.clientId || requestId !== pending.requestId) return recheck();
+          active.current = null;
+          open(pending, messageId);
         },
-        onError: (error) => {
-          console.error("Error starting new chat:", error);
-          setErrorMessage(
-            "We could not start the conversation. Please try again.",
-          );
+        onError: error => {
+          if (controller.signal.aborted) return;
+          if (!(error instanceof ChatSessionChanged)) return recheck();
+          active.current = null;
+          settle(pending, "missing");
+          setSessionChanged(true);
+          // Reverify immediately so client navigation cannot reopen the
+          // previous account's history or draft before the user checks again.
+          queryClient.removeQueries({ queryKey: ["chat-list"] });
+          void refresh();
         },
       },
     );
   };
 
+  if (suspended) return <ChatSessionCheck retry={retrySession} />;
   return (
     <ChatShell
-      chats={chats}
+      chats={loading || sessionChanged ? [] : chats}
       title="New chat"
+      onDeleted={id => setSavedChat(current => current?.id === id ? null : current)}
       onDelete={(chatId) =>
         deleteChat.mutateAsync(chatId).then(() => undefined)
       }
@@ -86,23 +183,37 @@ export default function MainChatPage() {
             </p>
           </header>
 
+          {ready && savedChat?.key === key && (
+            <p role="status" className="mb-3 text-sm text-foreground">
+              Your first question was saved. Your new draft is still here.{" "}
+              <a className="font-medium underline underline-offset-4" href={savedChat.href} target="_blank" rel="noopener noreferrer">
+                Open the saved chat in a new tab
+              </a>
+            </p>
+          )}
           <ChatComposer
-            value={initialQuestion}
-            onChange={setInitialQuestion}
+            {...(ready ? composer : {
+              value: "", onChange: () => {},
+              error: sessionChanged ? "Your session changed. Check it before starting a chat."
+                : unavailable ? "We couldn’t verify your guest session." : undefined,
+            })}
+            isLoading={!ready}
+            onCheck={unavailable || (sessionChanged && !loading) ? checkSession
+              : ready && status === "unknown" && attempt ? () => void check(attempt) : undefined}
             onSubmit={handleStartNewChat}
-            isSubmitting={createChat.isPending}
             placeholder="Enter your question here..."
             submitLabel="Start Chat"
             layout="stacked"
             size="hero"
             disclaimer={LANDING_CHAT_DISCLAIMER}
             autoFocus
-            error={errorMessage}
           />
 
-          <div className="mt-5">
-            <SuggestedQuestions onSelect={setInitialQuestion} />
-          </div>
+          {ready && (
+            <div className="mt-5">
+              <SuggestedQuestions onSelect={composer.onChange} />
+            </div>
+          )}
           <div className="mt-auto pt-6 lg:hidden landscape:hidden">
             <ChatShortcuts />
           </div>

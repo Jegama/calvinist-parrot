@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.3.1 — December 14, 2026
+
+- Recover an unsent question after reloading the tab. If the connection drops, chat checks whether your question was saved before offering to resend it or retry just the reply. [#200](https://github.com/Jegama/calvinist-parrot/pull/200)
+
 ## 4.3.0 — December 13, 2026
 
 - Pray together from separate devices with one shared set of assignments and a receipt. Repeated taps count once when recording a session or marking a request answered. [#178](https://github.com/Jegama/calvinist-parrot/pull/178)
