@@ -4,8 +4,9 @@
 
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { leaseExpiry, reflectionStatus } from "@/lib/journal-reflection";
+import { checkJournalScope } from "@/lib/journal-write";
 import {
-  getPersistedJournalGenerationStatus,
   type Call1Output,
   type Call2Output,
 } from "@/types/journal";
@@ -20,10 +21,11 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  void request;
   const { userId: authenticatedUserId, errorResponse } = await requireAuthenticatedUser();
   if (errorResponse || !authenticatedUserId)
     return errorResponse ?? NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const mismatch = await checkJournalScope(request, authenticatedUserId);
+  if (mismatch) return mismatch;
 
   // Get user profile
   const profile = await prisma.userProfile.findUnique({
@@ -39,6 +41,7 @@ export async function GET(
     where: { id },
     include: {
       aiOutput: true,
+      reflectionLease: leaseExpiry,
     },
   });
 
@@ -66,7 +69,7 @@ export async function GET(
         createdAt: entry.aiOutput.createdAt.toISOString(),
       }
       : null,
-    generationStatus: getPersistedJournalGenerationStatus(entry.aiOutput),
+    generationStatus: reflectionStatus(entry),
   });
 }
 

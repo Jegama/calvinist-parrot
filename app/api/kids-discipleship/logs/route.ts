@@ -3,7 +3,8 @@
 // POST: Create log + stream AI results progressively
 
 import { NextResponse } from "next/server";
-import { recordEngagement } from "@/lib/analytics/engagement-store";
+import { leaseExpiry, reflectionStatus, reflectionStream } from "@/lib/journal-reflection";
+import { checkJournalScope, createJournalEntry } from "@/lib/journal-write";
 import prisma from "@/lib/prisma";
 import { requireAuthenticatedUser } from "@/lib/auth";
 import { assertHouseholdAccess } from "@/lib/householdService";
@@ -14,15 +15,7 @@ import {
 } from "@/utils/kids-discipleship/llm";
 import type { LogCategory } from "@prisma/client";
 
-// Local helper for streaming JSON events
-function streamEvent(
-  controller: ReadableStreamDefaultController<Uint8Array>,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  data: Record<string, any>
-) {
-  const encoder = new TextEncoder();
-  controller.enqueue(encoder.encode(JSON.stringify(data) + "\n"));
-}
+export const maxDuration = 300;
 
 /**
  * GET /api/kids-discipleship/logs
@@ -46,6 +39,8 @@ export async function GET(request: Request) {
 
   const { userId, errorResponse } = await requireAuthenticatedUser();
   if (errorResponse) return errorResponse;
+  const mismatch = await checkJournalScope(request, userId);
+  if (mismatch) return mismatch;
 
   // Verify the child belongs to user's household
   const child = await prisma.prayerMember.findUnique({
@@ -89,8 +84,10 @@ export async function GET(request: Request) {
     prisma.journalEntry.findMany({
       where,
       include: {
+        reflectionLease: leaseExpiry,
         aiOutput: {
           select: {
+            modelInfo: true,
             call1: true,
             call2: true,
           },
@@ -106,12 +103,14 @@ export async function GET(request: Request) {
   return NextResponse.json({
     logs: logs.map((log) => ({
       id: log.id,
+      revision: log.heritageOperationId ?? log.id,
       entryDate: log.entryDate.toISOString(),
       entryText: log.entryText,
       category: log.category,
       gospelConnection: log.gospelConnection,
       tags: log.tags,
       createdAt: log.createdAt.toISOString(),
+      generationStatus: reflectionStatus(log),
       aiOutput: log.aiOutput
         ? {
             call1: log.aiOutput.call1,
@@ -166,6 +165,9 @@ export async function POST(request: Request) {
   const { userId, errorResponse } = await requireAuthenticatedUser();
   if (errorResponse) return errorResponse;
 
+  const mismatch = await checkJournalScope(request, userId);
+  if (mismatch) return mismatch;
+
   // Get user profile
   const profile = await prisma.userProfile.findUnique({
     where: { appwriteUserId: userId },
@@ -202,91 +204,36 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
   }
 
-  // Create the streaming response
-  const stream = new ReadableStream({
-    async start(controller) {
-      try {
-        // Create the journal entry
-        const entry = await prisma.$transaction(async (tx) => {
-          const saved = await tx.journalEntry.create({
-            data: {
-              spaceId: child.spaceId,
-              authorProfileId: profile.id,
-              entryText,
-              entryType: "DISCIPLESHIP",
-              category: category as LogCategory,
-              subjectMemberId: memberId,
-              gospelConnection: gospelConnection || null,
-              tags: [],
-            },
-          });
-          await recordEngagement("heritage_journal", "saved", saved.id, "web", tx);
-          return saved;
-        });
-
-        streamEvent(controller, {
-          type: "entry_created",
-          entry: {
-            id: entry.id,
-            entryDate: entry.entryDate.toISOString(),
-            entryText: entry.entryText,
-            category: entry.category,
-            gospelConnection: entry.gospelConnection,
-          },
-        });
-
-        // Get current annual plan for context
-        const annualPlan = await getCurrentAnnualPlan(memberId);
-
-        // Build prompt context
-        const promptContext = buildPromptContext({
-          childId: child.id,
-          childName: child.displayName,
-          childBirthdate: child.birthdate!,
-          category: category as LogCategory,
-          entryText,
-          gospelConnection: gospelConnection || null,
-          characterGoal: annualPlan?.characterGoal || null,
-          competencyGoal: annualPlan?.competencyGoal || null,
-        });
-
-        const { call1, call2, tags } = await generateKidsReflection(
-          entry,
-          promptContext,
-          (event) => streamEvent(controller, event)
-        );
-
-        streamEvent(controller, {
-          type: "done",
-          entry: {
-            id: entry.id,
-            entryDate: entry.entryDate.toISOString(),
-            entryText: entry.entryText,
-            category: entry.category,
-            gospelConnection: entry.gospelConnection,
-            tags,
-          },
-          call1,
-          call2,
-        });
-
-        controller.close();
-      } catch (error) {
-        console.error("Error creating kids log:", error);
-        streamEvent(controller, {
-          type: "error",
-          message: "AI processing failed. Please try again.",
-        });
-        controller.close();
-      }
-    },
+  const entry = await createJournalEntry(body.draftId, {
+    spaceId: child.spaceId, authorProfileId: profile.id, entryText, entryType: "DISCIPLESHIP",
+    category: category as LogCategory, subjectMemberId: memberId, gospelConnection: gospelConnection || null, tags: [],
   });
+  if (entry instanceof Response) return entry;
 
-  return new Response(stream, {
-    headers: {
-      "Content-Type": "application/x-ndjson",
-      "Cache-Control": "no-cache",
-      Connection: "keep-alive",
-    },
+  return reflectionStream(entry, async send => {
+    const saved = {
+      id: entry.id,
+      revision: entry.heritageOperationId ?? entry.id,
+      entryDate: entry.entryDate.toISOString(),
+      entryText: entry.entryText,
+      category: entry.category,
+      gospelConnection: entry.gospelConnection,
+    };
+    send({ type: "entry_created", entry: { ...saved, generationStatus: "pending" } });
+
+    const annualPlan = await getCurrentAnnualPlan(memberId);
+    const promptContext = buildPromptContext({
+      childId: child.id,
+      childName: child.displayName,
+      childBirthdate: child.birthdate!,
+      category: category as LogCategory,
+      entryText,
+      gospelConnection: gospelConnection || null,
+      characterGoal: annualPlan?.characterGoal || null,
+      competencyGoal: annualPlan?.competencyGoal || null,
+    });
+
+    const { call1, call2, tags } = await generateKidsReflection(entry, promptContext, send);
+    send({ type: "done", entry: { ...saved, tags }, call1, call2 });
   });
 }

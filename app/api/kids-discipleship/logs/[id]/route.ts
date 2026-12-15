@@ -5,6 +5,8 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { leaseExpiry, reflectionStatus } from "@/lib/journal-reflection";
+import { checkJournalScope } from "@/lib/journal-write";
 import { lockKidsLog } from "@/utils/kids-discipleship/lock-log";
 import { requireAuthenticatedUser } from "@/lib/auth";
 import { assertHouseholdAccess } from "@/lib/householdService";
@@ -18,14 +20,16 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  void request;
   const { userId, errorResponse } = await requireAuthenticatedUser();
   if (errorResponse) return errorResponse;
+  const mismatch = await checkJournalScope(request, userId);
+  if (mismatch) return mismatch;
 
   const log = await prisma.journalEntry.findUnique({
     where: { id },
     include: {
       aiOutput: true,
+      reflectionLease: leaseExpiry,
     },
   });
 
@@ -56,6 +60,7 @@ export async function GET(
   return NextResponse.json({
     log: {
       id: log.id,
+      revision: log.heritageOperationId ?? log.id,
       entryDate: log.entryDate.toISOString(),
       entryText: log.entryText,
       category: log.category,
@@ -68,6 +73,7 @@ export async function GET(
         displayName: child.displayName,
         birthdate: child.birthdate?.toISOString() ?? null,
       },
+      generationStatus: reflectionStatus(log),
       aiOutput: log.aiOutput
         ? {
             call1: log.aiOutput.call1,
@@ -156,6 +162,7 @@ export async function PATCH(
     const changed = (entryText !== undefined && entryText !== current.entryText)
       || (category !== undefined && category !== current.category);
     if (changed) {
+      await tx.journalReflectionLease.deleteMany({ where: { entryId: id } });
       await tx.journalEntryAI.deleteMany({ where: { entryId: id } });
     }
     return tx.journalEntry.update({
@@ -169,6 +176,7 @@ export async function PATCH(
   return NextResponse.json({
     log: {
       id: updatedLog.id,
+      revision: updatedLog.heritageOperationId ?? updatedLog.id,
       entryDate: updatedLog.entryDate.toISOString(),
       entryText: updatedLog.entryText,
       category: updatedLog.category,

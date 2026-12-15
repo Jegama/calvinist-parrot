@@ -9,9 +9,11 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
+import { clearJournalDrafts, journalAtRisk, subscribeJournalDraft } from "@/lib/journal-draft";
 import { chatLogoutKey, clearQuestionDrafts, currentChatLogout, publishChatLogout } from "@/lib/question-draft";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -61,6 +63,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const activeUserId = useRef<string | undefined>(undefined);
   const authRevision = useRef(0);
+
+  // A same-document Back can leave the journal while the only copy of
+  // a draft is still in this document. Keep the warning across routes.
+  const atRisk = useSyncExternalStore(subscribeJournalDraft, journalAtRisk, () => false);
+  useEffect(() => {
+    if (!atRisk || retired) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      if (!journalAtRisk()) return;
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [atRisk, retired]);
 
   const setUser = useCallback((user: AppwriteUser | null, profile?: ProfileSnapshot | null, verificationEmailSent = false) => {
     activeUserId.current = user?.$id;
@@ -118,6 +134,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       if (draftGeneration && window.sessionStorage.getItem(chatLogoutKey) !== draftGeneration) {
         clearQuestionDrafts(draftGeneration);
+        clearJournalDrafts(draftGeneration);
         window.sessionStorage.setItem(chatLogoutKey, draftGeneration);
       }
     } catch { /* Storage may be disabled. */ }
@@ -126,6 +143,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (current === draftGeneration) return;
       flushSync(() => setRetired(true));
       clearQuestionDrafts(current);
+      clearJournalDrafts(current);
       window.location.reload();
     };
     const onStorage = (event: StorageEvent) => {
@@ -164,6 +182,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       flushSync(() => setRetired(true));
       const confirmed = publishChatLogout(draftGeneration);
       clearQuestionDrafts(confirmed);
+      clearJournalDrafts(confirmed);
     }
     queryClient.clear();
     window.location.href = "/";

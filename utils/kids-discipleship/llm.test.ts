@@ -16,7 +16,7 @@ vi.mock("@/lib/provider-usage", () => ({ markUsageOperationComplete: vi.fn() }))
 
 import { storeKidsSuggestions } from "./llm";
 
-const entry = { id: "entry-1", heritageOperationId: null };
+const entry = { id: "entry-1", heritageOperationId: null, reflectionOwner: "test-owner" };
 
 const call2 = {
   tags: {

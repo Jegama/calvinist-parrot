@@ -5,9 +5,13 @@
 import { useEffect, useState, useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
+import { z } from "zod";
 import { useAuth } from "@/hooks/use-auth";
 import { useAutoGrowingTextarea } from "@/hooks/use-auto-growing-textarea";
+import { JournalDraftPrompt, JournalDraftStatus, useJournalDraft } from "@/hooks/use-journal-draft";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { journalHeaders, verifyJournalResponse } from "@/lib/journal-draft";
+import { JournalRemovalWarning, JournalSession } from "@/components/journal-session";
 import { ProtectedView } from "@/components/ProtectedView";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -74,7 +78,7 @@ interface JournalEntriesResponse {
 
 // Streaming event types - supports parallel call structure
 type StreamEvent =
-  | { type: "entry_created"; entry: JournalEntry }
+  | { type: "entry_created"; entry: JournalEntry; replayed?: boolean }
   | { type: "progress"; stage: "call1a" | "parallel"; message: string }
   | { type: "call1a_complete"; call1a: Call1aOutput }
   | { type: "call1b_complete"; call1b: Call1bOutput }
@@ -93,7 +97,7 @@ type StreamEvent =
   | { type: "error"; message: string };
 
 // API functions
-async function fetchEntries(page: number, search?: string, tags?: string[]): Promise<JournalEntriesResponse> {
+async function fetchEntries(options: RequestInit, page: number, search?: string, tags?: string[]): Promise<JournalEntriesResponse> {
   const params = new URLSearchParams({
     page: String(page),
     limit: "10",
@@ -101,7 +105,7 @@ async function fetchEntries(page: number, search?: string, tags?: string[]): Pro
   if (search) params.append("search", search);
   if (tags && tags.length > 0) params.append("tags", tags.join(","));
 
-  const res = await fetch(`/api/journal/entries?${params}`);
+  const res = verifyJournalResponse(await fetch(`/api/journal/entries?${params}`, options));
   if (!res.ok) throw new Error("Failed to fetch entries");
   return res.json();
 }
@@ -128,10 +132,17 @@ async function readApiError(response: Response, fallback: string) {
   return typeof body?.error === "string" ? body.error : fallback;
 }
 
+type ReflectionPatch = Pick<JournalEntry, "generationStatus"> & Partial<Pick<JournalEntry, "aiOutput" | "tags">>;
+type StreamedSections = { call1: Partial<Call1Output>; call2?: Call2Output; confirmed?: ReflectionPatch };
+type ActiveEntry = JournalEntry & { streamed?: StreamedSections; statusUnknown?: boolean };
+const reflectionPollMs = 3000;
+
 async function consumeJournalStream(
   response: Response,
+  streamed: StreamedSections,
   onEvent: (event: StreamEvent) => void
 ) {
+  verifyJournalResponse(response);
   if (!response.ok || !response.body) {
     throw new Error(await readApiError(response, "Journal request failed"));
   }
@@ -142,16 +153,28 @@ async function consumeJournalStream(
   let receivedTerminalEvent = false;
 
   const processLine = (line: string) => {
-    if (!line.trim()) return;
+    if (receivedTerminalEvent || !line.trim()) return;
     const event = JSON.parse(line) as StreamEvent;
+    // A partial database row includes empty placeholders for unsaved
+    // sections. Only the stages this request actually delivered take
+    // precedence over the recovered row.
+    if (event.type === "call1a_complete") Object.assign(streamed.call1, event.call1a);
+    if (event.type === "call1b_complete") Object.assign(streamed.call1, event.call1b);
+    if (event.type === "call1c_complete") Object.assign(streamed.call1, event.call1c);
+    if (event.type === "call2_complete") streamed.call2 = event.call2;
     onEvent(event);
-    if (event.type === "done" || event.type === "error") {
+    if (event.type === "done" || event.type === "error" || (event.type === "entry_created" && event.replayed)) {
       receivedTerminalEvent = true;
     }
   };
 
   while (true) {
-    const { value, done } = await reader.read();
+    // Drain normally so the server can release its lease. A disconnect
+    // after a terminal receipt cannot undo the confirmed result.
+    const { value, done } = await reader.read().catch(error => {
+      if (!receivedTerminalEvent) throw error;
+      return { done: true, value: undefined };
+    });
     if (done) break;
 
     buffer += decoder.decode(value, { stream: true });
@@ -168,10 +191,10 @@ async function consumeJournalStream(
   }
 }
 
-async function requestReprocessEntry(entryId: string): Promise<Response> {
+async function requestReprocessEntry(entryId: string, headers: HeadersInit): Promise<Response> {
   return fetch(`/api/journal/entries/${entryId}/reprocess`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({}),
   });
 }
@@ -194,7 +217,7 @@ function hasGenerationFailure(entry: JournalEntry) {
 
 function failedStagesMessage(stages?: JournalGenerationStage[]) {
   if (!stages?.length) {
-    return "The AI reflection did not finish generating. Your journal entry is still saved.";
+    return "Some parts of the reflection are missing.";
   }
 
   const labels: Record<JournalGenerationStage, string> = {
@@ -203,10 +226,16 @@ function failedStagesMessage(stages?: JournalGenerationStage[]) {
     call1c: "biblical guidance",
     call2: "tags and prayer suggestions",
   };
-  return `Some parts did not finish generating: ${stages.map((stage) => labels[stage]).join(", ")}. Your journal entry is still saved.`;
+  return `Some parts did not finish generating: ${stages.map((stage) => labels[stage]).join(", ")}.`;
 }
 
+const personalDraft = z.object({ entryText: z.string() });
+
 export default function JournalPage() {
+  return <JournalSession><JournalContent /></JournalSession>;
+}
+
+function JournalContent() {
   const { user } = useAuth();
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -216,8 +245,8 @@ export default function JournalPage() {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
-  const [isComposerOpen, setIsComposerOpen] = useState(false);
-  const [newEntryText, setNewEntryText] = useState("");
+  const draft = useJournalDraft({ userId: user?.$id ?? "", kind: "personal", schema: personalDraft });
+  const newEntryText = draft.fields?.entryText ?? "";
   const {
     textareaRef: journalEntryTextareaRef,
     handleInput: handleJournalEntryInput,
@@ -225,14 +254,15 @@ export default function JournalPage() {
     minHeight: 200,
     maxHeight: 560,
     maxViewportRatio: 0.42,
-    enabled: isComposerOpen,
+    enabled: draft.editing,
   });
-  const [activeEntry, setActiveEntry] = useState<JournalEntry | null>(null);
+  const [activeEntry, setActiveEntry] = useState<ActiveEntry | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
   // Streaming state - supports progressive loading with partial Call1
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [streamProgress, setStreamProgress] = useState<{ stage: "call1a" | "parallel"; message: string } | null>(null);
+  const [progress, setStreamProgress] = useState<{ entryId: string; message: string } | null>(null);
+  const streamProgress = progress?.entryId === activeEntry?.id ? progress : null;
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [generationError, setGenerationError] = useState<{
     entryId: string;
@@ -242,13 +272,19 @@ export default function JournalPage() {
   const [pendingDeleteEntry, setPendingDeleteEntry] = useState<JournalEntry | null>(null);
   const [deletingEntryId, setDeletingEntryId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const pendingId = !isSubmitting && activeEntry?.generationStatus === "pending" ? activeEntry.id : null;
 
   // Queries
   const { data, isLoading, error } = useQuery({
     queryKey: ["journal", "entries", user?.$id, page, search, selectedTags],
-    queryFn: () => fetchEntries(page, search || undefined, selectedTags.length > 0 ? selectedTags : undefined),
+    queryFn: async ({ signal }) => fetchEntries(
+      { headers: await journalHeaders(user!.$id), signal }, page, search || undefined, selectedTags,
+    ),
     enabled: !!user?.$id,
     staleTime: 1000 * 60 * 5, // 5 minutes
+    // The selected entry refreshes the list too, including while filtered out.
+    refetchInterval: query => !isSubmitting && !pendingId &&
+      query.state.data?.entries.some(entry => entry.generationStatus === "pending") ? reflectionPollMs : false,
   });
 
   // Household status query
@@ -259,51 +295,172 @@ export default function JournalPage() {
     staleTime: 1000 * 60 * 5, // 5 minutes
   });
 
-  // Streaming submit handler
-  const handleSubmitEntry = useCallback(async () => {
-    if (!newEntryText.trim() || !user?.$id) return;
+  const startEntry = () => {
+    setSubmissionError(null);
+    draft.start({ entryText: "" });
+  };
+
+  // The same immutable entry may appear on several filtered pages. Keep
+  // their reflection state in sync even when a list refetch fails.
+  const cacheReflection = useCallback((id: string, patch: ReflectionPatch) => {
+    if (!user?.$id) return;
+    queryClient.setQueriesData<JournalEntriesResponse>(
+      { queryKey: ["journal", "entries", user.$id] },
+      list => {
+        const target = list?.entries.find(row => row.id === id && row.generationStatus !== "complete");
+        if (!list || !target) return undefined;
+        return { ...list, entries: list.entries.map(row => row === target ? { ...row, ...patch } : row) };
+      },
+    );
+  }, [queryClient, user?.$id]);
+
+  const finishReflection = useCallback((
+    id: string, event: Extract<StreamEvent, { type: "done" }>, streamed: StreamedSections,
+  ) => {
+    const patch: ReflectionPatch = {
+      aiOutput: { call1: event.call1, call2: event.call2 },
+      ...(event.call2?.tags && { tags: Object.values(event.call2.tags).flat() }),
+      generationStatus: event.partial ? "partial" : "complete",
+    };
+    setActiveEntry(prev => prev?.id === id ? { ...prev, ...patch } : prev);
+    if (!event.partial) {
+      streamed.confirmed = patch;
+      cacheReflection(id, patch);
+    }
+    setGenerationError(event.partial ? { entryId: id, message: failedStagesMessage(event.failedStages) } : null);
+  }, [cacheReflection]);
+
+  const refreshEntries = useCallback(async (
+    id: string, interrupted: boolean, streamed?: StreamedSections, signal?: AbortSignal,
+  ) => {
+    if (!user?.$id) return;
+    const queryKey = ["journal", "entries", user.$id];
+    await queryClient.invalidateQueries({ queryKey });
+    if (signal?.aborted) return;
+
+    // A failed refetch leaves old data in the cache. Only current responses
+    // can say whether a disconnected request still owns the reflection.
+    const lists = queryClient.getQueriesData<JournalEntriesResponse>({
+      queryKey, type: "active",
+      predicate: query => !query.state.isInvalidated && query.state.status === "success",
+    });
+    let saved = lists.flatMap(([, list]) => list?.entries ?? []).find(entry => entry.id === id);
+    if (!saved && interrupted) {
+      try {
+        const response = verifyJournalResponse(await fetch(`/api/journal/entries/${id}`, {
+          cache: "no-store", signal, headers: await journalHeaders(user.$id),
+        }));
+        if (response.status === 404 && !signal?.aborted) {
+          setActiveEntry(prev => prev?.id === id ? null : prev);
+          return;
+        }
+        if (response.ok) saved = await response.json();
+      } catch { /* Keep the visible entry and any partial results while offline. */ }
+    }
+    if (signal?.aborted) return;
+    const recovered = saved;
+    if (recovered?.id === id && recovered.generationStatus === "complete") {
+      cacheReflection(id, { generationStatus: "complete", aiOutput: recovered.aiOutput, tags: recovered.tags });
+    } else if (streamed?.confirmed) {
+      // A list read begun before completion can still return a partial row.
+      cacheReflection(id, streamed.confirmed);
+    } else if (recovered?.id === id && recovered.generationStatus === "pending") {
+      setGenerationError(prev => prev?.entryId === id ? null : prev);
+    }
+    setActiveEntry(prev => {
+      if (prev?.id !== id || prev.generationStatus === "complete") return prev;
+      const delivered = streamed ?? prev.streamed;
+      if (recovered?.id !== id || !recovered.generationStatus) {
+        return interrupted ? { ...prev, generationStatus: "pending", statusUnknown: true, streamed: delivered } : prev;
+      }
+      if (recovered.generationStatus === "complete") return recovered;
+      const stored = recovered.aiOutput;
+      return {
+        ...recovered,
+        streamed: delivered,
+        aiOutput: {
+          call1: stored?.call1 ? { ...stored.call1, ...delivered?.call1 } : prev.aiOutput?.call1 ?? null,
+          call2: delivered?.call2 ?? stored?.call2 ?? prev.aiOutput?.call2 ?? null,
+        },
+      };
+    });
+  }, [queryClient, user?.$id, cacheReflection]);
+
+  useEffect(() => {
+    if (!pendingId) return;
+    const controller = new AbortController();
+    let checking = false;
+    const timer = window.setInterval(async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        await refreshEntries(pendingId, true, undefined, controller.signal);
+      } finally {
+        checking = false;
+      }
+    }, reflectionPollMs);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [pendingId, refreshEntries]);
+
+  const handleSubmitEntry = async () => {
+    if (!newEntryText.trim() || !user?.$id || isSubmitting) return;
 
     setIsSubmitting(true);
-    setStreamProgress({ stage: "call1a", message: "Creating entry..." });
+    setStreamProgress(null);
     setSubmissionError(null);
     setGenerationError(null);
-    setIsComposerOpen(false);
     let createdEntryId: string | null = null;
-    let shouldRefreshEntries = false;
+    let interrupted = false;
+    const streamed: StreamedSections = { call1: {} };
 
     try {
+      const { headers, draftId, confirm } = await draft.prepare();
       const response = await fetch("/api/journal/entries", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ entryText: newEntryText }),
+        headers,
+        body: JSON.stringify({ entryText: newEntryText, draftId }),
       });
 
-      await consumeJournalStream(response, (event) => {
+      await consumeJournalStream(response, streamed, (event) => {
+        if (!createdEntryId && event.type !== "entry_created") {
+          throw new Error(event.type === "error" ? event.message : "Please try saving again.");
+        }
         switch (event.type) {
           case "entry_created":
+            if (typeof event.entry?.id !== "string" || !event.entry.id.trim()) {
+              throw new Error("Please try saving again.");
+            }
             createdEntryId = event.entry.id;
-            shouldRefreshEntries = true;
+            confirm();
             setActiveEntry(event.entry);
-            setNewEntryText("");
+            if (event.replayed && event.entry.generationStatus === "complete") {
+              streamed.confirmed = { generationStatus: "complete", aiOutput: event.entry.aiOutput, tags: event.entry.tags };
+              cacheReflection(event.entry.id, streamed.confirmed);
+            } else if (!event.replayed) {
+              setStreamProgress({ entryId: event.entry.id, message: "Preparing your reflection…" });
+            }
             if (isMobile) setMobileDetailOpen(true);
             break;
 
           case "progress":
-            setStreamProgress({ stage: event.stage, message: event.message });
+            if (createdEntryId) setStreamProgress({ entryId: createdEntryId, message: event.message });
             break;
 
           case "call1a_complete":
-            setActiveEntry(prev => prev ? {
+            setActiveEntry(prev => prev?.id === createdEntryId ? {
               ...prev,
               aiOutput: {
                 call1: { ...event.call1a } as Call1Output,
                 call2: null
               }
-            } : null);
+            } : prev);
             break;
 
           case "call1b_complete":
-            setActiveEntry(prev => prev ? {
+            setActiveEntry(prev => prev?.id === createdEntryId ? {
               ...prev,
               aiOutput: {
                 call1: {
@@ -312,11 +469,11 @@ export default function JournalPage() {
                 } as Call1Output,
                 call2: prev.aiOutput?.call2 || null
               }
-            } : null);
+            } : prev);
             break;
 
           case "call1c_complete":
-            setActiveEntry(prev => prev ? {
+            setActiveEntry(prev => prev?.id === createdEntryId ? {
               ...prev,
               aiOutput: {
                 call1: {
@@ -325,17 +482,17 @@ export default function JournalPage() {
                 } as Call1Output,
                 call2: prev.aiOutput?.call2 || null
               }
-            } : null);
+            } : prev);
             break;
 
           case "call2_complete":
-            setActiveEntry(prev => prev ? {
+            setActiveEntry(prev => prev?.id === createdEntryId ? {
               ...prev,
               aiOutput: {
                 call1: prev.aiOutput?.call1 || null,
                 call2: event.call2
               }
-            } : null);
+            } : prev);
             break;
 
           case "call1b_error":
@@ -344,30 +501,14 @@ export default function JournalPage() {
             break;
 
           case "done":
-            setActiveEntry(prev => prev ? {
-              ...prev,
-              aiOutput: { call1: event.call1, call2: event.call2 },
-              tags: event.call2?.tags ? Object.values(event.call2.tags).flat() : prev.tags,
-              generationStatus: event.partial ? "partial" : "complete",
-            } : null);
-            if (createdEntryId) {
-              setGenerationError(
-                event.partial
-                  ? {
-                      entryId: createdEntryId,
-                      message: failedStagesMessage(event.failedStages),
-                    }
-                  : null
-              );
-            }
+            if (createdEntryId) finishReflection(createdEntryId, event, streamed);
             break;
 
           case "error":
-            shouldRefreshEntries = true;
-            setActiveEntry(prev => prev ? {
+            setActiveEntry(prev => prev?.id === createdEntryId ? {
               ...prev,
               generationStatus: "failed",
-            } : null);
+            } : prev);
             if (createdEntryId) {
               setGenerationError({
                 entryId: createdEntryId,
@@ -378,28 +519,24 @@ export default function JournalPage() {
         }
       });
     } catch (err) {
-      console.error("Failed to create entry:", err);
       const message =
         err instanceof Error ? err.message : "Failed to create journal entry";
       if (createdEntryId) {
-        shouldRefreshEntries = true;
-        setActiveEntry(prev => prev ? {
+        interrupted = true;
+        setActiveEntry(prev => prev?.id === createdEntryId ? {
           ...prev,
           generationStatus: "failed",
-        } : null);
+        } : prev);
         setGenerationError({ entryId: createdEntryId, message });
       } else {
         setSubmissionError(message);
-        setIsComposerOpen(true);
       }
     } finally {
-      if (shouldRefreshEntries) {
-        await queryClient.invalidateQueries({ queryKey: ["journal", "entries"] });
-      }
+      if (createdEntryId) await refreshEntries(createdEntryId, interrupted, streamed);
       setIsSubmitting(false);
       setStreamProgress(null);
     }
-  }, [newEntryText, user?.$id, queryClient, isMobile]);
+  };
 
   // Continue in chat handler
   const handleContinueInChat = useCallback(async (entryId: string) => {
@@ -419,21 +556,37 @@ export default function JournalPage() {
 
     setIsSubmitting(true);
     setReprocessingEntryId(entry.id);
-    setStreamProgress({ stage: "call1a", message: "Reprocessing entry..." });
+    setStreamProgress({ entryId: entry.id, message: "Reprocessing entry..." });
     setGenerationError(null);
     setActiveEntry({ ...entry, generationStatus: "pending" });
     if (isMobile) setMobileDetailOpen(true);
     const previousStatus = entry.generationStatus;
+    let interrupted = false;
+    const streamed: StreamedSections = { call1: {} };
 
     try {
-      const response = await requestReprocessEntry(entry.id);
-      await consumeJournalStream(response, (event) => {
+      const response = await requestReprocessEntry(entry.id, await journalHeaders(user.$id));
+      if (response.status === 409) {
+        const conflict = await response.clone().json().catch(() => null);
+        if (conflict?.generationStatus === "pending") {
+          cacheReflection(entry.id, { generationStatus: "pending" });
+          return;
+        }
+        const saved: JournalEntry | undefined = conflict?.entry;
+        if (conflict?.generationStatus === "complete" && saved?.id === entry.id && saved.generationStatus === "complete") {
+          streamed.confirmed = { generationStatus: "complete", aiOutput: saved.aiOutput, tags: saved.tags };
+          cacheReflection(entry.id, streamed.confirmed);
+          setActiveEntry(prev => prev?.id === entry.id ? saved : prev);
+          return;
+        }
+      }
+      await consumeJournalStream(response, streamed, (event) => {
         switch (event.type) {
           case "entry_created":
             break;
 
           case "progress":
-            setStreamProgress({ stage: event.stage, message: event.message });
+            setStreamProgress({ entryId: entry.id, message: event.message });
             break;
 
           case "call1a_complete":
@@ -488,20 +641,7 @@ export default function JournalPage() {
             break;
 
           case "done":
-            setActiveEntry(prev => prev?.id === entry.id ? {
-              ...prev,
-              aiOutput: { call1: event.call1, call2: event.call2 },
-              tags: event.call2?.tags ? Object.values(event.call2.tags).flat() : prev.tags,
-              generationStatus: event.partial ? "partial" : "complete",
-            } : prev);
-            setGenerationError(
-              event.partial
-                ? {
-                    entryId: entry.id,
-                    message: failedStagesMessage(event.failedStages),
-                  }
-                : null
-            );
+            finishReflection(entry.id, event, streamed);
             break;
 
           case "error":
@@ -514,7 +654,7 @@ export default function JournalPage() {
         }
       });
     } catch (err) {
-      console.error("Failed to reprocess entry:", err);
+      interrupted = true;
       setActiveEntry(prev => prev?.id === entry.id ? {
         ...prev,
         generationStatus: previousStatus,
@@ -527,12 +667,12 @@ export default function JournalPage() {
             : "AI processing failed. Please try again.",
       });
     } finally {
-      await queryClient.invalidateQueries({ queryKey: ["journal", "entries"] });
+      await refreshEntries(entry.id, interrupted, streamed);
       setIsSubmitting(false);
       setReprocessingEntryId(null);
       setStreamProgress(null);
     }
-  }, [user?.$id, queryClient, isMobile]);
+  }, [user?.$id, cacheReflection, finishReflection, refreshEntries, isMobile]);
 
   const handleDeleteEntry = useCallback(async () => {
     if (!pendingDeleteEntry || deletingEntryId) return;
@@ -602,28 +742,27 @@ export default function JournalPage() {
     }
 
     const activeGenerationFailed = hasGenerationFailure(activeEntry);
-    const activeGenerationMessage =
-      generationError?.entryId === activeEntry.id
-        ? generationError.message
-        : activeEntry.generationStatus === "partial"
-          ? "Some parts of the AI reflection did not finish generating. Your journal entry is still saved."
-          : "The AI reflection did not finish generating. Your journal entry is still saved.";
 
     return (
       <>
+        {pendingId && (
+          <p className="rounded-xl border bg-card p-4 text-sm" role="status">
+            {activeEntry.statusUnknown
+              ? "Your entry was saved. We couldn’t check the reflection yet. We’ll keep checking."
+              : "Your entry was saved. Your reflection is still in progress."}
+          </p>
+        )}
         {activeGenerationFailed && !streamProgress && (
           <Card className="status--warning">
             <CardContent className="pt-4">
               <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
                 <div>
-                  <p className="font-medium text-sm mb-1">
-                    {activeEntry.generationStatus === "partial"
-                      ? "AI Reflection Incomplete"
-                      : "AI Reflection Unavailable"}
+                  <p className="font-medium text-sm" role="alert">
+                    Your entry was saved. We couldn’t finish the reflection.
                   </p>
-                  <p className="text-xs opacity-90" role="alert">
-                    {activeGenerationMessage}
-                  </p>
+                  {generationError?.entryId === activeEntry.id && (
+                    <p className="mt-1 text-xs opacity-90">{generationError.message}</p>
+                  )}
                 </div>
                 <Button
                   variant="outline"
@@ -632,7 +771,7 @@ export default function JournalPage() {
                   onClick={() => handleReprocessEntry(activeEntry)}
                   disabled={isSubmitting}
                 >
-                  {isSubmitting ? (
+                  {reprocessingEntryId === activeEntry.id ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
                       Processing...
@@ -640,7 +779,7 @@ export default function JournalPage() {
                   ) : (
                     <>
                       <RefreshCw className="h-4 w-4" />
-                      Retry AI Reflection
+                      Retry reflection
                     </>
                   )}
                 </Button>
@@ -753,8 +892,10 @@ export default function JournalPage() {
     return <ProtectedView fallback={authFallback} />;
   }
 
+  const showMobileDetail = isMobile && !!activeEntry && mobileDetailOpen;
   return (
     <div className="flex flex-col min-h-[calc(100vh-var(--app-header-height))] bg-background">
+      {!showMobileDetail && <JournalRemovalWarning />}
       <main className="flex-1 container mx-auto px-4 sm:px-6 py-8 max-w-6xl">
         {/* Page Header */}
         <header className="mb-8">
@@ -763,29 +904,23 @@ export default function JournalPage() {
               <h1 className="text-3xl font-serif font-bold text-foreground mb-2">Personal Journal</h1>
               <p className="text-muted-foreground">Daily reflections with pastoral insight</p>
             </div>
-            <Button
-              onClick={() => setIsComposerOpen(true)}
-              disabled={isSubmitting}
-              className="gap-2 w-full sm:w-auto"
-            >
-              <Plus className="h-4 w-4" />
-              Write Today&apos;s Entry
-            </Button>
+            {!draft.available && (
+              <Button
+                onClick={startEntry}
+                disabled={isSubmitting}
+                className="gap-2 w-full sm:w-auto"
+              >
+                <Plus className="h-4 w-4" />
+                Write Today&apos;s Entry
+              </Button>
+            )}
           </div>
-        </header>
-
-        {submissionError && (
-          <div
-            className="status--warning mb-6 flex items-start gap-3 rounded-lg p-4"
-            role="alert"
-          >
-            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
-            <div>
-              <p className="text-sm font-medium">Journal entry was not saved</p>
-              <p className="mt-1 text-xs opacity-90">{submissionError}</p>
+          {draft.available && (
+            <div className="mt-4">
+              <JournalDraftPrompt draft={draft} title="Resume your journal entry?" />
             </div>
-          </div>
-        )}
+          )}
+        </header>
 
         {/* Dashboard Stats */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
@@ -870,27 +1005,28 @@ export default function JournalPage() {
                   <p className="text-sm text-muted-foreground mb-4 max-w-sm mx-auto">
                     Write about your day, struggles, or growth—get gentle, pastoral reflection to help you see your heart and grow in grace.
                   </p>
-                  <Button onClick={() => setIsComposerOpen(true)} variant="default">
-                    Start Your First Entry
-                  </Button>
+                  {!draft.available && (
+                    <Button onClick={startEntry} disabled={isSubmitting} variant="default">
+                      Start Your First Entry
+                    </Button>
+                  )}
                 </CardContent>
               </Card>
             ) : (
               <>
-                {data?.entries.map(entry => (
-                  <JournalEntryCard
-                    key={entry.id}
-                    entry={entry}
-                    isActive={activeEntry?.id === entry.id}
-                    onClick={() => handleEntryClick(entry)}
-                    onReprocess={
-                      hasGenerationFailure(entry)
-                        ? () => handleReprocessEntry(entry)
-                        : undefined
-                    }
-                    isReprocessing={reprocessingEntryId === entry.id}
-                  />
-                ))}
+                {data?.entries.map(row => {
+                  const entry = activeEntry?.id === row.id && activeEntry.generationStatus === "pending" ? activeEntry : row;
+                  return (
+                    <JournalEntryCard
+                      key={entry.id}
+                      entry={entry}
+                      isActive={activeEntry?.id === entry.id}
+                      onClick={() => handleEntryClick(entry)}
+                      onReprocess={hasGenerationFailure(entry) ? () => handleReprocessEntry(entry) : undefined}
+                      isReprocessing={reprocessingEntryId === entry.id}
+                    />
+                  );
+                })}
 
                 {/* Pagination */}
                 {data && data.totalPages > 1 && (
@@ -928,7 +1064,7 @@ export default function JournalPage() {
 
         {/* Mobile detail dialog */}
         {isMobile && (
-          <Dialog open={!!activeEntry && mobileDetailOpen} onOpenChange={setMobileDetailOpen}>
+          <Dialog open={showMobileDetail} onOpenChange={setMobileDetailOpen}>
             <DialogContent className="max-w-3xl w-[95vw] max-h-[90vh] overflow-y-auto rounded-2xl">
               <DialogHeader className="flex flex-row items-center justify-between space-y-0">
                 <DialogTitle className="font-serif text-xl">
@@ -938,6 +1074,7 @@ export default function JournalPage() {
                   Journal entry details and AI reflection.
                 </DialogDescription>
               </DialogHeader>
+              {showMobileDetail && <JournalRemovalWarning inline />}
               <div className="space-y-4">{renderDetailContent()}</div>
             </DialogContent>
           </Dialog>
@@ -1006,14 +1143,15 @@ export default function JournalPage() {
 
         {/* Composer Modal/Dialog */}
         <Dialog
-          open={isComposerOpen}
+          open={draft.editing}
           onOpenChange={(open) => {
-            if (!open && isSubmitting) return;
-            setIsComposerOpen(open);
-            if (!open) setNewEntryText("");
+            if (!open && !isSubmitting) draft.close();
           }}
         >
-          <DialogContent className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-2xl flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-h-[90dvh]">
+          <DialogContent
+            className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-2xl flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-h-[90dvh]"
+            onCloseAutoFocus={draft.focusResume}
+          >
             <DialogHeader className="shrink-0 space-y-4 px-5 pb-0 pt-5 pr-12 text-left sm:px-6 sm:pt-6 sm:pr-12">
               <DialogTitle className="font-serif">
                 New Journal Entry
@@ -1033,7 +1171,7 @@ export default function JournalPage() {
                 >
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                   <div>
-                    <p className="text-sm font-medium">Entry could not be saved</p>
+                    <p className="text-sm font-medium">We couldn’t confirm the save.</p>
                     <p className="mt-1 text-xs opacity-90">{submissionError}</p>
                   </div>
                 </div>
@@ -1043,10 +1181,11 @@ export default function JournalPage() {
                 placeholder="Write your journal entry..."
                 value={newEntryText}
                 onInput={handleJournalEntryInput}
-                onChange={(e) => setNewEntryText(e.target.value)}
+                onChange={(e) => draft.update({ entryText: e.target.value })}
                 className="min-h-[200px] max-h-[42dvh] resize-none overflow-y-hidden"
                 disabled={isSubmitting}
               />
+              <JournalDraftStatus draft={draft} disabled={isSubmitting} />
               <p className="mt-2 text-xs text-muted-foreground">
                 Tip: Reflect on what happened, how you responded, and what God
                 might be teaching you
@@ -1070,13 +1209,10 @@ export default function JournalPage() {
               <Button
                 variant="outline"
                 className="flex-1 sm:flex-none"
-                onClick={() => {
-                  setIsComposerOpen(false);
-                  setNewEntryText("");
-                }}
+                onClick={() => draft.close()}
                 disabled={isSubmitting}
               >
-                Cancel
+                Close
               </Button>
               <Button
                 className="flex-1 sm:flex-none"

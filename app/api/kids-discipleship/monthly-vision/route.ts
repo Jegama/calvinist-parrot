@@ -4,6 +4,9 @@
 // PATCH: Update current month's vision (reject if month already passed)
 
 import { NextResponse } from "next/server";
+import { z } from "zod";
+import { checkJournalScope, savePlanVersion } from "@/lib/journal-write";
+import { monthlyVisionFields } from "@/lib/plan-fields";
 import prisma from "@/lib/prisma";
 import { requireAuthenticatedUser } from "@/lib/auth";
 import { assertHouseholdAccess } from "@/lib/householdService";
@@ -143,6 +146,11 @@ export async function POST(request: Request) {
 
   const { userId, errorResponse } = await requireAuthenticatedUser();
   if (errorResponse) return errorResponse;
+  const mismatch = await checkJournalScope(request, userId);
+  if (mismatch) return mismatch;
+
+  const draftId = z.uuid().optional().safeParse(body.draftId);
+  if (!draftId.success) return NextResponse.json({ error: "Invalid draft identifier." }, { status: 400 });
 
   // Verify the child belongs to user's household
   const child = await prisma.prayerMember.findUnique({
@@ -174,37 +182,24 @@ export async function POST(request: Request) {
     );
   }
 
-  // Upsert the vision
-  const vision = await prisma.discipleshipMonthlyVision.upsert({
-    where: {
-      memberId_yearMonth: {
-        memberId,
-        yearMonth,
-      },
-    },
-    create: {
-      memberId,
-      yearMonth,
-      memoryVerse,
-      characterFocus,
-      competencyFocus,
-      emphasize,
-      watchFor,
-      encourage,
-      correct,
-      reviewNotes,
-    },
-    update: {
-      memoryVerse,
-      characterFocus,
-      competencyFocus,
-      emphasize,
-      watchFor,
-      encourage,
-      correct,
-      reviewNotes,
-    },
-  });
+  // A new draft must never turn into an edit of a partner's newer
+  // vision. Review notes and older callers retain their partial upsert.
+  const fields = { memoryVerse, characterFocus, competencyFocus, emphasize, watchFor, encourage, correct, reviewNotes };
+  const data = { memberId, yearMonth, ...fields };
+  const target = { id: draftId.data, memberId, yearMonth };
+  const vision = draftId.data
+    ? await savePlanVersion({
+        period: yearMonth,
+        fields: body,
+        write: prisma.discipleshipMonthlyVision.create({ data: { ...data, id: draftId.data } }),
+        read: () => prisma.discipleshipMonthlyVision.findUnique({ where: target }),
+      })
+    : await prisma.discipleshipMonthlyVision.upsert({
+        where: { memberId_yearMonth: { memberId, yearMonth } },
+        create: data,
+        update: fields,
+      });
+  if (vision instanceof Response) return vision;
 
   return NextResponse.json({
     vision: {
@@ -234,18 +229,20 @@ export async function PATCH(request: Request) {
 
   const { userId, errorResponse } = await requireAuthenticatedUser();
   if (errorResponse) return errorResponse;
+  const mismatch = await checkJournalScope(request, userId);
+  if (mismatch) return mismatch;
 
   // Get the vision and verify access
   const vision = await prisma.discipleshipMonthlyVision.findUnique({
     where: { id: visionId },
     include: {
       member: {
-        select: { spaceId: true },
+        select: { spaceId: true, isChild: true },
       },
     },
   });
 
-  if (!vision) {
+  if (!vision?.member.isChild) {
     return NextResponse.json({ error: "Vision not found" }, { status: 404 });
   }
 
@@ -263,29 +260,27 @@ export async function PATCH(request: Request) {
     );
   }
 
-  // Filter allowed update fields
-  const allowedFields = [
-    "memoryVerse",
-    "characterFocus",
-    "competencyFocus",
-    "emphasize",
-    "watchFor",
-    "encourage",
-    "correct",
-    "reviewNotes",
-  ];
-
+  const stale = body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== vision.updatedAt.toISOString();
   const filteredUpdates: Record<string, unknown> = {};
-  for (const key of allowedFields) {
+  for (const key of monthlyVisionFields) {
     if (key in updates) {
       filteredUpdates[key] = updates[key];
     }
   }
 
-  const updatedVision = await prisma.discipleshipMonthlyVision.update({
-    where: { id: visionId },
-    data: filteredUpdates,
+  const target = { id: vision.id, memberId: vision.memberId, yearMonth: vision.yearMonth };
+  const updatedVision = await savePlanVersion({
+    period: vision.yearMonth,
+    fields: filteredUpdates,
+    patch: true,
+    write: stale ? null : prisma.discipleshipMonthlyVision.update({
+      where: { ...target, updatedAt: vision.updatedAt },
+      data: filteredUpdates,
+    }),
+    read: request.headers.get("x-parrot-draft-retry") === "1"
+      ? () => prisma.discipleshipMonthlyVision.findUnique({ where: target }) : undefined,
   });
+  if (updatedVision instanceof Response) return updatedVision;
 
   return NextResponse.json({
     vision: {

@@ -23,6 +23,7 @@ interface JournalEntry {
     call2: Call2Output | null;
   } | null;
   generationStatus: JournalGenerationStatus;
+  statusUnknown?: boolean;
 }
 
 interface JournalEntryCardProps {
@@ -101,6 +102,11 @@ export function JournalEntryCard({ entry, isActive, onClick, onReprocess, isRepr
           {preview}
         </p>
         
+        {entry.generationStatus === "pending" && (
+          <p className="mt-1 text-xs text-muted-foreground">
+            {entry.statusUnknown ? "Checking reflection status…" : "Reflection in progress"}
+          </p>
+        )}
         {processingFailed && (
           <p className="text-xs status-text--warning mt-1 italic">
             {entry.generationStatus === "partial"

@@ -4,6 +4,9 @@
 // PATCH: Update current year's plan (reject if year already passed)
 
 import { NextResponse } from "next/server";
+import { z } from "zod";
+import { checkJournalScope, savePlanVersion } from "@/lib/journal-write";
+import { annualPlanFields } from "@/lib/plan-fields";
 import prisma from "@/lib/prisma";
 import { requireAuthenticatedUser } from "@/lib/auth";
 import { assertHouseholdAccess } from "@/lib/householdService";
@@ -111,6 +114,11 @@ export async function POST(request: Request) {
 
   const { userId, errorResponse } = await requireAuthenticatedUser();
   if (errorResponse) return errorResponse;
+  const mismatch = await checkJournalScope(request, userId);
+  if (mismatch) return mismatch;
+
+  const draftId = z.uuid().optional().safeParse(body.draftId);
+  if (!draftId.success) return NextResponse.json({ error: "Invalid draft identifier." }, { status: 400 });
 
   // Verify the child belongs to user's household
   const child = await prisma.prayerMember.findUnique({
@@ -132,23 +140,23 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
   }
 
-  // Create the annual plan
-  const plan = await prisma.discipleshipAnnualPlan.create({
-    data: {
-      memberId,
-      year,
-      characterGoal,
-      characterScripture,
-      characterAction,
-      competencyGoal,
-      competencyScripture,
-      competencyAction,
-      competencyType: competencyType || "PERSONAL",
-      blessingsPlan,
-      consequencesPlan,
-      themeVerse,
-    },
+  if (year < new Date().getFullYear()) {
+    return NextResponse.json({ error: "Cannot create past year plans" }, { status: 400 });
+  }
+
+  const fields = {
+    characterGoal, characterScripture, characterAction,
+    competencyGoal, competencyScripture, competencyAction, competencyType: competencyType || "PERSONAL",
+    blessingsPlan, consequencesPlan, themeVerse,
+  };
+  const target = { id: draftId.data, memberId, year };
+  const plan = await savePlanVersion({
+    period: year,
+    fields,
+    write: prisma.discipleshipAnnualPlan.create({ data: { ...target, ...fields } }),
+    read: draftId.data ? () => prisma.discipleshipAnnualPlan.findUnique({ where: target }) : undefined,
   });
+  if (plan instanceof Response) return plan;
 
   return NextResponse.json({ plan }, { status: 201 });
 }
@@ -171,18 +179,20 @@ export async function PATCH(request: Request) {
 
   const { userId, errorResponse } = await requireAuthenticatedUser();
   if (errorResponse) return errorResponse;
+  const mismatch = await checkJournalScope(request, userId);
+  if (mismatch) return mismatch;
 
   // Get the plan and verify access
   const plan = await prisma.discipleshipAnnualPlan.findUnique({
     where: { id: planId },
     include: {
       member: {
-        select: { spaceId: true },
+        select: { spaceId: true, isChild: true },
       },
     },
   });
 
-  if (!plan) {
+  if (!plan?.member.isChild) {
     return NextResponse.json({ error: "Plan not found" }, { status: 404 });
   }
 
@@ -202,31 +212,27 @@ export async function PATCH(request: Request) {
     );
   }
 
-  // Filter allowed update fields
-  const allowedFields = [
-    "characterGoal",
-    "characterScripture",
-    "characterAction",
-    "competencyGoal",
-    "competencyScripture",
-    "competencyAction",
-    "competencyType",
-    "blessingsPlan",
-    "consequencesPlan",
-    "themeVerse",
-  ];
-
+  const stale = body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== plan.updatedAt.toISOString();
   const filteredUpdates: Record<string, unknown> = {};
-  for (const key of allowedFields) {
+  for (const key of annualPlanFields) {
     if (key in updates) {
       filteredUpdates[key] = updates[key];
     }
   }
 
-  const updatedPlan = await prisma.discipleshipAnnualPlan.update({
-    where: { id: planId },
-    data: filteredUpdates,
+  const target = { id: plan.id, memberId: plan.memberId, year: plan.year };
+  const updatedPlan = await savePlanVersion({
+    period: plan.year,
+    fields: filteredUpdates,
+    patch: true,
+    write: stale ? null : prisma.discipleshipAnnualPlan.update({
+      where: { ...target, updatedAt: plan.updatedAt },
+      data: filteredUpdates,
+    }),
+    read: request.headers.get("x-parrot-draft-retry") === "1"
+      ? () => prisma.discipleshipAnnualPlan.findUnique({ where: target }) : undefined,
   });
+  if (updatedPlan instanceof Response) return updatedPlan;
 
   return NextResponse.json({ plan: updatedPlan });
 }

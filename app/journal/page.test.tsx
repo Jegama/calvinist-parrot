@@ -1,23 +1,602 @@
 // @vitest-environment jsdom
 
+import { webcrypto } from "node:crypto";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { journalResponses } from "@/tests/fixtures/journal-responses";
+import { accountDraftScope } from "@/lib/question-draft";
 import JournalPage from "./page";
 
-vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: { $id: "reader" } }) }));
-vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
+const session = { user: { $id: "reader" }, draftGeneration: null, refresh: async () => true };
+vi.mock("@/hooks/use-auth", () => ({ useAuth: () => session }));
+const viewport = vi.hoisted(() => ({ mobile: false }));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => viewport.mobile }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
 
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("crypto", webcrypto);
+});
+
 afterEach(() => {
+  viewport.mobile = false;
+  vi.useRealTimers();
+  window.sessionStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
+describe("Personal Journal draft recovery", () => {
+  const text = " A fictional journal entry.\n".repeat(60);
+  const editor = () => document.querySelector("textarea")!;
+  const waitForRefresh = (reads: number) => vi.waitFor(
+    () => expect(scopes).toHaveLength(reads + (detail ? 2 : 1)), { interval: 10 },
+  );
+  const click = (label: string, { expectRefresh = true } = {}) => act(async () => {
+    const button = Array.from(document.querySelectorAll("button")).find(b =>
+      b.textContent?.trim() === label && !b.closest('[aria-hidden="true"]')
+    );
+    expect(button, label).toBeDefined();
+    const requests = submit.mock.calls.length;
+    const reads = scopes.length;
+    button!.click();
+    if (label === "Save Entry" || label === "Retry reflection") {
+      // WebCrypto computes the account precondition asynchronously.
+      await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(requests + 1), { interval: 10 });
+      if (expectRefresh) await waitForRefresh(reads);
+    }
+  });
+  const write = (value = text) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor(), value);
+    editor().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const escape = () => act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  const stream = (...events: object[]) => new Response(events.map(event => JSON.stringify(event)).join("\n"));
+  const pending = {
+    id: "confirmed", entryDate: "2026-12-14", entryText: text, tags: [], generationStatus: "pending",
+  };
+  const progress = "Your entry was saved. Your reflection is still in progress.";
+  const poll = () => act(async () => {
+    const reads = scopes.length;
+    await vi.advanceTimersByTimeAsync(3000);
+    await waitForRefresh(reads);
+  });
+
+  let root: Root;
+  let client: QueryClient;
+  let container: HTMLDivElement;
+  let saved: object[];
+  let detail: object | undefined;
+  let offline: boolean;
+  let scopes: (string | null)[];
+  const submit = vi.fn<typeof fetch>();
+  const visit = () => act(async () => {
+    root.render(<QueryClientProvider client={client}><JournalPage /></QueryClientProvider>);
+  });
+
+  beforeEach(async () => {
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    saved = [];
+    detail = undefined;
+    offline = false;
+    scopes = [];
+    const entries = { entries: [], page: 1, totalPages: 0, total: 0 };
+    client.setQueryData(["journal", "entries", "reader", 1, "", []], entries);
+    client.setQueryData(["household", "status", "reader"], { hasHousehold: false });
+    client.setQueryData(["journal", "focus", "reader"], { entriesAnalyzed: 0 });
+    submit.mockReset();
+    vi.stubGlobal("fetch", (url: string, options?: RequestInit) => {
+      if (!options?.method) scopes.push(new Headers(options?.headers).get("x-parrot-draft-scope"));
+      if (url.startsWith("/api/journal/entries?")) {
+        if (offline) return Promise.reject(new Error("Offline"));
+        return Promise.resolve(Response.json({ ...entries, entries: saved }));
+      }
+      if (url === "/api/journal/entries/confirmed" && detail) {
+        if (detail instanceof Promise || detail instanceof Response) return Promise.resolve(detail);
+        return Promise.resolve(Response.json(detail));
+      }
+      return submit(url, options);
+    });
+    await visit();
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    client.clear();
+  });
+
+  it("keeps the exact long entry after Escape and a remount until deliberate discard", async () => {
+    await click("Start Your First Entry");
+    await write();
+    expect(text.length).toBe(1680);
+    await escape();
+    expect(editor()).toBeNull();
+    expect(container.textContent).toContain("Resume your journal entry?");
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Resume draft"));
+    await act(async () => root.render(null));
+    await visit();
+    await click("Resume draft");
+    expect(editor().value).toBe(text);
+    expect(document.activeElement).toBe(editor());
+    expect(document.body.textContent).toContain("Draft saved on this device");
+    await click("Discard draft");
+    await click("Keep editing");
+    expect(editor().value).toBe(text);
+    await click("Discard draft");
+    await click("Discard draft");
+    await click("Write Today's Entry");
+    expect(editor().value).toBe("");
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("makes local cleanup available inside the mobile details dialog immediately after saving", async () => {
+    viewport.mobile = true;
+    await visit();
+    await click("Write Today's Entry");
+    await write();
+    const blocked = vi.spyOn(Object.getPrototypeOf(window.sessionStorage), "removeItem").mockImplementation(() => {
+      throw new Error("Removal blocked");
+    });
+    const complete = { ...pending, generationStatus: "complete" };
+    saved = [complete];
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: complete, replayed: true }));
+    await click("Save Entry");
+    const detail = document.querySelector('[role="dialog"]')!;
+    expect(detail.textContent).toContain("Retry removal");
+    expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    blocked.mockRestore();
+    await click("Retry removal");
+    expect(detail.textContent).not.toContain("Retry removal");
+    expect(window.sessionStorage.length).toBe(0);
+    expect(submit).toHaveBeenCalledOnce();
+  });
+
+  it("retains the draft until a receipt and retries only the saved entry’s reflection", async () => {
+    await click("Write Today's Entry");
+    await write();
+    submit.mockRejectedValueOnce(new TypeError("Offline"));
+    await click("Save Entry", { expectRefresh: false });
+    expect(editor().value).toBe(text);
+    const body = JSON.parse(String(submit.mock.calls[0][1]?.body));
+    expect(body).toMatchObject({ draftId: expect.any(String), entryText: text });
+    submit.mockResolvedValueOnce(stream(
+      { type: "entry_created", entry: { id: body.draftId, entryText: text, entryDate: "2026-12-14", tags: [] } },
+      { type: "error", message: "Provider unavailable" },
+    ));
+    await click("Save Entry");
+    expect(JSON.parse(String(submit.mock.calls[1][1]?.body))).toEqual(body);
+    expect(editor()).toBeNull();
+    expect(container.textContent).toContain("Your entry was saved. We couldn’t finish the reflection.");
+    submit.mockResolvedValueOnce(stream({ type: "error", message: "Provider unavailable" }));
+    await click("Retry reflection");
+    expect(submit.mock.calls.map(([url]) => url)).toEqual([
+      "/api/journal/entries", "/api/journal/entries", `/api/journal/entries/${body.draftId}/reprocess`,
+    ]);
+    await click("Write Today's Entry");
+    expect(editor().value).toBe("");
+  });
+
+  it("warns on Escape when storage is full and keeps the editor usable", async () => {
+    vi.spyOn(Object.getPrototypeOf(window.sessionStorage), "setItem")
+      .mockImplementation(() => { throw new Error("quota"); });
+    await click("Write Today's Entry");
+    await write();
+    expect(document.body.textContent).toContain("We couldn’t save this draft. Keep this page open.");
+    await escape();
+    await click("Keep editing");
+    expect(editor().disabled).toBe(false);
+    expect(editor().value).toBe(text);
+    await escape();
+    await click("Discard draft");
+    expect(editor()).toBeNull();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each(["disconnect", "retry conflict"])("shows the persisted reflection after a %s", async scenario => {
+    await click("Write Today's Entry");
+    await write();
+    const entry = { id: "confirmed", entryDate: "2026-12-14", entryText: text, tags: [] };
+    const completed = {
+      ...entry, generationStatus: "complete",
+      aiOutput: { call1: { ...journalResponses.title, title: "Confirmed reflection" }, call2: null },
+    };
+    const disconnected = scenario === "disconnect";
+    saved = disconnected ? [completed] : [{ ...entry, generationStatus: "failed" }];
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry }));
+    await click("Save Entry");
+    if (!disconnected) {
+      saved = [];
+      detail = completed;
+      submit.mockResolvedValueOnce(Response.json({ error: "Already complete" }, { status: 409 }));
+      await click("Retry reflection");
+    }
+    expect(container.textContent).not.toContain("Retry reflection");
+    expect(container.textContent).not.toContain("We couldn’t finish the reflection");
+    expect(container.textContent).toContain("Confirmed reflection");
+    expect(submit.mock.calls.filter(([url]) => url === "/api/journal/entries")).toHaveLength(1);
+  });
+
+  it("combines saved partial guidance with the newer overview after a disconnect", async () => {
+    await click("Write Today's Entry");
+    await write();
+    const entry = { id: "confirmed", entryDate: "2026-12-14", entryText: text, tags: [] };
+    const overview = { ...journalResponses.title, title: "Most recent overview" };
+    saved = [{
+      ...entry, generationStatus: "partial",
+      aiOutput: { call1: { ...journalResponses.title, ...journalResponses.scripture, scripture: [], safetyFlags: ["URGENT_MEDICAL_EMERGENCY"] }, call2: null },
+    }];
+    submit.mockResolvedValueOnce(stream(
+      { type: "entry_created", entry },
+      { type: "call1a_complete", call1a: overview },
+      { type: "call1b_complete", call1b: journalResponses.heartReflection },
+    ));
+    await click("Save Entry");
+    expect(container.textContent).toContain("Possible medical emergency noted");
+    expect(container.textContent).toContain(overview.title);
+    expect(container.textContent).toContain(journalResponses.scripture.practicalNextSteps[0]);
+    expect(container.textContent).toContain(journalResponses.heartReflection.heartReflection[0]);
+    expect(container.textContent).toContain("Retry reflection");
+  });
+
+  it("checks a replayed pending entry outside the list until it completes", async () => {
+    await click("Write Today's Entry");
+    await write();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: pending, replayed: true }));
+    await click("Save Entry");
+    expect(container.textContent).toContain(progress);
+    expect(container.textContent).not.toContain("Retry reflection");
+    expect(editor()).toBeNull();
+    detail = {
+      ...pending, generationStatus: "complete",
+      aiOutput: { call1: { ...journalResponses.title, title: "Finished after replay" }, call2: null },
+    };
+    await poll();
+    expect(container.textContent).toContain("Finished after replay");
+    // Initial list, poll list, then the detail hidden by the filter.
+    const scope = await accountDraftScope("reader");
+    expect(scopes).toEqual([scope, scope, scope]);
+    expect(container.textContent).not.toContain(progress);
+    expect(container.textContent).not.toContain("Retry reflection");
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves newer streamed sections through a pending refresh and a partial result", async () => {
+    await click("Write Today's Entry");
+    await write();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    saved = [pending];
+    const title = "Overview before interruption";
+    submit.mockResolvedValueOnce(stream(
+      { type: "entry_created", entry: pending },
+      { type: "call1a_complete", call1a: { ...journalResponses.title, title } },
+    ));
+    await click("Save Entry");
+    expect(container.textContent).toContain(progress);
+    expect(container.textContent).not.toContain("Retry reflection");
+    await poll();
+    saved = [{
+      ...pending, generationStatus: "partial",
+      aiOutput: { call1: { ...journalResponses.title, ...journalResponses.scripture, scripture: [] }, call2: null },
+    }];
+    await poll();
+    expect(container.textContent).toContain(title);
+    expect(container.textContent).toContain(journalResponses.scripture.practicalNextSteps[0]);
+    expect(container.textContent).toContain("Retry reflection");
+    expect(container.textContent).not.toContain(progress);
+  });
+
+  it("waits after a busy retry and only offers retry again after a confirmed failure", async () => {
+    await click("Write Today's Entry");
+    await write();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const failed = { ...pending, generationStatus: "failed" };
+    saved = [failed];
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: failed, replayed: true }));
+    await click("Save Entry");
+    saved = [];
+    submit.mockResolvedValueOnce(Response.json({
+      error: "Reflection already in progress.", generationStatus: "pending",
+    }, { status: 409 }));
+    await click("Retry reflection");
+    expect(container.textContent).toContain(progress);
+    expect(container.textContent).not.toContain("Retry reflection");
+    detail = failed;
+    await poll();
+    expect(container.textContent).toContain("Retry reflection");
+    expect(container.textContent).not.toContain(progress);
+    expect(submit).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["complete", "pending"])("keeps a %s retry in the matching account’s cache when the list refresh fails", async generationStatus => {
+    const partial = { ...pending, generationStatus: "partial" };
+    const sibling = { ...partial, id: "sibling", entryText: "Another entry" };
+    const key = ["journal", "entries", "reader", 1, "", []];
+    const other = ["journal", "entries", "other", 1, "", []];
+    client.setQueryData(other, { entries: [partial] });
+    await click("Write Today's Entry");
+    await write();
+    saved = [partial, sibling];
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: partial, replayed: true }));
+    await click("Save Entry");
+    offline = true;
+    const done = { type: "done", call1: journalResponses.title, call2: null };
+    submit.mockResolvedValueOnce(generationStatus === "complete"
+      ? stream(done)
+      : Response.json({ generationStatus, error: "Reflection already in progress." }, { status: 409 }));
+    await click("Retry reflection");
+    expect(client.getQueryData(key)).toMatchObject({ entries: [{ ...partial, generationStatus }, sibling] });
+    expect(client.getQueryData(other)).toEqual({ entries: [partial] });
+    expect(container.textContent).not.toContain("Retry reflection");
+  });
+
+  it.each(["save", "replay", "retry", "already complete", "readback"])("keeps a confirmed reflection across cached lists and navigation (%s)", async scenario => {
+    const key = ["journal", "entries", "reader", 1, "", []];
+    const filtered = ["journal", "entries", "reader", 1, "other", []];
+    const partial = { ...pending, generationStatus: "partial" };
+    const complete = {
+      ...pending, generationStatus: "complete",
+      aiOutput: { call1: { ...journalResponses.title, title: "Confirmed once" }, call2: null },
+    };
+    const done = { type: "done", ...complete.aiOutput };
+    const replay = { type: "entry_created", entry: complete, replayed: true };
+    const receipt = { type: "entry_created", entry: pending };
+    const disconnectAfter = (...events: object[]) => new Response(new ReadableStream({
+      pull(controller) {
+        const event = events.shift();
+        if (event) controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n"));
+        else controller.error(new Error("Connection dropped after the last line"));
+      },
+    }, { highWaterMark: 0 }));
+
+    client.setQueryData(filtered, { entries: [partial] });
+    await click("Write Today's Entry");
+    await write();
+    saved = [partial];
+    if (scenario === "retry" || scenario === "already complete") {
+      submit.mockResolvedValueOnce(stream({ ...receipt, replayed: true, entry: partial }));
+      await click("Save Entry");
+      offline = true;
+      submit.mockResolvedValueOnce(scenario === "retry"
+        ? disconnectAfter(done)
+        : Response.json({ generationStatus: "complete", entry: complete }, { status: 409 }));
+      await click("Retry reflection");
+    } else {
+      if (scenario === "readback") saved = [complete];
+      submit.mockResolvedValueOnce(scenario === "save" ? disconnectAfter(receipt, done)
+        : scenario === "replay" ? disconnectAfter(replay) : stream(receipt));
+      await click("Save Entry");
+    }
+    expect(container.textContent).toContain("Confirmed once");
+    expect(container.textContent).not.toContain("We couldn’t check");
+    expect(container.textContent).not.toContain("Retry");
+    expect(client.getQueryData(key)).toMatchObject({ entries: [complete] });
+    expect(client.getQueryData(filtered)).toMatchObject({ entries: [complete] });
+    await act(async () => root.render(null));
+    await visit();
+    expect(container.textContent).not.toContain("Retry");
+  });
+
+  it("cancels a departed filter so its late partial response cannot revive Retry", async () => {
+    const partial = { ...pending, generationStatus: "partial" };
+    saved = [partial];
+    await click("Write Today's Entry");
+    await write();
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: partial, replayed: true }));
+    await click("Save Entry");
+
+    const search = (value: string) => act(async () => {
+      const input = container.querySelector("input")!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const transport = fetch;
+    const delayed = Promise.withResolvers<Response>();
+    let first: AbortSignal | null | undefined;
+    let requests = 0;
+    vi.stubGlobal("fetch", (url: string, options?: RequestInit) => {
+      if (url.includes("search=fictional") && ++requests === 1) {
+        first = options?.signal;
+        return delayed.promise;
+      }
+      return transport(url, options);
+    });
+    await search("fictional");
+    await vi.waitFor(() => expect(requests).toBe(1));
+    await search("");
+    const complete = { ...pending, generationStatus: "complete", aiOutput: { call1: journalResponses.title, call2: null } };
+    saved = [complete];
+    submit.mockResolvedValueOnce(Response.json({ generationStatus: "complete", entry: complete }, { status: 409 }));
+    await click("Retry reflection");
+    await act(async () => delayed.resolve(Response.json({ entries: [partial] })));
+    expect(first?.aborted).toBe(true);
+    await search("fictional");
+    await act(async () => {
+      await vi.waitFor(() => expect(requests).toBe(2));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(client.getQueryData(["journal", "entries", "reader", 1, "fictional", []])).toMatchObject({ entries: [complete] });
+    expect(container.textContent).not.toContain("Retry");
+  });
+
+  it.each(["save", "retry"])("keeps progress and reflection updates off a different completed entry during %s", async scenario => {
+    const selected = {
+      ...pending, id: "second", entryText: "The other entry", generationStatus: "complete",
+      aiOutput: {
+        call1: { ...journalResponses.title, title: "The selected reflection" },
+        call2: {
+          ...journalResponses.suggestedPrayerRequests,
+          suggestedPrayerRequests: [{ title: "The selected prayer", notes: "Remember this.", linkedScripture: null }],
+        },
+      },
+    };
+    const failed = { ...pending, generationStatus: "failed" };
+    saved = scenario === "save" ? [selected] : [selected, failed];
+    await act(async () => {
+      client.setQueryData(["journal", "entries", "reader", 1, "", []], { entries: saved });
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const send = (event: object) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n"));
+    await click("Write Today's Entry");
+    await write();
+    if (scenario === "retry") {
+      submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: failed, replayed: true }));
+      await click("Save Entry");
+    }
+    submit.mockResolvedValueOnce(new Response(new ReadableStream({ start(c) { controller = c; } })));
+    await click(scenario === "save" ? "Save Entry" : "Retry reflection", { expectRefresh: false });
+    if (scenario === "save") await act(async () => send({ type: "entry_created", entry: pending }));
+    await act(async () => container.querySelector<HTMLElement>("h3")!.click());
+    expect(container.textContent).toContain("The selected prayer");
+    const overview = { ...journalResponses.title, title: "Different reflection" };
+    await act(async () => {
+      send({ type: "progress", message: "Different progress" });
+      send({ type: "call1a_complete", call1a: overview });
+      send({ type: "call1b_complete", call1b: journalResponses.heartReflection });
+      send({ type: "call1c_complete", call1c: { ...journalResponses.scripture, scripture: [] } });
+      send({ type: "call2_complete", call2: { ...journalResponses.suggestedPrayerRequests, suggestedPrayerRequests: [] } });
+    });
+    expect(container.textContent).not.toContain("Different progress");
+    expect(container.textContent).not.toContain(overview.title);
+    expect(container.textContent).not.toContain(journalResponses.heartReflection.heartReflection[0]);
+    expect(container.textContent).not.toContain(journalResponses.scripture.practicalNextSteps[0]);
+    expect(container.textContent).toContain("The selected prayer");
+    const reads = scopes.length;
+    await act(async () => {
+      send({ type: "done", call1: overview, call2: null });
+      controller.close();
+      await waitForRefresh(reads);
+    });
+    expect(container.textContent).toContain(selected.entryText);
+    expect(container.textContent).toContain("The selected prayer");
+  });
+
+  it.each([true, false])("refreshes a pending entry after reload (opened %s)", async opened => {
+    await act(async () => root.render(null));
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    client.setQueryData(["journal", "entries", "reader", 1, "", []], { entries: [pending], page: 1, totalPages: 1, total: 1 });
+    await visit();
+    expect(container.textContent).toContain("Reflection in progress");
+    expect(container.textContent).not.toContain("Retry");
+    if (opened) {
+      await act(async () => container.querySelector<HTMLElement>("h3")!.click());
+      expect(container.textContent).toContain(progress);
+    }
+    saved = [{ ...pending, generationStatus: "failed" }];
+    await poll();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(container.textContent).toContain(opened ? "Retry reflection" : "Retry");
+    expect(container.textContent).not.toContain("Reflection in progress");
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("does not report a stale pending status or offer retry while the check is offline", async () => {
+    await click("Write Today's Entry");
+    await write();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: pending, replayed: true }));
+    await click("Save Entry");
+    detail = new Response(null, { status: 503 });
+    await poll();
+    expect(container.textContent).toContain("We couldn’t check the reflection yet");
+    expect(container.textContent).not.toContain(progress);
+    expect(container.textContent).not.toContain("Retry reflection");
+    detail = { ...pending, generationStatus: "partial" };
+    await poll();
+    expect(container.textContent).toContain("Retry reflection");
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a late detail check after selecting another entry", async () => {
+    await click("Write Today's Entry");
+    await write();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const other = { ...pending, id: "other", entryText: "The selected entry", generationStatus: "complete" };
+    saved = [other];
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: pending, replayed: true }));
+    await click("Save Entry");
+    const held = Promise.withResolvers<Response>();
+    detail = held.promise;
+    await poll();
+    await act(async () => container.querySelector<HTMLElement>("h3")!.click());
+    await act(async () => held.resolve(Response.json({ ...pending, generationStatus: "failed" })));
+    expect(container.textContent).not.toContain(text);
+    expect(container.textContent).not.toContain("Retry reflection");
+    expect(container.textContent).not.toContain(progress);
+  });
+
+  it("reuses the receipt after editing, reloading and undoing an accidental change", async () => {
+    await click("Write Today's Entry");
+    await write();
+    submit.mockRejectedValueOnce(new TypeError("Lost receipt"));
+    await click("Save Entry", { expectRefresh: false });
+    await write(text + "a");
+    await act(async () => root.render(null));
+    await visit();
+    await click("Resume draft");
+    await write();
+    submit.mockRejectedValueOnce(new TypeError("Lost receipt"));
+    await click("Save Entry", { expectRefresh: false });
+    expect(submit.mock.calls[1][1]?.body).toBe(submit.mock.calls[0][1]?.body);
+  });
+
+  it("keeps writing after a missing receipt and recognizes a replayed complete entry", async () => {
+    await click("Write Today's Entry");
+    await write();
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: {} }));
+    await click("Save Entry", { expectRefresh: false });
+    expect(editor().value).toBe(text);
+    expect(document.body.textContent).toContain("We couldn’t confirm the save.");
+    const { draftId } = JSON.parse(String(submit.mock.calls[0][1]?.body));
+    submit.mockResolvedValueOnce(stream({
+      type: "entry_created",
+      replayed: true,
+      entry: { id: draftId, entryText: text, entryDate: "2026-12-14", tags: [], generationStatus: "complete" },
+    }));
+    await click("Save Entry");
+    expect(editor()).toBeNull();
+    expect(container.textContent).toContain(text);
+    expect(container.textContent).not.toContain("Retry reflection");
+    expect(container.textContent).not.toContain("Resume draft");
+  });
+
+  it("keeps newer edits after a delayed receipt and sends them with a new ID only on Save", async () => {
+    const pending = Promise.withResolvers<Response>();
+    submit.mockReturnValueOnce(pending.promise);
+    await click("Write Today's Entry");
+    await write();
+    await click("Save Entry", { expectRefresh: false });
+    const { draftId } = JSON.parse(String(submit.mock.calls[0][1]?.body));
+    await act(async () => root.render(null));
+    await visit();
+    await click("Resume draft");
+    const revised = text + "An additional sentence.";
+    await write(revised);
+    await act(async () => pending.resolve(stream(
+      { type: "entry_created", entry: { id: draftId, entryText: text, entryDate: "2026-12-14", tags: [] } },
+      { type: "error", message: "Provider unavailable" },
+    )));
+    expect(editor().value).toBe(revised);
+    expect(submit).toHaveBeenCalledTimes(1);
+    submit.mockRejectedValueOnce(new TypeError("Offline"));
+    await click("Save Entry", { expectRefresh: false });
+    const second = JSON.parse(String(submit.mock.calls[1][1]?.body));
+    expect(second.entryText).toBe(revised);
+    expect(second.draftId).toEqual(expect.any(String));
+    expect(second.draftId).not.toBe(draftId);
+  });
+});
+
 it("keeps saved safety notices and prayer suggestions when a retry disconnects after the overview", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   const entry = {
     id: "partial", entryDate: "2026-11-20", entryText: "A saved entry.", tags: [],
@@ -46,7 +625,12 @@ it("keeps saved safety notices and prayer suggestions when a retry disconnects a
     await act(async () => root.render(<QueryClientProvider client={client}><JournalPage /></QueryClientProvider>));
     const retry = Array.from(container.querySelectorAll("button")).find(button => button.textContent?.trim() === "Retry");
     expect(retry).toBeDefined();
-    await act(async () => retry!.click());
+    await act(async () => {
+      retry!.click();
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(
+        expect.stringContaining("/api/journal/entries?"), expect.any(Object)
+      ), { interval: 10 });
+    });
     expect(container.textContent).toContain("Generation stopped before it finished");
     expect(container.textContent).toContain("Replayed overview");
     expect(container.textContent).toContain("Possible medical emergency noted");

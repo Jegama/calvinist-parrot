@@ -3,7 +3,10 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
+import { z } from "zod";
+import { JournalDraftPrompt, JournalDraftStatus, PastJournalDrafts, useJournalDraft } from "@/hooks/use-journal-draft";
+import { usePlanSave } from "./usePlanSave";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -19,27 +22,32 @@ import { cn } from "@/lib/utils";
 import { BibleVerse } from "@/components/BibleVerse";
 import { useVerseValidation } from "@/hooks/use-verse-validation";
 
-interface AnnualPlan {
+const annualFields = z.object({
+  characterGoal: z.string(),
+  characterScripture: z.string().nullable(),
+  characterAction: z.string().nullable(),
+  competencyGoal: z.string(),
+  competencyScripture: z.string().nullable(),
+  competencyAction: z.string().nullable(),
+  competencyType: z.enum(["PROFESSIONAL", "PERSONAL"]),
+  blessingsPlan: z.string().nullable(),
+  consequencesPlan: z.string().nullable(),
+  themeVerse: z.string().nullable(),
+});
+const annualDraft = annualFields.partial();
+
+type AnnualPlan = z.infer<typeof annualFields> & {
   id: string;
   year: number;
-  characterGoal: string;
-  characterScripture: string | null;
-  characterAction: string | null;
-  competencyGoal: string;
-  competencyScripture: string | null;
-  competencyAction: string | null;
-  competencyType: "PROFESSIONAL" | "PERSONAL";
-  blessingsPlan: string | null;
-  consequencesPlan: string | null;
-  themeVerse: string | null;
   createdAt: string;
   updatedAt: string;
-}
+};
 
 interface Props {
   userId: string;
   memberId: string;
   childName: string;
+  year?: number;
   scrollToAndEdit?: boolean;
   onScrollHandled?: () => void;
 }
@@ -52,44 +60,12 @@ async function fetchAnnualPlans(memberId: string) {
   return res.json();
 }
 
-async function createOrUpdatePlan(
-  memberId: string,
-  year: number,
-  data: Partial<AnnualPlan>,
-  planId?: string
-) {
-  if (planId) {
-    const res = await fetch("/api/kids-discipleship/annual-plan", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ planId, ...data }),
-    });
-    if (!res.ok) throw new Error("Failed to update plan");
-    return res.json();
-  } else {
-    const res = await fetch("/api/kids-discipleship/annual-plan", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ memberId, year, ...data }),
-    });
-    if (!res.ok) throw new Error("Failed to create plan");
-    return res.json();
-  }
-}
-
-export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit, onScrollHandled }: Props) {
-  const queryClient = useQueryClient();
-  const currentYear = new Date().getFullYear();
+export function AnnualPlanSection({ userId, memberId, childName, year, scrollToAndEdit, onScrollHandled }: Props) {
+  const currentYear = year ?? new Date().getFullYear();
+  const fieldId = (name: keyof z.infer<typeof annualFields>) => year === undefined ? name : `${name}-${year}`;
   const [showHistory, setShowHistory] = useState(false);
-  const [isEditing, setIsEditing] = useState(false);
-  const [formData, setFormData] = useState<Partial<AnnualPlan>>({});
   const cardRef = useRef<HTMLDivElement>(null);
-  // Track if we need to scroll when the component updates
-  const [shouldScrollOnMount, setShouldScrollOnMount] = useState(false);
-  // Track if we've already handled this scroll request (to prevent re-triggering)
-  const [hasHandledScroll, setHasHandledScroll] = useState(false);
-  // Track the previous scrollToAndEdit value to detect changes
-  const [prevScrollToAndEdit, setPrevScrollToAndEdit] = useState(false);
+  const handledScroll = useRef(false);
 
   const { data, isLoading } = useQuery({
     queryKey: ["kids-discipleship", "annual-plan", memberId],
@@ -100,50 +76,30 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
   const childData = data?.children?.find((c: { memberId: string }) => c.memberId === memberId);
   const plans: AnnualPlan[] = childData?.plans || [];
   const currentPlan = plans.find((p) => p.year === currentYear);
-  const pastPlans = plans.filter((p) => p.year < currentYear);
+  // The December shortcut opens a separate editor alongside this year’s plan.
+  const pastPlans = year === undefined ? plans.filter((p) => p.year < currentYear) : [];
   // Get most recent past plan (last year) for pre-filling
   const previousYearPlan = pastPlans.length > 0 ? pastPlans[0] : null;
 
-  // Handle scroll to and edit when triggered from parent (using render-time state sync pattern)
-  if (scrollToAndEdit !== prevScrollToAndEdit) {
-    setPrevScrollToAndEdit(scrollToAndEdit ?? false);
-    if (scrollToAndEdit) {
-      setHasHandledScroll(false); // Reset for new scroll request
+  const draft = useJournalDraft({ userId, memberId, period: currentYear, kind: "annual", schema: annualDraft });
+  const { editing: isEditing, fields: formData = {}, update: setFormData } = draft;
+  const mutation = usePlanSave(draft, userId, memberId, currentYear, currentPlan);
+
+  // A shortcut must leave an active editor or recovery prompt intact.
+  useEffect(() => {
+    if (!scrollToAndEdit) {
+      handledScroll.current = false;
+      return;
     }
-  }
-
-  // Process scroll request when data is ready and we haven't handled it yet
-  if (scrollToAndEdit && !isLoading && !hasHandledScroll && !isEditing) {
-    setHasHandledScroll(true);
-    setFormData(currentPlan || {});
-    setIsEditing(true);
-    setShouldScrollOnMount(true);
-  }
-
-  // Callback ref that scrolls when the element is available
-  const scrollRef = (node: HTMLDivElement | null) => {
-    cardRef.current = node;
-    if (node && shouldScrollOnMount) {
-      node.scrollIntoView({ behavior: "smooth", block: "start" });
-      setShouldScrollOnMount(false);
-      onScrollHandled?.();
+    if (isLoading || handledScroll.current) return;
+    handledScroll.current = true;
+    cardRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    if (!isEditing && !draft.available) {
+      draft.start(annualDraft.parse(currentPlan ?? {}), currentPlan
+        ? { id: currentPlan.id, updatedAt: currentPlan.updatedAt } : null);
     }
-  };
-
-  const mutation = useMutation({
-    mutationFn: (params: { data: Partial<AnnualPlan>; planId?: string }) =>
-      createOrUpdatePlan(memberId, currentYear, params.data, params.planId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: ["kids-discipleship", "annual-plan", memberId],
-      });
-      // Invalidate progression state to show next section
-      queryClient.invalidateQueries({
-        queryKey: ["kids-discipleship", "progression", userId, memberId],
-      });
-      setIsEditing(false);
-    },
-  });
+    onScrollHandled?.();
+  }, [scrollToAndEdit, isLoading, isEditing, draft, currentPlan, onScrollHandled]);
 
   // Verse validation
   const { verseErrors, validateField, clearErrors, hasErrors } = useVerseValidation();
@@ -158,32 +114,10 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
   }, [formData.characterScripture, formData.competencyScripture, formData.themeVerse, isEditing, validateField]);
 
   const startEditing = () => {
-    // If no current plan but we have a previous year, pre-fill from it
-    if (!currentPlan && previousYearPlan) {
-      setFormData({
-        characterGoal: previousYearPlan.characterGoal,
-        characterScripture: previousYearPlan.characterScripture,
-        characterAction: previousYearPlan.characterAction,
-        competencyGoal: previousYearPlan.competencyGoal,
-        competencyScripture: previousYearPlan.competencyScripture,
-        competencyAction: previousYearPlan.competencyAction,
-        competencyType: previousYearPlan.competencyType,
-        blessingsPlan: previousYearPlan.blessingsPlan,
-        consequencesPlan: previousYearPlan.consequencesPlan,
-        themeVerse: previousYearPlan.themeVerse,
-      });
-    } else {
-      setFormData(currentPlan || {});
-    }
+    mutation.reset();
     clearErrors();
-    setIsEditing(true);
-  };
-
-  const handleSave = () => {
-    mutation.mutate({
-      data: formData,
-      planId: currentPlan?.id,
-    });
+    draft.start(annualDraft.parse(currentPlan ?? previousYearPlan ?? {}), currentPlan
+      ? { id: currentPlan.id, updatedAt: currentPlan.updatedAt } : null);
   };
 
   if (isLoading) {
@@ -200,19 +134,19 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
   }
 
   return (
-    <Card ref={scrollRef}>
+    <Card ref={cardRef}>
       <CardHeader>
         <div className="flex items-start justify-between">
           <div>
             <CardTitle className="flex items-center gap-2">
               <Target className="h-5 w-5 text-accent" />
-              Annual Plan for {childName}
+              {year !== undefined && `${year} `}Annual Plan for {childName}
             </CardTitle>
             <CardDescription className="mt-1">
               Year: {currentYear}
             </CardDescription>
           </div>
-          {!isEditing && (
+          {!isEditing && !draft.available && (
             <Button variant="outline" size="sm" onClick={startEditing}>
               {currentPlan ? "Edit" : "Create Plan"}
             </Button>
@@ -221,10 +155,13 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
       </CardHeader>
 
       <CardContent className="space-y-6">
+        {year === undefined && (
+          <PastJournalDrafts kind="annual" userId={userId} memberId={memberId} period={currentYear}
+            schema={annualDraft} title={period => `${childName}’s ${period} plan draft`} />
+        )}
+        <JournalDraftPrompt draft={draft} title={`Resume ${childName}’s ${currentYear} plan?`} />
         {isEditing ? (
-          // Edit Form
-          <div className="space-y-6">
-            
+          <fieldset aria-label={`${childName}’s ${currentYear} plan`} className="min-w-0 space-y-6" disabled={mutation.isPending}>
             <div className="grid gap-6 sm:grid-cols-2">
               {/* Character Focus Form - Primary (Deep Blue) */}
               <div className="flex flex-col p-5 rounded-xl border border-primary/20 bg-primary/5 shadow-xs gap-4">
@@ -235,9 +172,9 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
                 
                 <div className="space-y-3">
                   <div>
-                    <Label htmlFor="characterGoal" className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Goal</Label>
+                    <Label htmlFor={fieldId("characterGoal")} className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Goal</Label>
                     <Input
-                      id="characterGoal"
+                      id={fieldId("characterGoal")}
                       placeholder="e.g., Patience"
                       value={formData.characterGoal || ""}
                       onChange={(e) => setFormData({ ...formData, characterGoal: e.target.value })}
@@ -245,9 +182,9 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
                     />
                   </div>
                   <div>
-                    <Label htmlFor="characterScripture" className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Scripture Reference</Label>
+                    <Label htmlFor={fieldId("characterScripture")} className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Scripture Reference</Label>
                     <Input
-                      id="characterScripture"
+                      id={fieldId("characterScripture")}
                       placeholder="e.g., Ephesians 6:1"
                       value={formData.characterScripture || ""}
                       onChange={(e) => setFormData({ ...formData, characterScripture: e.target.value })}
@@ -258,9 +195,9 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
                     )}
                   </div>
                   <div>
-                    <Label htmlFor="characterAction" className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Observable Action</Label>
+                    <Label htmlFor={fieldId("characterAction")} className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Observable Action</Label>
                     <Input
-                      id="characterAction"
+                      id={fieldId("characterAction")}
                       placeholder="e.g., Stopping when saying no"
                       value={formData.characterAction || ""}
                       onChange={(e) => setFormData({ ...formData, characterAction: e.target.value })}
@@ -282,9 +219,9 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
                 
                 <div className="space-y-3">
                   <div>
-                    <Label htmlFor="competencyGoal" className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Goal</Label>
+                    <Label htmlFor={fieldId("competencyGoal")} className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Goal</Label>
                     <Input
-                      id="competencyGoal"
+                      id={fieldId("competencyGoal")}
                       placeholder="e.g., Sleep Schedule"
                       value={formData.competencyGoal || ""}
                       onChange={(e) => setFormData({ ...formData, competencyGoal: e.target.value })}
@@ -292,12 +229,12 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
                     />
                   </div>
                   <div>
-                    <Label htmlFor="competencyType" className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Type</Label>
+                    <Label htmlFor={fieldId("competencyType")} className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Type</Label>
                     <Select
                       value={formData.competencyType || "PERSONAL"}
                       onValueChange={(v) => setFormData({ ...formData, competencyType: v as "PROFESSIONAL" | "PERSONAL" })}
                     >
-                      <SelectTrigger className="bg-input-bg">
+                      <SelectTrigger id={fieldId("competencyType")} className="bg-input-bg">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -308,9 +245,9 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                        <Label htmlFor="competencyScripture" className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Scripture Reference</Label>
+                        <Label htmlFor={fieldId("competencyScripture")} className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Scripture Reference</Label>
                         <Input
-                        id="competencyScripture"
+                        id={fieldId("competencyScripture")}
                         placeholder="e.g., 1 Corinthians 14:40"
                         value={formData.competencyScripture || ""}
                         onChange={(e) => setFormData({ ...formData, competencyScripture: e.target.value })}
@@ -321,9 +258,9 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
                         )}
                     </div>
                     <div>
-                        <Label htmlFor="competencyAction" className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Observable Action</Label>
+                        <Label htmlFor={fieldId("competencyAction")} className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Observable Action</Label>
                         <Input
-                        id="competencyAction"
+                        id={fieldId("competencyAction")}
                         placeholder="e.g., Having a schedule"
                         value={formData.competencyAction || ""}
                         onChange={(e) => setFormData({ ...formData, competencyAction: e.target.value })}
@@ -347,9 +284,9 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
                 </div>
                 
                 <div>
-                    <Label htmlFor="blessingsPlan" className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">How will we celebrate obedience?</Label>
+                    <Label htmlFor={fieldId("blessingsPlan")} className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">How will we celebrate obedience?</Label>
                     <Textarea
-                    id="blessingsPlan"
+                    id={fieldId("blessingsPlan")}
                     placeholder="e.g., Telling him he did great and our sanity"
                     value={formData.blessingsPlan || ""}
                     onChange={(e) => setFormData({ ...formData, blessingsPlan: e.target.value })}
@@ -370,9 +307,9 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
                 </div>
                 
                 <div>
-                    <Label htmlFor="consequencesPlan" className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Response to rebellion?</Label>
+                    <Label htmlFor={fieldId("consequencesPlan")} className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5 block">Response to rebellion?</Label>
                     <Textarea
-                    id="consequencesPlan"
+                    id={fieldId("consequencesPlan")}
                     placeholder="e.g., Firm No"
                     value={formData.consequencesPlan || ""}
                     onChange={(e) => setFormData({ ...formData, consequencesPlan: e.target.value })}
@@ -388,12 +325,12 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
 
             {/* Theme Verse */}
             <div className="p-5 rounded-xl border bg-card/50 following-child:mt-3">
-              <Label htmlFor="themeVerse" className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+              <Label htmlFor={fieldId("themeVerse")} className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">
                 <ScrollText className="h-4 w-4" />
                 Theme Verse Reference (Optional)
               </Label>
               <Input
-                id="themeVerse"
+                id={fieldId("themeVerse")}
                 placeholder="e.g., Proverbs 22:6"
                 value={formData.themeVerse || ""}
                 onChange={(e) => setFormData({ ...formData, themeVerse: e.target.value })}
@@ -404,26 +341,21 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
               )}
             </div>
 
-            {/* Save/Cancel */}
+            {/* Preserve the draft on close. Only explicit discard or confirmed save clears it. */}
             <div className="flex flex-col gap-2 pt-2">
+              <JournalDraftStatus draft={draft} disabled={mutation.isPending} />
+              {mutation.message && <p role="alert" className="text-sm text-destructive">{mutation.message}</p>}
               <div className="flex gap-2">
-                <Button onClick={handleSave} disabled={mutation.isPending || !formData.characterGoal || !formData.competencyGoal || hasErrors} className="w-full sm:w-auto">
+                <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || mutation.conflict || !formData.characterGoal || !formData.competencyGoal || hasErrors} className="w-full sm:w-auto">
                   <Save className="h-4 w-4 mr-2" />
-                  {mutation.isPending ? "Saving..." : "Save Plan"}
+                  {mutation.isPending ? "Saving..." : year === undefined ? "Save Plan" : `Save ${year} Plan`}
                 </Button>
-                <Button variant="outline" onClick={() => setIsEditing(false)} className="w-full sm:w-auto">
-                  Cancel
+                <Button variant="outline" onClick={draft.close} className="w-full sm:w-auto">
+                  {draft.dirty ? "Close" : "Cancel"}
                 </Button>
               </div>
-              {mutation.isError && (
-                <p className="text-sm text-destructive">
-                  {mutation.error instanceof Error
-                    ? mutation.error.message
-                    : "Failed to save plan. Please try again."}
-                </p>
-              )}
             </div>
-          </div>
+          </fieldset>
         ) : currentPlan ? (
           // Display current plan
           <div className="space-y-4">
@@ -521,9 +453,11 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
               <p className="text-sm text-muted-foreground">
                 Here&apos;s what you focused on in {previousYearPlan.year}. Review and adjust as needed for the new year.
               </p>
-              <Button variant="default" className="mt-3" onClick={startEditing}>
-                Review &amp; Update Plan
-              </Button>
+              {!draft.available && (
+                <Button variant="default" className="mt-3" onClick={startEditing}>
+                  Review &amp; Update Plan
+                </Button>
+              )}
             </div>
 
             {/* Show previous year's content as reference */}
@@ -612,10 +546,12 @@ export function AnnualPlanSection({ userId, memberId, childName, scrollToAndEdit
               We encourage you to set aside 20–40 minutes with your spouse to prayerfully discuss
               and create this plan together. Unity in parenting goals is a powerful blessing for your child.
             </p>
-            <Button variant="outline" className="mt-2" onClick={startEditing}>
-              <Plus className="h-4 w-4 mr-2" />
-              Create Plan
-            </Button>
+            {!draft.available && (
+              <Button variant="outline" className="mt-2" onClick={startEditing}>
+                <Plus className="h-4 w-4 mr-2" />
+                Create Plan
+              </Button>
+            )}
           </div>
         )}
 

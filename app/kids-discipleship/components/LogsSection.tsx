@@ -4,7 +4,10 @@
 
 import { useState, useCallback, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { z } from "zod";
 import { useAutoGrowingTextarea } from "@/hooks/use-auto-growing-textarea";
+import { JournalDraftPrompt, JournalDraftStatus, useJournalDraft } from "@/hooks/use-journal-draft";
+import { journalHeaders, verifyJournalResponse } from "@/lib/journal-draft";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
@@ -14,6 +17,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -40,15 +44,31 @@ import {
 } from "lucide-react";
 import { BibleVerse } from "@/components/BibleVerse";
 import type { KidsCall1Output, KidsCall2Output } from "@/lib/prompts/kids-discipleship";
+import type { JournalGenerationStatus } from "@/types/journal";
+
+const logDraftSchema = z.object({
+  category: z.enum(["NURTURE", "ADMONITION"]),
+  entryText: z.string(),
+  gospelConnection: z.string(),
+});
+
+const emptyLog: z.infer<typeof logDraftSchema> = {
+  category: "NURTURE",
+  entryText: "",
+  gospelConnection: "",
+};
 
 interface LogEntry {
   id: string;
+  revision?: string;
   entryDate: string;
   entryText: string;
   category: "NURTURE" | "ADMONITION";
   gospelConnection: string | null;
   tags: string[];
   createdAt: string;
+  generationStatus?: JournalGenerationStatus;
+  statusUnknown?: boolean;
   aiOutput: {
     call1: KidsCall1Output | null;
     call2: KidsCall2Output | null;
@@ -59,6 +79,7 @@ interface Props {
   userId: string;
   memberId: string;
   childName: string;
+  recoveryOnly?: boolean;
 }
 
 interface LogsResponse {
@@ -71,7 +92,7 @@ interface LogsResponse {
 
 // Streaming event types
 type StreamEvent =
-  | { type: "entry_created"; entry: Partial<LogEntry> & { gospelConnection?: string | null } }
+  | { type: "entry_created"; entry: Partial<LogEntry>; replayed?: boolean }
   | { type: "progress"; stage: string; message: string }
   | { type: "call1_complete"; call1: KidsCall1Output }
   | { type: "call2_complete"; call2: KidsCall2Output }
@@ -101,7 +122,7 @@ async function consumeLogStream(
 
     const event = JSON.parse(line) as StreamEvent;
     onEvent(event);
-    if (event.type === "done" || event.type === "error") {
+    if (event.type === "done" || event.type === "error" || (event.type === "entry_created" && event.replayed)) {
       receivedTerminalEvent = true;
     }
   };
@@ -124,19 +145,59 @@ async function consumeLogStream(
   }
 }
 
-async function fetchLogs(memberId: string): Promise<LogsResponse> {
-  const params = new URLSearchParams({ memberId });
-  const res = await fetch(`/api/kids-discipleship/logs?${params}`);
-  if (!res.ok) throw new Error("Failed to fetch logs");
-  return res.json();
+function sameRevision(left: LogEntry, right: LogEntry) {
+  return left.id === right.id && (left.revision ?? left.id) === (right.revision ?? right.id)
+    && left.entryText === right.entryText && left.category === right.category
+    && left.gospelConnection === right.gospelConnection;
 }
 
-export function LogsSection({ userId, memberId, childName }: Props) {
+function keepCheckpoints(saved: LogEntry, previous?: LogEntry): LogEntry {
+  // A poll can land between a streamed stage and its durable checkpoint.
+  // Never carry a previous revision's output over a household edit.
+  if (!previous?.aiOutput || !sameRevision(saved, previous)) return saved;
+  if (previous.generationStatus === "complete" && saved.generationStatus !== "complete") return previous;
+  if (saved.aiOutput?.call2) return saved;
+  return {
+    ...saved,
+    aiOutput: {
+      call1: saved.aiOutput?.call1 ?? previous.aiOutput.call1,
+      call2: saved.aiOutput?.call2 ?? previous.aiOutput.call2,
+    },
+  };
+}
+
+async function fetchLogs(memberId: string, headers: HeadersInit, previous: LogEntry[], signal: AbortSignal): Promise<LogsResponse> {
+  const params = new URLSearchParams({ memberId });
+  const res = await fetch(`/api/kids-discipleship/logs?${params}`, { headers, signal }).then(verifyJournalResponse);
+  if (!res.ok) throw new Error("Failed to fetch logs");
+  const page: LogsResponse = await res.json();
+  const logs = page.logs.map(log => keepCheckpoints(log, previous.find(item => item.id === log.id)));
+  // A pending reflection can drop out of the first page when a partner
+  // saves another log. Resolve that exact record until its run finishes.
+  for (const pending of previous) {
+    if (pending.generationStatus !== "pending" || logs.some(log => log.id === pending.id)) continue;
+    try {
+      const detail = await fetch(`/api/kids-discipleship/logs/${pending.id}`, { headers, signal }).then(verifyJournalResponse);
+      if (detail.status === 404 || detail.status === 403) continue;
+      const saved = detail.ok && (await detail.json()).log;
+      if (saved?.id === pending.id && saved.generationStatus) {
+        logs.push(keepCheckpoints(saved, pending));
+        continue;
+      }
+    } catch { /* A lost status check is not a failed reflection. */ }
+    logs.push({ ...pending, statusUnknown: true });
+  }
+  return { ...page, logs };
+}
+
+export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props) {
   const queryClient = useQueryClient();
-  const [isComposerOpen, setIsComposerOpen] = useState(false);
-  const [selectedCategory, setSelectedCategory] = useState<"NURTURE" | "ADMONITION">("NURTURE");
-  const [entryText, setEntryText] = useState("");
-  const [gospelConnection, setGospelConnection] = useState("");
+  const draft = useJournalDraft({ userId, memberId, kind: "log", schema: logDraftSchema });
+  const fields = draft.fields ?? emptyLog;
+  const { category: selectedCategory, entryText, gospelConnection } = fields;
+  const chooseCategory = (category: LogEntry["category"]) => {
+    if (category !== selectedCategory) draft.update({ ...fields, category });
+  };
   const {
     textareaRef: entryTextareaRef,
     handleInput: handleEntryInput,
@@ -144,7 +205,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
     minHeight: 128,
     maxHeight: 420,
     maxViewportRatio: 0.34,
-    enabled: isComposerOpen,
+    enabled: draft.editing,
   });
   const {
     textareaRef: gospelConnectionTextareaRef,
@@ -153,11 +214,11 @@ export function LogsSection({ userId, memberId, childName }: Props) {
     minHeight: 80,
     maxHeight: 240,
     maxViewportRatio: 0.2,
-    enabled: isComposerOpen,
+    enabled: draft.editing,
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [streamProgress, setStreamProgress] = useState<string | null>(null);
-  const [newLogEntry, setNewLogEntry] = useState<LogEntry | null>(null);
+  const [streamedLog, setStreamedLog] = useState<LogEntry | null>(null);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [retryingLogId, setRetryingLogId] = useState<string | null>(null);
   const [retryProgress, setRetryProgress] = useState<{
@@ -176,41 +237,75 @@ export function LogsSection({ userId, memberId, childName }: Props) {
 
   const PAGE_SIZE = 5;
 
-  // Fetch all logs once, filter client-side to avoid extra network calls
-  const { data, isLoading } = useQuery({
-    queryKey: ["kids-discipleship", "logs", memberId],
-    queryFn: () => fetchLogs(memberId),
+  // Parents can share a child, but a newly verified account must not
+  // inherit another account's pending rows while its own list loads.
+  const logsKey = useMemo(() => ["kids-discipleship", "logs", memberId, userId], [memberId, userId]);
+  const { data, isLoading, isRefetchError } = useQuery({
+    queryKey: logsKey,
+    queryFn: async ({ signal }) => fetchLogs(
+      memberId, await journalHeaders(userId),
+      queryClient.getQueryData<LogsResponse>(logsKey)?.logs ?? [], signal,
+    ),
     enabled: !!userId && !!memberId,
+    refetchInterval: query => query.state.data?.logs.some(log => log.generationStatus === "pending") ? 3000 : false,
   });
 
+  // A disconnected stream can miss stages already stored for this log.
+  const savedLog = data?.logs.find(log => log.id === streamedLog?.id);
+  const newLogEntry = savedLog
+    ? keepCheckpoints(savedLog, streamedLog ?? undefined)
+    : streamedLog?.generationStatus === "pending" ? null : streamedLog;
+
+  const reconcileReflection = useCallback((entry: LogEntry, status: "pending" | "complete") => {
+    // Record the observed outcome before refetching. The list can still be
+    // pending after done, or a disconnected retry may have finished elsewhere.
+    if (!queryClient.getQueryState(logsKey)) return;
+    // Hand off the pending card to the query. If its detail is deleted or
+    // access is removed, don't fall back to displaying the old stream.
+    const reconcile = (current: LogEntry): LogEntry => {
+      if (!sameRevision(current, entry) || current.generationStatus === "complete") return current;
+      return status === "pending" ? { ...current, generationStatus: status }
+        : { ...current, tags: entry.tags, aiOutput: entry.aiOutput, generationStatus: status, statusUnknown: false };
+    };
+    setStreamedLog(current => current ? reconcile(current) : current);
+    queryClient.setQueryData<LogsResponse>(logsKey, previous => {
+      const page = previous ?? { logs: [], page: 1, limit: 20, total: 0, totalPages: 0 };
+      const present = page.logs.find(log => log.id === entry.id);
+      const next = reconcile(present ?? entry);
+      if (next === present) return previous;
+      return {
+        ...page,
+        logs: present ? page.logs.map(log => log === present ? next : log) : [next, ...page.logs],
+      };
+    });
+  }, [logsKey, queryClient]);
+
   const updateVisibleLog = useCallback(
-    (logId: string, update: (entry: LogEntry) => LogEntry) => {
-      setNewLogEntry((current) =>
-        current?.id === logId ? update(current) : current
-      );
+    (source: LogEntry, update: (entry: LogEntry) => LogEntry) => {
+      const apply = (current: LogEntry) => sameRevision(current, source) && current.generationStatus !== "complete"
+        ? update(current) : current;
+      setStreamedLog(current => current ? apply(current) : current);
       queryClient.setQueryData<LogsResponse>(
-        ["kids-discipleship", "logs", memberId],
+        logsKey,
         (current) =>
           current
             ? {
                 ...current,
-                logs: current.logs.map((entry) =>
-                  entry.id === logId ? update(entry) : entry
-                ),
+                logs: current.logs.map(apply),
               }
             : current
       );
     },
-    [memberId, queryClient]
+    [logsKey, queryClient]
   );
 
   const removeVisibleLog = useCallback(
     (logId: string) => {
-      setNewLogEntry((current) =>
+      setStreamedLog((current) =>
         current?.id === logId ? null : current
       );
       queryClient.setQueryData<LogsResponse>(
-        ["kids-discipleship", "logs", memberId],
+        logsKey,
         (current) => {
           if (!current) return current;
           const logs = current.logs.filter((entry) => entry.id !== logId);
@@ -227,7 +322,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
         }
       );
     },
-    [memberId, queryClient]
+    [logsKey, queryClient]
   );
 
   // Filter logs client-side based on selected category
@@ -326,36 +421,53 @@ export function LogsSection({ userId, memberId, childName }: Props) {
     </div>
   );
 
-  const handleSubmit = useCallback(async () => {
-    if (!entryText.trim()) return;
+  const handleSubmit = async () => {
+    if (!entryText.trim() || isSubmitting) return;
 
     setIsSubmitting(true);
     setStreamProgress("Creating log...");
     setSubmissionError(null);
     setLogActionError(null);
-    setIsComposerOpen(false);
-    setNewLogEntry(null);
-    let createdLogId: string | null = null;
-    let completed = false;
+    let created: LogEntry | undefined;
+    let interrupted = false;
 
     try {
+      const { headers, draftId, confirm } = await draft.prepare();
       const response = await fetch("/api/kids-discipleship/logs", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
+          draftId,
           memberId,
           category: selectedCategory,
           entryText,
           gospelConnection: gospelConnection || null,
         }),
-      });
+      }).then(verifyJournalResponse);
 
       await consumeLogStream(response, (event) => {
+        if (!created && event.type !== "entry_created" && event.type !== "error") {
+          throw new Error("We couldn’t confirm that this log was saved.");
+        }
         switch (event.type) {
           case "entry_created": {
-            createdLogId = event.entry.id || null;
-            setNewLogEntry({
-              id: event.entry.id || "",
+            if (typeof event.entry?.id !== "string" || !event.entry.id.trim()) {
+              throw new Error("We couldn’t confirm that this log was saved.");
+            }
+            // A recovered first log can be saved before the new month's
+            // vision. Keep the section mounted when its draft disappears.
+            const progression = ["kids-discipleship", "progression", userId, memberId];
+            const state = queryClient.getQueryState(progression);
+            if (state) {
+              queryClient.setQueryData<{ hasLogs: boolean }>(progression, previous => ({ ...previous, hasLogs: true }));
+              if (!state.data || state.fetchStatus === "fetching") {
+                void queryClient.invalidateQueries({ queryKey: progression });
+              }
+            }
+            confirm();
+            created = {
+              id: event.entry.id,
+              revision: event.entry.revision,
               entryDate: event.entry.entryDate || new Date().toISOString(),
               entryText: event.entry.entryText || entryText,
               category:
@@ -363,12 +475,15 @@ export function LogsSection({ userId, memberId, childName }: Props) {
                 selectedCategory,
               gospelConnection:
                 event.entry.gospelConnection || gospelConnection || null,
-              tags: [],
-              createdAt: new Date().toISOString(),
-              aiOutput: null,
-            });
-            setEntryText("");
-            setGospelConnection("");
+              tags: event.entry.tags ?? [],
+              createdAt: event.entry.createdAt ?? new Date().toISOString(),
+              aiOutput: event.entry.aiOutput ?? null,
+            };
+            interrupted = !event.replayed || event.entry.generationStatus === "pending";
+            setStreamedLog(created);
+            if (event.replayed && !interrupted && created.aiOutput?.call1 && created.aiOutput.call2) {
+              reconcileReflection(created, "complete");
+            }
             break;
           }
 
@@ -377,7 +492,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
             break;
 
           case "call1_complete":
-            setNewLogEntry((current) =>
+            setStreamedLog((current) =>
               current
                 ? {
                     ...current,
@@ -388,7 +503,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
             break;
 
           case "call2_complete":
-            setNewLogEntry((current) =>
+            setStreamedLog((current) =>
               current
                 ? {
                     ...current,
@@ -402,51 +517,48 @@ export function LogsSection({ userId, memberId, childName }: Props) {
             break;
 
           case "done":
-            completed = true;
-            setNewLogEntry((current) =>
-              current
-                ? {
-                    ...current,
-                    tags: event.entry.tags || [],
-                    aiOutput: { call1: event.call1, call2: event.call2 },
-                  }
-                : null
+            if (!created || (event.entry.id && event.entry.id !== created.id) ||
+                (event.entry.revision && event.entry.revision !== (created.revision ?? created.id))) break;
+            interrupted = false;
+            reconcileReflection(
+              { ...created, tags: event.entry.tags || [], aiOutput: { call1: event.call1, call2: event.call2 } },
+              "complete"
             );
             break;
 
           case "error":
+            interrupted = false;
             throw new Error(event.message);
         }
       });
 
-      if (completed) {
-        await Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: ["kids-discipleship", "logs", memberId],
-          }),
-          queryClient.invalidateQueries({
-            queryKey: ["kids-discipleship", "prayer-focus", memberId],
-          }),
-        ]);
-      }
+      void queryClient.invalidateQueries({
+        queryKey: ["kids-discipleship", "prayer-focus", memberId],
+      });
     } catch (error) {
-      console.error("Error creating log:", error);
       const message =
         error instanceof Error ? error.message : "Failed to create log";
-      if (createdLogId) {
-        setLogActionError({ id: createdLogId, message });
+      if (created) {
+        setLogActionError({ id: created.id, message });
       } else {
         setSubmissionError(message);
       }
     } finally {
+      // Keep the saved log in history even if the reflection stream broke.
+      if (created) {
+        if (interrupted) reconcileReflection(created, "pending");
+        await queryClient.invalidateQueries({
+          queryKey: ["kids-discipleship", "logs", memberId],
+        });
+      }
       setIsSubmitting(false);
       setStreamProgress(null);
     }
-  }, [memberId, selectedCategory, entryText, gospelConnection, queryClient]);
+  };
 
   const handleRetry = useCallback(
     async (entry: LogEntry) => {
-      if (retryingLogId || deletingLogId) return;
+      if (retryingLogId || deletingLogId || entry.generationStatus === "pending") return;
 
       setRetryingLogId(entry.id);
       setRetryProgress({
@@ -454,14 +566,17 @@ export function LogsSection({ userId, memberId, childName }: Props) {
         message: "Regenerating shepherding reflection...",
       });
       setLogActionError(null);
-      let completed = false;
+      let interrupted = true;
 
       try {
         const response = await fetch(
           `/api/kids-discipleship/logs/${entry.id}/reprocess`,
-          { method: "POST" }
-        );
+          { method: "POST", headers: { ...await journalHeaders(userId), "x-parrot-log-revision": entry.revision ?? entry.id } }
+        ).then(verifyJournalResponse);
 
+        // Both a live lease and a completed reflection require reconciliation.
+        if (response.status === 409) return;
+        interrupted = response.ok;
         await consumeLogStream(response, (event) => {
           switch (event.type) {
             case "entry_created":
@@ -472,14 +587,14 @@ export function LogsSection({ userId, memberId, childName }: Props) {
               break;
 
             case "call1_complete":
-              updateVisibleLog(entry.id, (current) => ({
+              updateVisibleLog(entry, (current) => ({
                 ...current,
                 aiOutput: { call1: event.call1, call2: null },
               }));
               break;
 
             case "call2_complete":
-              updateVisibleLog(entry.id, (current) => ({
+              updateVisibleLog(entry, (current) => ({
                 ...current,
                 aiOutput: {
                   call1: current.aiOutput?.call1 || null,
@@ -489,31 +604,23 @@ export function LogsSection({ userId, memberId, childName }: Props) {
               break;
 
             case "done":
-              completed = true;
-              updateVisibleLog(entry.id, (current) => ({
-                ...current,
-                tags: event.entry.tags || [],
-                aiOutput: { call1: event.call1, call2: event.call2 },
-              }));
+              if ((event.entry.id && event.entry.id !== entry.id) ||
+                  (event.entry.revision && event.entry.revision !== (entry.revision ?? entry.id))) break;
+              interrupted = false;
+              reconcileReflection(
+                { ...entry, tags: event.entry.tags || [], aiOutput: { call1: event.call1, call2: event.call2 } },
+                "complete"
+              );
               break;
 
             case "error":
+              interrupted = false;
               throw new Error(event.message);
           }
         });
 
-        if (completed) {
-          await Promise.all([
-            queryClient.invalidateQueries({
-              queryKey: ["kids-discipleship", "logs", memberId],
-            }),
-            queryClient.invalidateQueries({
-              queryKey: ["kids-discipleship", "prayer-focus", memberId],
-            }),
-          ]);
-        }
+        void queryClient.invalidateQueries({ queryKey: ["kids-discipleship", "prayer-focus", memberId] });
       } catch (error) {
-        console.error("Error retrying kids log:", error);
         setLogActionError({
           id: entry.id,
           message:
@@ -522,6 +629,10 @@ export function LogsSection({ userId, memberId, childName }: Props) {
               : "AI processing failed. Please try again.",
         });
       } finally {
+        // A dropped stream can miss a committed stage. Wait for the saved
+        // record before offering another retry, even on error or conflict.
+        if (interrupted) reconcileReflection(entry, "pending");
+        await queryClient.invalidateQueries({ queryKey: ["kids-discipleship", "logs", memberId] });
         setRetryingLogId(null);
         setRetryProgress(null);
       }
@@ -532,6 +643,8 @@ export function LogsSection({ userId, memberId, childName }: Props) {
       queryClient,
       retryingLogId,
       updateVisibleLog,
+      reconcileReflection,
+      userId,
     ]
   );
 
@@ -559,6 +672,9 @@ export function LogsSection({ userId, memberId, childName }: Props) {
       );
       await Promise.all([
         queryClient.invalidateQueries({
+          queryKey: ["kids-discipleship", "progression", userId, memberId],
+        }),
+        queryClient.invalidateQueries({
           queryKey: ["kids-discipleship", "logs", memberId],
         }),
         queryClient.invalidateQueries({
@@ -579,6 +695,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
     pendingDeleteLog,
     queryClient,
     removeVisibleLog,
+    userId,
   ]);
 
   if (isLoading) {
@@ -608,23 +725,32 @@ export function LogsSection({ userId, memberId, childName }: Props) {
             </CardDescription>
           </div>
           <Dialog
-            open={isComposerOpen}
+            open={draft.editing}
             onOpenChange={(open) => {
-              if (!open && isSubmitting) return;
-              setIsComposerOpen(open);
-              if (!open) {
-                setEntryText("");
-                setGospelConnection("");
-              }
+              if (isSubmitting) return;
+              setSubmissionError(null);
+              if (open) draft.start(emptyLog);
+              else draft.close();
             }}
           >
-            <DialogTrigger asChild>
-              <Button size="sm">
-                <Plus className="h-4 w-4 mr-2" />
-                New Log
-              </Button>
-            </DialogTrigger>
-            <DialogContent className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-lg flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-h-[90dvh]">
+            {!recoveryOnly && !draft.available && (
+              <DialogTrigger asChild>
+                <Button size="sm" disabled={isSubmitting}>
+                  <Plus className="h-4 w-4 mr-2" />
+                  New Log
+                </Button>
+              </DialogTrigger>
+            )}
+            <DialogContent
+              className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-lg flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-h-[90dvh]"
+              onOpenAutoFocus={(event) => {
+                if (draft.dirty && entryTextareaRef.current) {
+                  event.preventDefault();
+                  entryTextareaRef.current.focus();
+                }
+              }}
+              onCloseAutoFocus={draft.focusResume}
+            >
               <DialogHeader className="shrink-0 space-y-3 px-5 pb-0 pt-5 pr-12 text-left sm:px-6 sm:pt-6 sm:pr-12">
                 <DialogTitle>Log a Parenting Moment for {childName}</DialogTitle>
                 <DialogDescription className="text-sm leading-relaxed">
@@ -632,6 +758,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
                 </DialogDescription>
               </DialogHeader>
               <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6">
+                <JournalDraftStatus draft={draft} disabled={isSubmitting} />
                 {/* Category Toggle */}
                 <div>
                   <Label className="mb-2 block">Category</Label>
@@ -644,7 +771,9 @@ export function LogsSection({ userId, memberId, childName }: Props) {
                           ? "bg-success hover:bg-success/90 flex-1"
                           : "flex-1"
                       }
-                      onClick={() => setSelectedCategory("NURTURE")}
+                      disabled={isSubmitting}
+                      aria-pressed={selectedCategory === "NURTURE"}
+                      onClick={() => chooseCategory("NURTURE")}
                     >
                       <CheckCircle className="h-4 w-4 mr-2" />
                       Nurture
@@ -657,7 +786,9 @@ export function LogsSection({ userId, memberId, childName }: Props) {
                           ? "bg-warning hover:bg-warning/90 text-foreground flex-1"
                           : "flex-1"
                       }
-                      onClick={() => setSelectedCategory("ADMONITION")}
+                      disabled={isSubmitting}
+                      aria-pressed={selectedCategory === "ADMONITION"}
+                      onClick={() => chooseCategory("ADMONITION")}
                     >
                       <Lightbulb className="h-4 w-4 mr-2" />
                       Admonition
@@ -683,7 +814,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
                     }
                     value={entryText}
                     onInput={handleEntryInput}
-                    onChange={(e) => setEntryText(e.target.value)}
+                    onChange={(e) => draft.update({ ...fields, entryText: e.target.value })}
                     className="min-h-[128px] max-h-[34dvh] resize-none overflow-y-hidden bg-input-bg"
                     disabled={isSubmitting}
                   />
@@ -698,26 +829,24 @@ export function LogsSection({ userId, memberId, childName }: Props) {
                     placeholder="How did you point them to Jesus in this moment?"
                     value={gospelConnection}
                     onInput={handleGospelConnectionInput}
-                    onChange={(e) => setGospelConnection(e.target.value)}
+                    onChange={(e) => draft.update({ ...fields, gospelConnection: e.target.value })}
                     className="min-h-[80px] max-h-[20dvh] resize-none overflow-y-hidden bg-input-bg"
                     disabled={isSubmitting}
                   />
                 </div>
               </div>
 
+              {submissionError && (
+                <p role="alert" className="status-text--warning px-5 pb-3 text-sm sm:px-6">
+                  {submissionError}
+                </p>
+              )}
               <DialogFooter className="shrink-0 flex-row justify-end gap-2 border-t bg-background px-5 py-4 sm:px-6 sm:space-x-0">
-                <Button
-                  variant="outline"
-                  className="flex-1 sm:flex-none"
-                  onClick={() => {
-                    setIsComposerOpen(false);
-                    setEntryText("");
-                    setGospelConnection("");
-                  }}
-                  disabled={isSubmitting}
-                >
-                  Cancel
-                </Button>
+                <DialogClose asChild>
+                  <Button variant="outline" className="flex-1 sm:flex-none" disabled={isSubmitting}>
+                    Close log
+                  </Button>
+                </DialogClose>
                 <Button
                   className="flex-1 sm:flex-none"
                   onClick={handleSubmit}
@@ -742,15 +871,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
       </CardHeader>
 
       <CardContent className="space-y-4">
-        {submissionError && (
-          <div className="status--warning flex items-start gap-3 rounded-lg p-4">
-            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
-            <div>
-              <p className="text-sm font-medium">Log creation failed</p>
-              <p className="mt-1 text-xs opacity-90">{submissionError}</p>
-            </div>
-          </div>
-        )}
+        <JournalDraftPrompt draft={draft} title={`Resume ${childName}’s log?`} />
 
         {/* Streaming progress */}
         {isSubmitting && streamProgress && (
@@ -765,6 +886,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
           <LogCard
             entry={newLogEntry}
             isNew
+            statusUnknown={isRefetchError}
             isProcessing={
               isSubmitting || retryingLogId === newLogEntry.id
             }
@@ -818,6 +940,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
                   <LogCard
                     key={log.id}
                     entry={log}
+                    statusUnknown={isRefetchError}
                     isProcessing={retryingLogId === log.id}
                     processMessage={
                       retryProgress?.id === log.id
@@ -912,6 +1035,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
 function LogCard({
   entry,
   isNew,
+  statusUnknown,
   isProcessing = false,
   processMessage,
   actionError,
@@ -921,6 +1045,7 @@ function LogCard({
 }: {
   entry: LogEntry;
   isNew?: boolean;
+  statusUnknown: boolean;
   isProcessing?: boolean;
   processMessage?: string | null;
   actionError?: string | null;
@@ -929,6 +1054,10 @@ function LogCard({
   onDelete: () => void;
 }) {
   const [showReflection, setShowReflection] = useState(isNew);
+  const pending = entry.generationStatus === "pending";
+  const incomplete = entry.generationStatus
+    ? ["partial", "failed"].includes(entry.generationStatus)
+    : !entry.aiOutput?.call1 || !entry.aiOutput.call2;
 
   const formatDate = (dateStr: string) => {
     return new Date(dateStr).toLocaleDateString("en-US", {
@@ -975,7 +1104,7 @@ function LogCard({
             size="icon"
             className="h-8 w-8 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
             onClick={onDelete}
-            disabled={isProcessing || isDeleting}
+            disabled={isProcessing || pending || isDeleting}
             aria-label={`Delete log from ${formatDate(entry.entryDate)}`}
             title="Delete log"
           >
@@ -1008,19 +1137,23 @@ function LogCard({
         </div>
       )}
 
-      {isProcessing && (
+      {(isProcessing || pending) && (
         <div
           className="mb-4 flex items-center gap-3 rounded-lg bg-muted/50 p-4"
           role="status"
         >
           <Loader2 className="h-5 w-5 shrink-0 animate-spin text-accent" aria-hidden="true" />
           <span className="text-sm">
-            {processMessage || "Regenerating shepherding reflection..."}
+            {pending
+              ? statusUnknown || entry.statusUnknown
+                ? "Your entry was saved. We couldn’t check the reflection yet. We’ll keep checking."
+                : "Your entry was saved. Your reflection is still in progress."
+              : processMessage || "Regenerating shepherding reflection..."}
           </span>
         </div>
       )}
 
-      {(!entry.aiOutput?.call1 || !entry.aiOutput.call2) && !isProcessing && (
+      {incomplete && !isProcessing && (
         <div className="rounded-lg border border-warning/30 bg-warning/10 p-4">
           <div className="flex items-start gap-3">
             <AlertCircle
@@ -1034,7 +1167,7 @@ function LogCard({
                   : "Shepherding reflection unavailable"}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                The journal entry was saved, but its reflection did not finish generating.
+                Your entry was saved. We couldn’t finish the reflection.
               </p>
               {actionError && (
                 <p className="mt-2 text-xs text-warning-foreground" role="alert">
@@ -1050,7 +1183,7 @@ function LogCard({
                 disabled={isDeleting}
               >
                 <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
-                Retry Reflection
+                Retry reflection
               </Button>
             </div>
           </div>

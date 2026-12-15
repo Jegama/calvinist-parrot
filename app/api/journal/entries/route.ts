@@ -3,13 +3,16 @@
 // POST: Create entry + stream AI results progressively with parallel calls
 
 import { NextResponse } from "next/server";
-import { recordEngagement } from "@/lib/analytics/engagement-store";
+import { checkJournalScope, createJournalEntry } from "@/lib/journal-write";
 import prisma from "@/lib/prisma";
 import { getMembershipForUser } from "@/lib/householdService";
 import { getRecentEntryContext } from "@/utils/journal/llm";
 import { processJournalEntry } from "@/utils/journal/process-entry";
-import { getPersistedJournalGenerationStatus, type Call1Output, type Call2Output } from "@/types/journal";
+import { leaseExpiry, reflectionStatus, reflectionStream } from "@/lib/journal-reflection";
+import type { Call1Output, Call2Output } from "@/types/journal";
 import { requireAuthenticatedUser } from "@/lib/auth";
+
+export const maxDuration = 300;
 
 /**
  * GET /api/journal/entries
@@ -26,6 +29,8 @@ export async function GET(request: Request) {
 
   const { userId, errorResponse } = await requireAuthenticatedUser();
   if (errorResponse) return errorResponse;
+  const mismatch = await checkJournalScope(request, userId);
+  if (mismatch) return mismatch;
 
   const limit = Number.isFinite(requestedLimit)
     ? Math.min(Math.max(requestedLimit, 1), 50)
@@ -66,6 +71,7 @@ export async function GET(request: Request) {
     prisma.journalEntry.findMany({
       where,
       include: {
+        reflectionLease: leaseExpiry,
         aiOutput: {
           select: {
             call1: true,
@@ -95,7 +101,7 @@ export async function GET(request: Request) {
         call2: entry.aiOutput.call2 as Call2Output | null,
       }
       : null,
-    generationStatus: getPersistedJournalGenerationStatus(entry.aiOutput),
+    generationStatus: reflectionStatus(entry),
   }));
 
   return NextResponse.json({
@@ -141,6 +147,17 @@ export async function POST(request: Request) {
       );
     }
 
+    const mismatch = await checkJournalScope(request, authenticatedUserId);
+    if (mismatch) return mismatch;
+
+    // Omitted dates use the database default. Only an explicit date is
+    // part of the snapshot a later retry must match.
+    const requestedDate = typeof entryDate === "string" || typeof entryDate === "number"
+      ? new Date(entryDate) : undefined;
+    if (entryDate != null && (!requestedDate || Number.isNaN(requestedDate.getTime()))) {
+      return NextResponse.json({ error: "Invalid entry date." }, { status: 400 });
+    }
+
     // Get user profile
     const profile = await prisma.userProfile.findUnique({
       where: { appwriteUserId: authenticatedUserId },
@@ -157,74 +174,28 @@ export async function POST(request: Request) {
     const membership = await getMembershipForUser(authenticatedUserId);
     const spaceId = membership?.spaceId || null;
 
-    // Create the entry and increment the counter atomically
-    const entry = await prisma.$transaction(async (tx) => {
-      const createdEntry = await tx.journalEntry.create({
-        data: {
-          authorProfileId: profile.id,
-          spaceId,
-          entryText,
-          entryDate: entryDate ? new Date(entryDate) : new Date(),
-          entryType: "PERSONAL",
-          tags: [],
+    const entry = await createJournalEntry(body.draftId, {
+      authorProfileId: profile.id, spaceId, entryText, entryType: "PERSONAL", tags: [],
+      entryDate: requestedDate,
+    });
+    if (entry instanceof Response) return entry;
+
+    return reflectionStream(entry, async send => {
+      send({
+        type: "entry_created",
+        entry: {
+          id: entry.id,
+          entryDate: entry.entryDate.toISOString(),
+          entryText: entry.entryText,
+          tags: entry.tags,
+          createdAt: entry.createdAt.toISOString(),
+          updatedAt: entry.updatedAt.toISOString(),
+          aiOutput: null,
+          generationStatus: "pending",
         },
       });
-
-      await tx.userProfile.update({
-        where: { id: profile.id },
-        data: { journalEntriesCount: { increment: 1 } },
-      });
-
-      await recordEngagement("personal_journal", "saved", createdEntry.id, "web", tx);
-      return createdEntry;
-    });
-
-    // Get rich context from recent entries (situation summaries and themes)
-    const recentContext = await getRecentEntryContext(profile.id, 5);
-
-    // Stream the response as JSONL with parallel calls
-    const encoder = new TextEncoder();
-    const stream = new ReadableStream({
-      async start(controller) {
-        const sendEvent = (event: object) => {
-          controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
-        };
-
-        // Send entry created event immediately
-        sendEvent({
-          type: "entry_created",
-          entry: {
-            id: entry.id,
-            entryDate: entry.entryDate.toISOString(),
-            entryText: entry.entryText,
-            tags: entry.tags,
-            createdAt: entry.createdAt.toISOString(),
-            updatedAt: entry.updatedAt.toISOString(),
-            aiOutput: null,
-            generationStatus: "pending",
-          },
-        });
-
-        try {
-          await processJournalEntry(entry, recentContext, sendEvent);
-        } catch (aiError) {
-          console.error("AI processing failed:", aiError);
-          sendEvent({
-            type: "error",
-            message: "AI processing failed. You can retry later.",
-          });
-        }
-
-        controller.close();
-      },
-    });
-
-    return new Response(stream, {
-      headers: {
-        "Content-Type": "application/x-ndjson",
-        "Cache-Control": "no-cache",
-        Connection: "keep-alive",
-      },
+      const recentContext = await getRecentEntryContext(profile.id, 5);
+      await processJournalEntry(entry, recentContext, send);
     });
   } catch (error) {
     console.error("Error creating journal entry:", error);

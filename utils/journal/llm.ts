@@ -5,6 +5,7 @@
 
 import { createHash } from "crypto";
 import prisma from "@/lib/prisma";
+import { requireReflectionOwner, type ReflectionRun } from "@/lib/journal-reflection";
 import { parrotAI, JOURNAL_MODEL } from "@/lib/parrot-ai";
 import type {
   Call1aOutput,
@@ -355,7 +356,8 @@ export function readJournalStages(saved: PersistedJournalAIOutput): JournalStage
   return stages;
 }
 
-export async function storeJournalAIOutput(entryId: string, results: JournalStages & { call1a: Stage<Call1aOutput> }) {
+export async function storeJournalAIOutput(run: ReflectionRun, results: JournalStages & { call1a: Stage<Call1aOutput> }) {
+  const entryId = run.id;
   const maxRetries = 3;
   for (let attempt = 0; ; attempt++) {
     try {
@@ -365,6 +367,7 @@ export async function storeJournalAIOutput(entryId: string, results: JournalStag
           SELECT tags FROM "journalEntry" WHERE id = ${entryId} FOR UPDATE
         `;
         if (!entry) throw new Error("Journal entry not found when storing AI output");
+        await requireReflectionOwner(tx, run);
         const existing = await tx.journalEntryAI.findUnique({ where: { entryId } });
         const stages = { ...results, ...readJournalStages(existing) };
 

@@ -1,4 +1,5 @@
 import type { PersistedJournalAIOutput } from "@/types/journal";
+import type { ReflectionRun } from "@/lib/journal-reflection";
 import {
   readJournalStages,
   runCall1a,
@@ -12,7 +13,7 @@ import {
 type SendEvent = (event: object) => void;
 
 export async function processJournalEntry(
-  entry: { id: string; entryText: string; aiOutput?: PersistedJournalAIOutput },
+  entry: ReflectionRun & { entryText: string; aiOutput?: PersistedJournalAIOutput },
   recentContext: RecentEntryContext,
   sendEvent: SendEvent,
 ) {
@@ -21,7 +22,7 @@ export async function processJournalEntry(
   if (!call1a) {
     sendEvent({ type: "progress", stage: "call1a", message: "Understanding your entry..." });
     // All dependent prompts must use the same overview, including when two retries overlap.
-    const checkpoint = await storeJournalAIOutput(entry.id, { call1a: await runCall1a(input) });
+    const checkpoint = await storeJournalAIOutput(entry, { call1a: await runCall1a(input) });
     ({ call1a, ...saved } = checkpoint.stages);
   }
   sendEvent({ type: "call1a_complete", call1a: call1a.output });
@@ -55,7 +56,7 @@ export async function processJournalEntry(
     }), "Tags and prayer suggestions unavailable"),
   ]);
 
-  const stored = await storeJournalAIOutput(entry.id, { call1a, call1b, call1c, call2 });
+  const stored = await storeJournalAIOutput(entry, { call1a, call1b, call1c, call2 });
   sendEvent({
     type: "done",
     call1: stored.call1,
