@@ -664,6 +664,51 @@ describe("Personal Journal draft recovery", () => {
     expect(container.textContent?.includes("Retry reflection")).toBe(generationStatus === "partial");
   });
 
+  it.each(["first", "later"])("keeps a partial receipt through an old read but follows a retry on the %s refresh", async timing => {
+    const entry = failedEntry("friend");
+    await seed(entry);
+    await open(0);
+    const one = startStream();
+    await click("Retry reflection", { expectRefresh: false });
+    const transport = fetch;
+    const delayed = Promise.withResolvers<Response>();
+    let requests = 0;
+    vi.stubGlobal("fetch", (url: string, options?: RequestInit) => {
+      if (url.includes("search=friend") && ++requests === 1) return delayed.promise;
+      return transport(url, options);
+    });
+    await act(async () => {
+      const input = container.querySelector("input")!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "friend");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await vi.waitFor(() => expect(requests).toBe(1));
+    const aiOutput = reflection("Friend");
+    await one.send({ type: "done", ...aiOutput, partial: true });
+    expect(container.textContent).toContain("Pray for Friend");
+    // The server has committed the suggestions but has not closed the stream.
+    const working = { ...entry, generationStatus: "pending" };
+    await act(async () => {
+      delayed.resolve(Response.json({ entries: [working] }));
+      await new Promise(resolve => setTimeout(resolve, 10));
+    });
+    expect(container.textContent).toContain("Pray for Friend");
+    expect(container.textContent).toContain("Retry reflection");
+    saved = [{ ...entry, aiOutput, generationStatus: timing === "first" ? "pending" : "partial" }];
+    await one.end();
+    await act(async () => {
+      await vi.waitFor(() => expect(requests).toBe(2), { interval: 10 });
+      if (timing === "later") {
+        saved = [{ ...working, aiOutput }];
+        await client.invalidateQueries({ queryKey: ["journal", "entries"] });
+      }
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(container.textContent).toContain(progress);
+    expect(container.textContent).toContain("Pray for Friend");
+    expect(container.textContent).not.toContain("Retry reflection");
+  });
+
   it.each(["delete", "partial", "disconnect"])("ignores an earlier first search result after %s", async outcome => {
     const a = failedEntry("friend");
     await seed(a);

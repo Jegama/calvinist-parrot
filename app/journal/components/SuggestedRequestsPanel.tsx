@@ -3,7 +3,8 @@
 
 import { suggestionKey } from "@/app/prayer-tracker/suggestion-key";
 import { fetchUnifiedRequests } from "@/app/prayer-tracker/api";
-import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
+import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -59,8 +60,27 @@ export function SuggestedRequestsPanel({ call2, hasHousehold, entryId, preview }
     },
   });
 
-  // The panel can be reopened while the first addition is still pending.
-  const adding = useIsMutating({ mutationKey: queryKey }) > 0;
+  // The panel can unmount while a request is pending. Observe outcomes by
+  // source and suggestion so returning to the entry restores its feedback.
+  const additions = useMutationState({
+    filters: { mutationKey: queryKey, exact: true },
+    select: mutation => ({
+      mutation,
+      key: (mutation.state.variables as Suggestion | undefined)?.key,
+      status: mutation.state.status,
+    }),
+  });
+  const adding = additions.some(item => item.status === "pending");
+  useEffect(() => {
+    // A read can confirm a lost reply. Retire that warning permanently,
+    // even if a household member subsequently deletes the saved prayer.
+    for (const item of additions) {
+      if (item.status === "error" && item.key && existing.data?.includes(item.key)) {
+        queryClient.getMutationCache().remove(item.mutation);
+      }
+    }
+  }, [additions, existing.data, queryClient]);
+
   const addMutation = useMutation({
     mutationKey: queryKey,
     mutationFn: addPrayerRequest,
@@ -112,11 +132,10 @@ export function SuggestedRequestsPanel({ call2, hasHousehold, entryId, preview }
         {preview && hasHousehold && (
           <p role="status" className="text-sm text-muted-foreground">You can add a suggestion after it’s saved.</p>
         )}
-        {addMutation.isError && <p role="alert">Couldn’t confirm the addition. You can safely retry.</p>}
         {requests.map((req, i) => {
           const key = suggestionKey(entryId, req.title, req.notes, req.linkedScripture);
           const isAdded = existing.data?.includes(key);
-          const isAdding = addMutation.isPending && addMutation.variables?.key === key;
+          const status = additions.findLast(item => item.key === key)?.status;
 
           return (
             <div
@@ -126,6 +145,9 @@ export function SuggestedRequestsPanel({ call2, hasHousehold, entryId, preview }
               <div className="flex-1">
                 <p className="text-sm font-medium">{req.title}</p>
                 <p className="text-sm text-muted-foreground mt-1">{req.notes}</p>
+                {hasHousehold && !preview && !isAdded && status === "error" && (
+                  <p role="alert">Couldn’t confirm the addition. You can safely retry.</p>
+                )}
                 {req.linkedScripture && (
                   <Badge variant="secondary" className="mt-2 text-xs [&_button]:no-underline">
                     <BibleVerse reference={req.linkedScripture} />
@@ -139,7 +161,7 @@ export function SuggestedRequestsPanel({ call2, hasHousehold, entryId, preview }
                   disabled={preview || isAdded || adding || existing.isLoading}
                   onClick={() => addMutation.mutate({ entryId, request: req, key })}
                 >
-                {isAdding ? (
+                {status === "pending" ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : isAdded ? (
                   <>

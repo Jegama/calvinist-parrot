@@ -112,3 +112,87 @@ it("keeps each pending household addition with its source after switching entrie
     vi.unstubAllGlobals();
   }
 });
+
+it.each(["before", "after"])("shows an addition failure on the matching suggestion when reopened %s the failure", async timing => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const pending = Promise.withResolvers<Response>();
+  const prayer = journalResponses.suggestedPrayerRequests.suggestedPrayerRequests[0];
+  const call2 = {
+    ...journalResponses.suggestedPrayerRequests,
+    suggestedPrayerRequests: [prayer, { ...prayer, title: "Practice listening" }],
+  };
+  const request = {
+    id: "a", linkedJournalEntryId: "friend", requestText: prayer.title,
+    notes: prayer.notes, linkedScripture: prayer.linkedScripture,
+  };
+  let saved = false;
+  let posts = 0;
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.method !== "POST") return Response.json(saved ? [request] : []);
+    if (++posts === 1) return pending.promise;
+    saved = true;
+    return Response.json(request);
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  const render = async (id: string) => {
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <SuggestedRequestsPanel key={id} entryId={id} call2={call2} hasHousehold />
+      </QueryClientProvider>
+    ));
+  };
+  const button = () => node.querySelector("button")!;
+  const alert = () => node.querySelector('[role="alert"]');
+  const check = (assert: () => void) => vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(client.isFetching()).toBe(0);
+    assert();
+  }, { interval: 10 });
+  try {
+    await render("friend");
+    await check(() => expect(button().disabled).toBe(false));
+    await act(async () => button().click());
+    expect(posts).toBe(1);
+    await render("trip");
+    await check(() => expect(button().disabled).toBe(false));
+    if (timing === "before") {
+      await render("friend");
+      await check(() => expect(button().disabled).toBe(true));
+    }
+    await act(async () => pending.resolve(new Response(null, { status: 503 })));
+    if (timing === "after") {
+      await check(() => expect(client.isMutating()).toBe(0));
+      expect(alert()).toBeNull();
+      await render("friend");
+    }
+    await check(() => expect(alert()?.textContent).toContain("safely retry"));
+    expect(button().disabled).toBe(false);
+    expect(button().parentElement?.contains(alert())).toBe(true);
+    expect(node.querySelectorAll("button")[1].parentElement?.contains(alert())).toBe(false);
+    if (timing === "before") {
+      await act(async () => button().click());
+      expect(posts).toBe(2);
+    } else {
+      // A lost receipt can also be resolved by a later read.
+      await render("trip");
+      expect(alert()).toBeNull();
+      saved = true;
+      await render("friend");
+      expect(posts).toBe(1);
+    }
+    await check(() => expect(button().textContent).toBe("Added"));
+    expect(alert()).toBeNull();
+    // Deleting that prayer must not bring the earlier failure back.
+    saved = false;
+    await render("trip");
+    await render("friend");
+    await check(() => expect(button().textContent).toBe("Add to household"));
+    expect(alert()).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    vi.unstubAllGlobals();
+  }
+});

@@ -281,13 +281,16 @@ function JournalContent() {
   const { data, isLoading, error } = useQuery({
     queryKey: [...entriesKey, page, search, selectedTags],
     queryFn: async ({ signal }) => {
+      const knownReceipts = new Set(Array.from(attempts.current.values(), attempt => attempt.confirmed));
       const result = await fetchEntries(
         { headers: await journalHeaders(user!.$id), signal }, page, search || undefined, selectedTags,
       );
-      // A list read begun before another stream completed may arrive last.
+      // A read that started before a partial receipt can still report
+      // pending. Only a later read can identify a retry in another tab.
       for (const row of result.entries) {
         const confirmed = attempts.current.get(row.id)?.confirmed;
-        if (confirmed?.generationStatus === "complete" && row.generationStatus !== "complete") {
+        if (confirmed && row.generationStatus !== "complete" &&
+          (confirmed.generationStatus === "complete" || !knownReceipts.has(confirmed))) {
           Object.assign(row, confirmed);
         }
       }
@@ -518,7 +521,11 @@ function JournalContent() {
       return;
     }
     if (attempt.confirmed) {
-      cacheReflection(id, attempt.confirmed);
+      // A fresh list can already contain another tab’s next attempt.
+      // Let reconcileSaved follow that pending or newer partial result.
+      if (attempt.confirmed.generationStatus === "complete" || !recovered || recovered.generationStatus === "failed") {
+        cacheReflection(id, attempt.confirmed);
+      }
       return;
     }
     if (recovered?.id === id) attempt.saved = recovered.aiOutput;
