@@ -15,6 +15,7 @@ const chats = Array.from({ length: 50 }, (_, i) => ({
 }));
 const fetchHistory = vi.fn<typeof fetch>();
 const reverify = vi.fn();
+const deleted = vi.fn();
 let client: QueryClient;
 let container: HTMLDivElement;
 let root: Root;
@@ -29,6 +30,7 @@ function History({ user, transcript }: { user?: string; transcript?: Transcript 
     <ChatShell
       title={current.title ?? "New chat"} chats={current.chats} history={current.history}
       onDelete={async id => { await current.deleteChat.mutateAsync(id); }}
+      onDeleted={deleted}
       onRename={async (chatId, conversationName) => { await current.renameChat.mutateAsync({ chatId, conversationName }); }}
     ><textarea aria-label="Question" /></ChatShell>
   );
@@ -244,11 +246,17 @@ it("masks a guest rename during an outage and retires late notices after a guest
     rename()!.dispatchEvent(new KeyboardEvent("keydown", { key: "b", metaKey: true, bubbles: true, cancelable: true }));
   });
   expect(trigger().getAttribute("aria-expanded")).toBe("true");
+  const dialog = rename()!.closest('[role="dialog"]')!;
+  expect(dialog.textContent).not.toContain("History loaded.");
+  await act(async () => { button("Rename").focus(); });
   await act(async () => { await list.refetch(); });
   await wait(() => expect(rename()?.value).toBe(""));
   expect(rename()?.readOnly).toBe(true);
+  expect(document.activeElement).toBe(button("Cancel"));
   await click([...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(node => node.textContent === "Retry")!);
   await wait(() => expect(rename()?.value).toBe("Dinner prayers"));
+  expect(dialog.querySelector('[role="status"]')?.textContent).toBe("History loaded.");
+  expect(document.activeElement).toBe(button("Cancel"));
   expect(input().value).toBe("psalm");
   await click(button("Rename"));
   await wait(() => expect(list.renameChat.isPending).toBe(true));
@@ -259,6 +267,31 @@ it("masks a guest rename during an outage and retires late notices after a guest
   await wait(() => expect(list.renameChat.isSuccess).toBe(true));
   expect(text()).not.toContain("Dinner prayers");
   expect(text()).not.toContain("Conversation renamed.");
+});
+
+it.each(["title", "actions", "menu", "clear", "composer"] as const)("keeps keyboard focus during guest refresh from %s", async from => {
+  fetchHistory.mockResolvedValueOnce(guest("one")).mockResolvedValueOnce(error());
+  await render("");
+  await wait(() => expect(links()).toHaveLength(50));
+  await search("psalm");
+  const focused = {
+    title: links()[0] as HTMLElement,
+    actions: document.querySelector<HTMLElement>('[aria-label="Actions for Psalm 23 part 0"]')!,
+    clear: button("Clear search"),
+    composer: container.querySelector("textarea")!,
+  };
+  if (from === "menu") {
+    await act(async () => {
+      focused.actions.focus();
+      focused.actions.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    await act(async () => { document.querySelector<HTMLElement>('[role="menuitem"]')!.focus(); });
+  } else {
+    await act(async () => { focused[from].focus(); });
+  }
+  await act(async () => { await list.refetch(); });
+  await wait(() => expect(button("Retry")).toBeTruthy());
+  await wait(() => expect(document.activeElement).toBe(from === "composer" ? focused.composer : input()));
 });
 
 it("rechecks the session instead of mixing titles from a different owner", async () => {
@@ -293,6 +326,49 @@ it.each([true, false])("supersedes an older empty read after a saved new chat (w
   await wait(() => expect(list.history.status).toBe("ready"));
   expect(links()).toHaveLength(1);
   expect(text()).not.toContain("No conversations yet");
+});
+
+it.each(["PATCH", "DELETE"].flatMap(method => ["one", "two"].flatMap(owner =>
+  [true, false].map(pending => ({ method, owner, pending })),
+)))("rechecks the same guest after Back during $method (guest $owner, new lookup pending $pending)", async ({ method, owner, pending }) => {
+  const write = Promise.withResolvers<Response>();
+  const lookup = Promise.withResolvers<Response>();
+  const renamed = { ...chats[0], conversationName: "Updated", modifiedAt: "2026-12-14T00:00:00Z" };
+  const rows = method === "PATCH" ? [renamed] : [];
+  const previous = [owner === "two" ? chats[1] : chats[0]];
+  const history = (scope: string, chats: typeof rows) =>
+    Response.json({ chats }, { headers: { "x-parrot-guest-scope": scope } });
+  fetchHistory.mockResolvedValueOnce(history("one", [chats[0]])).mockReturnValueOnce(write.promise)
+    .mockReturnValueOnce(lookup.promise).mockResolvedValueOnce(history(owner, owner === "one" ? rows : previous));
+  await render("");
+  await wait(() => expect(list.history.status).toBe("ready"));
+  await act(async () => {
+    const actions = document.querySelector<HTMLElement>('[aria-label="Actions for Psalm 23 part 0"]')!;
+    actions.focus();
+    actions.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await click(document.querySelectorAll<HTMLElement>('[role="menuitem"]')[method === "PATCH" ? 0 : 1]);
+  if (method === "PATCH") await search(renamed.conversationName, document.querySelector<HTMLInputElement>('[aria-label="Conversation name"]')!);
+  await click(button(method === "PATCH" ? "Rename" : "Delete"));
+  await wait(() => expect(fetchHistory).toHaveBeenCalledTimes(2));
+  await act(async () => { root.render(null); });
+  await render("");
+  await wait(() => expect(fetchHistory).toHaveBeenCalledTimes(3));
+  if (!pending) {
+    lookup.resolve(history(owner, previous));
+    await wait(() => expect(list.history.status).toBe("ready"));
+  }
+  await act(async () => {
+    write.resolve(Response.json(method === "PATCH" ? { chat: renamed } : { success: true }));
+  });
+  await wait(() => expect(client.isMutating()).toBe(0));
+  if (pending) lookup.resolve(history(owner, previous));
+  await wait(() => {
+    expect(list.history.status).toBe("ready");
+    expect(fetchHistory).toHaveBeenCalledTimes(owner === "one" || pending ? 4 : 3);
+    expect(list.chats).toEqual(owner === "one" ? rows : previous);
+  });
+  expect(deleted).not.toHaveBeenCalled();
 });
 
 it.each(["PATCH", "DELETE"])("settles %s while offline and only repeats the list read on reconnect", async method => {
@@ -422,10 +498,13 @@ it("formats dates and filters titles when the browser reports the system locale 
   }
 });
 
-it("keeps a failed action in the dialog without announcing it again after Cancel", async () => {
+it.each([390, 1280])("keeps focus and failure in the dialog without announcing it again after Cancel at width %i", async width => {
+  vi.stubGlobal("innerWidth", width);
+  const write = Promise.withResolvers<Response>();
   fetchHistory.mockResolvedValueOnce(Response.json({ chats: [chats[0]] }))
-    .mockResolvedValueOnce(error()).mockResolvedValueOnce(Response.json({ chats: [chats[0]] }));
+    .mockReturnValueOnce(write.promise).mockResolvedValueOnce(Response.json({ chats: [chats[0]] }));
   await render();
+  if (width < 768) await click(trigger());
   await wait(() => expect(links()).toHaveLength(1));
   await act(async () => {
     const actions = document.querySelector<HTMLElement>('[aria-label="Actions for Psalm 23 part 0"]')!;
@@ -433,8 +512,13 @@ it("keeps a failed action in the dialog without announcing it again after Cancel
     actions.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   });
   await click(document.querySelectorAll<HTMLElement>('[role="menuitem"]')[1]);
+  const dialog = button("Cancel").closest('[role="dialog"]')!;
   await click(button("Delete"));
+  await wait(() => expect(button("Saving…")).toBeTruthy());
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  write.resolve(error());
   await wait(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain("couldn’t confirm"));
+  expect(dialog.contains(document.activeElement)).toBe(true);
   await click(button("Cancel"));
   await wait(() => expect(document.querySelector('[role="alert"]')).toBeNull());
   expect(container.querySelector('[aria-live="polite"]')?.textContent).toBe("");
@@ -528,6 +612,25 @@ it.each([date, "2026-12-15T00:00:00Z"])("keeps a guest rename dated %s over a la
   expect(links()).toHaveLength(0);
   await render("", { ...chats[0], guestScope: "two" });
   expect(container.querySelector("h1")?.textContent).toBe(chats[0].conversationName);
+});
+
+it.each(["", "reader"])("never announces a false no-match when the transcript is newer than a delayed list (account %s)", async user => {
+  const pending = Promise.withResolvers<Response>();
+  fetchHistory.mockReturnValueOnce(pending.promise);
+  await render(user, { ...chats[0], conversationName: "Updated", modifiedAt: "2026-12-14T00:00:00Z", guestScope: user ? null : "one" });
+  await search("Updated");
+  const status = container.querySelector('[role="status"]')!;
+  const notices: string[] = [];
+  const observer = new MutationObserver(() => notices.push(status.textContent ?? ""));
+  observer.observe(status, { childList: true, characterData: true, subtree: true });
+  try {
+    await act(async () => { pending.resolve(user ? Response.json({ chats }) : guest("one")); });
+    await wait(() => expect(links()[0]?.textContent).toBe("Updated"));
+    expect(notices).toContain("1 matching title.");
+    expect(notices).not.toContain("No titles match your search.");
+  } finally {
+    observer.disconnect();
+  }
 });
 
 it("reconciles a delayed list only with a newer transcript from the same guest", async () => {

@@ -222,6 +222,21 @@ export function useChatList(
   // Do not queue actions on saved rows for a later reconnect. Use the
   // write receipt to update that row even if the next list read fails.
   const captureGuest = () => queryClient.getQueryData<ChatList>(queryKey)?.guestScope;
+  const refreshAfterWrite = (guestScope?: string | null) => {
+    if (!guestScope) return invalidate();
+    // Back may have opened a fresh guest page while the write was in flight.
+    // Recheck through that page's own GET, never copy a receipt between pages.
+    for (const active of queryClient.getQueryCache().findAll({ queryKey: ["chat-list"], type: "active" })) {
+      if (!String(active.queryKey[1]).startsWith("guest:")) continue;
+      const list = queryClient.getQueryData<ChatList>(active.queryKey);
+      const filter = { queryKey: active.queryKey, exact: true };
+      if (!list && active.state.fetchStatus === "fetching") {
+        // Invalidation alone would reuse the pre-write initial lookup.
+        void queryClient.cancelQueries(filter);
+      } else if (list?.guestScope !== guestScope) continue;
+      void queryClient.invalidateQueries(filter);
+    }
+  };
   const renameMutation = useMutation({
     networkMode: "always",
     onMutate: captureGuest,
@@ -246,7 +261,7 @@ export function useChatList(
     onSuccess: ({ chat }, _, guestScope) => updateChats(current =>
       current.map(item => item.id === chat.id && !newer(item, chat) ? { ...item, ...chat } : item),
       guestScope),
-    onSettled: invalidate,
+    onSettled: (_data, _error, _variables, guestScope) => refreshAfterWrite(guestScope),
   });
 
   const deleteMutation = useMutation({
@@ -265,7 +280,7 @@ export function useChatList(
       takeChatContinuation(queryClient, id);
       updateChats(current => current.filter(item => item.id !== id), guestScope);
     },
-    onSettled: invalidate,
+    onSettled: (_data, _error, _variables, guestScope) => refreshAfterWrite(guestScope),
   });
 
   // A signed-in list can survive an outage. A guest cookie can change
@@ -295,8 +310,15 @@ export function useChatList(
   // for that exact chat remains usable even while the guest list is hidden.
   const summary = transcript && !changed && !authLoading && query.data?.guestScope === transcript.guestScope
     ? query.data.chats.find(item => item.id === transcript.id) : undefined;
-  // On an exact millisecond tie, keep the name confirmed by the list or PATCH.
-  const title = transcript && summary && !newer(transcript, summary) ? summary.conversationName : transcript?.conversationName;
+  // Reconcile before filtering or announcing a count. Waiting for the cache
+  // update below could briefly report no matches for the newer title.
+  const current = summary && transcript && newer(transcript, summary)
+    ? { ...summary, conversationName: transcript.conversationName, modifiedAt: transcript.modifiedAt }
+    : summary;
+  const title = (current ?? transcript)?.conversationName;
+  const chats = !saved ? [] : current && current !== summary
+    ? saved.chats.map(item => item === summary ? current : item)
+    : saved.chats;
   // Either read can finish first. Only add an absent row to an existing
   // stale list for the continuation that opened this exact transcript.
   useEffect(() => {
@@ -335,7 +357,7 @@ export function useChatList(
     history,
     checkingOwner,
     ownerChanged: changed,
-    chats: saved ? saved.chats : [],
+    chats,
     guestScope: verified ? query.data?.guestScope : null,
     isLoading: query.isPending || (!verified && query.isFetching),
     isError: query.isError,

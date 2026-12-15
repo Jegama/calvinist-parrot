@@ -59,6 +59,17 @@ type PendingAction =
 // including an explicit Clear search.
 const searchKey = ["chat-title-search"];
 
+// A guest refresh can remove a focused control. A stable callback ref
+// hands focus back before removal without moving it on other updates.
+function useFocusOnRemoval(target: React.RefObject<HTMLElement | null>) {
+  return React.useCallback((node: HTMLElement | null) => {
+    if (!node) return;
+    return () => {
+      if (node.contains(document.activeElement)) target.current?.focus();
+    };
+  }, [target]);
+}
+
 function useTitleSearch(owner: string | null, transcriptOwner: string | null) {
   const client = useQueryClient();
   const { data } = useQuery<{ owner: string; value: string } | null>({
@@ -101,6 +112,10 @@ export function AppSidebar({
   const [announcement, setAnnouncement] = React.useState("");
   const searchId = React.useId();
   const search = React.useRef<HTMLInputElement>(null);
+  const dialog = React.useRef<HTMLDivElement>(null);
+  const cancel = React.useRef<HTMLButtonElement>(null);
+  const restoreSearch = useFocusOnRemoval(search);
+  const restoreCancel = useFocusOnRemoval(cancel);
   const { isMobile, open, openMobile } = useSidebar();
   const visible = isMobile ? openMobile : open;
   const wasVisible = React.useRef(visible);
@@ -129,6 +144,11 @@ export function AppSidebar({
   const groups = React.useMemo(() => groupChatsByDate(visibleChats), [visibleChats]);
   const failed = history.status === "error" || history.status === "stale";
   const unverified = history.status === "loading" || history.status === "error";
+  // The modal hides the sidebar's status. Announce recovery here only
+  // if this dialog actually stayed open through a guest check.
+  const [dialogChecked, setDialogChecked] = React.useState(false);
+  if (pendingAction && unverified && !dialogChecked) setDialogChecked(true);
+  if (!pendingAction && dialogChecked) setDialogChecked(false);
   const notice = {
     loading: "Loading conversations…",
     refreshing: "Refreshing saved results…",
@@ -167,7 +187,8 @@ export function AppSidebar({
         setAnnouncement("Conversation renamed.");
       } else {
         await onDelete(pendingAction.chat.id);
-        onDeleted?.(pendingAction.chat.id);
+        // The reader may have gone Back to another chat during the write.
+        if (dialog.current?.isConnected) onDeleted?.(pendingAction.chat.id);
         setAnnouncement("Conversation deleted.");
       }
       setPendingAction(null);
@@ -208,7 +229,7 @@ export function AppSidebar({
           <div className="flex min-h-11 items-center justify-between gap-1">
             <label htmlFor={searchId} className="text-sm font-medium">Search chat titles</label>
             {query && (
-              <Button type="button" variant="ghost" size="sm" className="min-h-11 px-1" onClick={() => {
+              <Button ref={restoreSearch} type="button" variant="ghost" size="sm" className="min-h-11 px-1" onClick={() => {
                 setQuery("");
                 search.current?.focus();
               }}>
@@ -241,7 +262,7 @@ export function AppSidebar({
             )}
           </div>
           {failed && (
-            <Button type="button" variant="outline" className="min-h-11" onClick={() => {
+            <Button ref={restoreSearch} type="button" variant="outline" className="min-h-11" onClick={() => {
               search.current?.focus();
               history.retry();
             }}>
@@ -259,7 +280,7 @@ export function AppSidebar({
               <SidebarGroupContent>
                 <SidebarMenu>
                   {group.chats.map((chat) => (
-                    <SidebarMenuItem key={chat.id}>
+                    <SidebarMenuItem key={chat.id} ref={restoreSearch}>
                       <SidebarMenuButton
                         asChild
                         isActive={chat.id === currentChatId}
@@ -292,7 +313,15 @@ export function AppSidebar({
                             <MoreHorizontal className="h-4 w-4" />
                           </SidebarMenuAction>
                         </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="max-w-64">
+                        <DropdownMenuContent align="end" className="max-w-64" onCloseAutoFocus={event => {
+                          // The portalled menu may have lost its trigger in the same refresh.
+                          const trigger = (event.currentTarget as HTMLElement).getAttribute("aria-labelledby");
+                          if (!trigger || document.getElementById(trigger)) return;
+                          event.preventDefault();
+                          if (document.activeElement === document.body || document.activeElement === search.current?.closest('[data-sidebar="sidebar"]')) {
+                            search.current?.focus();
+                          }
+                        }}>
                           {!chat.startedViaMcp && (
                             <DropdownMenuItem
                               className="whitespace-normal"
@@ -329,7 +358,7 @@ export function AppSidebar({
           if (!open) cancelAction();
         }}
       >
-        <DialogContent onCloseAutoFocus={event => {
+        <DialogContent ref={dialog} tabIndex={-1} onCloseAutoFocus={event => {
           event.preventDefault();
           search.current?.focus();
         }}>
@@ -362,10 +391,13 @@ export function AppSidebar({
               }}
             />
           ) : null}
-          {unverified && <p role="status" className="text-sm">{notice}</p>}
+          <p role="status" className={unverified ? "text-sm" : "sr-only"}>
+            {unverified ? notice : dialogChecked ? "History loaded." : ""}
+          </p>
           {pendingAction && announcement && <p role="alert" className="text-sm">{announcement}</p>}
           <DialogFooter className="gap-2">
             <Button
+              ref={cancel}
               type="button"
               variant="outline"
               onClick={cancelAction}
@@ -374,12 +406,18 @@ export function AppSidebar({
               Cancel
             </Button>
             {history.status === "error" && !isSaving && (
-              <Button type="button" onClick={history.retry}>Retry</Button>
+              <Button ref={restoreCancel} type="button" onClick={history.retry}>Retry</Button>
             )}
             <Button
+              key={unverified ? "checking" : "confirm"}
+              ref={restoreCancel}
               type="button"
               variant={pendingAction?.type === "delete" ? "destructive" : "default"}
-              onClick={() => void finishAction()}
+              onClick={() => {
+                // Both action buttons become disabled during the request.
+                dialog.current?.focus();
+                void finishAction();
+              }}
               disabled={
                 unverified || isSaving || !!announcement ||
                 (pendingAction?.type === "rename" && !renameValue.trim())
