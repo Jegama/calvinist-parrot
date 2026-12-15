@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.3.4 — December 15, 2026
+
+- Keep each Personal Journal reflection and prayer suggestion with the entry that inspired it. If another reflection finishes while you’re reading, choose View entry to open it. Only saved suggestions can be added to the household. [#203](https://github.com/Jegama/calvinist-parrot/pull/203)
+
 ## 4.3.3 — December 15, 2026
 
 - See when sign-out is in progress and retry if the account is still signed in or the connection drops. The app checks an interrupted sign-out before clearing drafts on this device. [#202](https://github.com/Jegama/calvinist-parrot/pull/202)

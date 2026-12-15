@@ -58,3 +58,57 @@ it("allows sharing again after deletion while open or during a trip to the track
     vi.unstubAllGlobals();
   }
 });
+
+it("keeps each pending household addition with its source after switching entries", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const held = Promise.withResolvers<Response>();
+  const posts: object[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.method !== "POST") return Response.json([]);
+    posts.push(JSON.parse(String(init.body)));
+    return posts.length === 1 ? held.promise : Response.json({ id: "trip-prayer" });
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  const render = (id: string) => act(async () => {
+    const call2 = {
+      ...journalResponses.suggestedPrayerRequests,
+      suggestedPrayerRequests: [{ title: id, notes: `Pray for ${id}`, linkedScripture: "James 1:19" }],
+    };
+    root.render(
+      <QueryClientProvider client={client}>
+        <SuggestedRequestsPanel key={id} entryId={id} call2={call2} hasHousehold />
+      </QueryClientProvider>
+    );
+  });
+  const button = () => node.querySelector("button")!;
+  const check = (disabled: boolean) => act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(button().disabled).toBe(disabled);
+  });
+  try {
+    await render("friend");
+    await check(false);
+    await act(async () => button().click());
+    await render("trip");
+    await check(false);
+    await render("friend");
+    await check(true);
+    await act(async () => button().click());
+    await render("trip");
+    await check(false);
+    await act(async () => button().click());
+    await act(async () => held.resolve(Response.json({ id: "friend-prayer" })));
+    expect(posts).toEqual(["friend", "trip"].map(id => ({
+      requestText: id, notes: `Pray for ${id}`, linkedScripture: "James 1:19",
+      linkedToFamily: "household", linkedJournalEntryId: id,
+    })));
+    expect(client.getQueryData(["prayer-requests", "suggestions", "friend"])).toHaveLength(1);
+    expect(client.getQueryData(["prayer-requests", "suggestions", "trip"])).toEqual([]);
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    vi.unstubAllGlobals();
+  }
+});
