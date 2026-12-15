@@ -11,6 +11,10 @@ import { accountDraftScope } from "@/lib/question-draft";
 
 export class ChatSessionChanged extends Error {}
 
+class HistoryOwnerChanged extends ChatSessionChanged {
+  constructor(readonly owner: string) { super(); }
+}
+
 const chatSummary = z.object({
   id: z.string().min(1),
   conversationName: z.string(),
@@ -233,24 +237,29 @@ export function useChatList(
   // write receipt to update that row even if the next list read fails.
   const guest = query.data?.guestScope;
   const captureGuest = () => guest;
-  const [writeMismatch, setWriteMismatch] = useState(false);
-  if (authLoading && writeMismatch) setWriteMismatch(false);
+  // The submitting page can unmount before a 412 arrives. Let the active
+  // page receive the rejection, even while its first guest read is pending.
+  const [rejectedOwner, setRejectedOwner] = useState<string | null>(null);
+  useEffect(() => queryClient.getMutationCache().subscribe(event => {
+    if (event.type === "updated" && event.action.type === "error" && event.action.error instanceof HistoryOwnerChanged) {
+      setRejectedOwner(event.action.error.owner);
+    }
+  }), [queryClient]);
+  const pageGuest = guest ?? transcript?.guestScope;
+  const pageOwner = userId ? actorKey : pageGuest ? `guest:${pageGuest}` : null;
+  const writeMismatch = rejectedOwner !== null && rejectedOwner === pageOwner;
+  if (rejectedOwner && !authLoading && pageOwner && !writeMismatch) setRejectedOwner(null);
   const writeHistory = async (url: string, options: RequestInit) => {
     const scope = userId ? await accountDraftScope(userId) : guest;
     if (!scope) throw new ChatSessionChanged();
     const headers = new Headers(options.headers);
     headers.set("x-parrot-draft-scope", scope);
     const response = await fetch(url, { ...options, headers, signal: AbortSignal.timeout(15_000) });
-    if (response.status === 412) throw new ChatSessionChanged();
+    if (response.status === 412) throw new HistoryOwnerChanged(userId ? actorKey : `guest:${scope}`);
     return response;
   };
   const refreshAfterWrite = (error: Error | null, guestScope?: string | null) => {
-    if (error instanceof ChatSessionChanged) {
-      // A rejected write already confirms the change. Don't depend on a
-      // second history request, which could itself fail or finish late.
-      if (userId || queryClient.getQueryData<ChatList>(queryKey)?.guestScope === guestScope) setWriteMismatch(true);
-      return;
-    }
+    if (error instanceof ChatSessionChanged) return;
     if (!guestScope) return invalidate();
     // Back may have opened a fresh guest page while the write was in flight.
     // Recheck through that page's own GET, never copy a receipt between pages.
@@ -324,7 +333,12 @@ export function useChatList(
   // Mask the whole page immediately. Allow one automatic check before
   // requiring an explicit retry if the two reads still disagree.
   useEffect(() => {
-    if (authLoading) return;
+    if (authLoading) {
+      // A check already pending when the rejection arrived can be stale.
+      // Consume the rejection only when its own recheck starts.
+      if (checkingOwner.current) setRejectedOwner(null);
+      return;
+    }
     if (!changed) {
       if (query.isSuccess && !query.isFetching && transcript !== null) checkingOwner.current = false;
       return;

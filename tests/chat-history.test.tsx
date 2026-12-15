@@ -24,8 +24,8 @@ let list: ReturnType<typeof useChatList>;
 
 type Transcript = Parameters<typeof useChatList>[3];
 
-function History({ user, transcript }: { user?: string; transcript?: Transcript }) {
-  const current = useChatList(user, false, reverify, transcript);
+function History({ user, transcript, authLoading }: { user?: string; transcript?: Transcript; authLoading: boolean }) {
+  const current = useChatList(user, authLoading, reverify, transcript);
   useEffect(() => { list = current; }, [current]);
   return (
     <ChatShell
@@ -47,8 +47,8 @@ const search = (value: string, field = input()) => act(async () => {
   field.dispatchEvent(new Event("input", { bubbles: true }));
 });
 const click = (node: HTMLElement) => act(async () => { node.focus(); node.click(); });
-const render = (user: string | undefined = "reader", transcript?: Transcript) => act(async () => {
-  root.render(<QueryClientProvider client={client}><History user={user || undefined} transcript={transcript} /></QueryClientProvider>);
+const render = (user: string | undefined = "reader", transcript?: Transcript, authLoading = false) => act(async () => {
+  root.render(<QueryClientProvider client={client}><History user={user || undefined} transcript={transcript} authLoading={authLoading} /></QueryClientProvider>);
 });
 const wait = async (check: () => void) => vi.waitFor(async () => {
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
@@ -393,6 +393,44 @@ it.each(["PATCH", "DELETE"].flatMap(method => ["", "reader"].map(user => ({ meth
     expect(fetchHistory).toHaveBeenCalledTimes(2);
   },
 );
+
+it.each(["PATCH", "DELETE"].flatMap(method => [
+  { method, user: "", next: "", scope: "one", pending: true },
+  { method, user: "", next: "", scope: "two", pending: true },
+  { method, user: "reader", next: "reader", scope: "", pending: false },
+  { method, user: "reader", next: "another", scope: "", pending: false },
+  { method, user: "reader", next: "reader", scope: "", pending: true },
+  { method, user: "reader", next: "another", scope: "", pending: true },
+]))("routes a delayed $method mismatch to the same reader (account $next, guest $scope, pending $pending)", async ({ method, user, next, scope, pending }) => {
+  const write = Promise.withResolvers<Response>();
+  const lookup = Promise.withResolvers<Response>();
+  fetchHistory.mockResolvedValueOnce(user ? Response.json({ chats }) : guest("one")).mockReturnValueOnce(write.promise)
+    .mockReturnValueOnce(lookup.promise);
+  await render(user);
+  await wait(() => expect(list.history.status).toBe("ready"));
+  await act(async () => {
+    if (method === "PATCH") list.renameChat.mutate({ chatId: "0", conversationName: "New title" });
+    else list.deleteChat.mutate("0");
+  });
+  await wait(() => expect(fetchHistory).toHaveBeenCalledTimes(2));
+  await act(async () => { root.render(null); });
+  await render(next, undefined, Boolean(next) && pending);
+  if (!pending) {
+    lookup.resolve(Response.json({ chats }));
+    await wait(() => expect(list.history.status).toBe("ready"));
+  }
+  await act(async () => { write.resolve(new Response(null, { status: 412 })); });
+  if (pending) {
+    expect(reverify).not.toHaveBeenCalled();
+    lookup.resolve(next ? Response.json({ chats }) : guest(scope));
+    if (next) await render(next);
+  }
+  await wait(() => expect(list.history.status).toBe("ready"));
+  const same = next === "reader" || scope === "one";
+  expect(reverify).toHaveBeenCalledTimes(same ? 1 : 0);
+  expect(links()).toHaveLength(same ? 0 : 50);
+  expect(fetchHistory.mock.calls.filter(([, options]) => options?.method === method)).toHaveLength(1);
+});
 
 it.each(["PATCH", "DELETE"])("settles %s while offline and only repeats the list read on reconnect", async method => {
   fetchHistory.mockImplementation(async (_url, init) => {
