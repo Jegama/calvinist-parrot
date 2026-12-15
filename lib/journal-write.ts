@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { recordEngagement } from "@/lib/analytics/engagement-store";
 import prisma from "@/lib/prisma";
+import { samePlanFields } from "@/lib/plan-fields";
 import { accountDraftScope } from "@/lib/question-draft";
 import { getPersistedJournalGenerationStatus } from "@/types/journal";
 
@@ -13,11 +14,25 @@ export async function checkJournalScope(request: Request, userId: string) {
   }
 }
 
-export function planConflict(error: unknown) {
-  if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2025"].includes(error.code)) {
-    return Response.json({ error: "The saved version changed. Copy your edits before reopening it." }, { status: 409 });
+// A lost receipt can leave the writer retrying either a duplicate ID
+// or an old version. Confirm the exact saved snapshot without rewriting it.
+export async function savePlanVersion<T extends object>(options: {
+  period: number | string;
+  fields: object;
+  patch?: boolean;
+  write: Promise<T> | null;
+  read?: () => Promise<T | null>;
+}) {
+  if (options.write) {
+    try {
+      return await options.write;
+    } catch (error) {
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || !["P2002", "P2025"].includes(error.code)) throw error;
+    }
   }
-  throw error;
+  const saved = await options.read?.();
+  if (saved && samePlanFields(options.period, options.fields, saved, !!options.patch)) return saved;
+  return Response.json({ error: "The saved version changed. Copy your edits before reopening it." }, { status: 409 });
 }
 
 // A lost entry_created event leaves the draft in the editor. The existing

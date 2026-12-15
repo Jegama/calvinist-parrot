@@ -12,10 +12,11 @@ import {
   writeJournalDraft, type JournalScope,
 } from "@/lib/journal-draft";
 import { currentChatLogout } from "@/lib/question-draft";
+import { planRevisionFields } from "@/lib/plan-fields";
 
 const record = z.object({ id: z.string(), updatedAt: z.string() });
 type Base = z.infer<typeof record> | null;
-type Draft<T> = { draftId: string; base: Base; fields: T };
+type Draft<T> = { draftId: string; base: Base; fields: T; revision?: number; submitted?: string };
 const warning = "We couldn’t save this draft. Keep this page open.";
 
 function parse<T>(raw: string | null, schema: z.ZodType<Draft<T>>): Draft<T> | null {
@@ -32,6 +33,7 @@ export function useJournalDraft<T extends object>(options: JournalScope & { sche
   const scope = journalScope(options, draftGeneration);
   const schema = useMemo(() => z.object({
     draftId: z.uuid(), base: record.nullable(), fields: options.schema,
+    revision: z.number().optional(), submitted: z.uuid().optional(),
   }), [options.schema]);
   const read = () => readJournalDraft(scope, (value, key) => {
     const saved = parse(value, schema);
@@ -59,13 +61,13 @@ export function useJournalDraft<T extends object>(options: JournalScope & { sche
   function update(fields: T) {
     if (!current() || !draft || !editing) return;
     setEditor({ scope, id: draft.draftId });
-    writeJournalDraft(key, JSON.stringify({ ...draft, fields }));
+    writeJournalDraft(key, JSON.stringify({ ...draft, fields, revision: (draft.revision ?? 0) + 1 }));
   }
 
   // A save can finish after switching away and resuming the same draft.
   // Only clear the exact draft and fields that were submitted.
-  function clear() {
-    if (current() && read() === snapshot) {
+  function clear(expected = snapshot) {
+    if (current() && read() === expected) {
       writeJournalDraft(key, null);
       setEditor(previous => previous?.scope === scope && previous.id === draft?.draftId ? null : previous);
     }
@@ -73,18 +75,32 @@ export function useJournalDraft<T extends object>(options: JournalScope & { sche
 
   async function prepare() {
     if (!editing || !draft) throw new Error("Reopen your draft before saving.");
-    const [headers, draftId] = await Promise.all([
+    const entry = options.kind === "personal" || options.kind === "log";
+    const [headers, revisionId] = await Promise.all([
       journalHeaders(options.userId),
-      options.kind === "personal" || options.kind === "log"
-        ? journalRevisionId(draft.draftId, draft.fields) : draft.draftId,
+      entry || draft.base ? journalRevisionId(draft.draftId, entry ? draft.fields : planRevisionFields(draft.fields)) : draft.draftId,
     ]);
     if (!current() || read() !== snapshot) {
       throw new Error("This draft changed. Reopen it before saving.");
     }
-    return { headers, draftId, confirm: clear };
+    // A plan edit stays pinned to the original record. Only a retry of
+    // the submitted fields can acknowledge its old version without writing.
+    let expected = snapshot;
+    const retry = !!draft.base && revisionId === draft.submitted;
+    // Pre-filled plans can be saved without a single keystroke.
+    if (!entry && (!snapshot || (draft.base && !retry))) {
+      expected = JSON.stringify(draft.base ? { ...draft, submitted: revisionId } : draft);
+      writeJournalDraft(key, expected);
+    }
+    return {
+      headers: retry ? { ...headers, "x-parrot-draft-retry": "1" } : headers,
+      draftId: entry ? revisionId : draft.draftId,
+      confirm: () => clear(expected),
+    };
   }
 
   return {
+    draftId: draft?.draftId, submitted: !!draft?.submitted,
     editing, available: !!pending && !editing, fields: draft?.fields, base: draft?.base ?? null,
     start, update, prepare, failed, dirty: !!pending,
     resume: () => pending && setEditor({ scope, id: pending.draftId }),

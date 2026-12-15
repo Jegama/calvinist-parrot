@@ -225,15 +225,114 @@ it("keeps a new vision private when the household creates one before the save ar
   expect(button("Resume draft")).toBeDefined();
 });
 
-it("does not clear later edits when confirmation arrives after a child switch", async () => {
+it("allows an exact retry of a new plan after a lost response and reload", async () => {
+  client.setQueryData(annualKey, { children: [{ memberId: child.memberId, plans: [] }] });
+  const plan = <AnnualPlanSection {...child} />;
+  await render(plan);
+  await click("Create Plan");
+  await fill({ characterGoal: "Kindness", competencyGoal: "Sharing" });
+  vi.mocked(fetch).mockRejectedValueOnce(new TypeError("Lost response"));
+  await click("Save Plan");
+  await settle();
+  const request = vi.mocked(fetch).mock.calls[0][1]!;
+  const { draftId, ...fields } = JSON.parse(String(request.body));
+  const saved = { ...fields, id: draftId, competencyType: "PERSONAL", updatedAt: savedPlan.updatedAt };
+  const data = { children: [{ memberId: child.memberId, plans: [saved] }] };
+  await render(null);
+  client.setQueryData(annualKey, data);
+  await render(plan);
+  await click("Resume draft");
+  expect(button("Save Plan").disabled).toBe(false);
+  await fill({ characterGoal: "A different goal" });
+  expect(button("Save Plan").disabled).toBe(true);
+  await fill({ characterGoal: "Kindness" });
+  vi.mocked(fetch).mockClear().mockResolvedValueOnce(Response.json({ plan: saved }))
+    .mockResolvedValueOnce(Response.json(data));
+  await click("Save Plan");
+  await settle();
+  expect(vi.mocked(fetch).mock.calls[0][1]?.body).toBe(request.body);
+  expect(field("characterGoal")).toBeNull();
+  expect(button("Resume draft")).toBeUndefined();
+  expect(sessionStorage.length).toBe(0);
+});
+
+it("retries an unedited prefilled vision after Undo in an initially blank field", async () => {
+  const section = <MonthlyVisionSection {...child} />;
+  const previous = { ...savedVision, id: "earlier", yearMonth: "2026-11", encourage: "Celebrate", correct: null };
+  client.setQueryData(monthlyKey, { currentYearMonth: "2026-12", visions: [savedVision, previous] });
+  await render(section);
+  await click("Set Vision");
+  expect(field("encourage").value).toBe(previous.encourage);
+  vi.mocked(fetch).mockRejectedValueOnce(new TypeError("Lost response"));
+  await click("Save Vision");
+  await settle();
+  await render(null);
+  const saved = { ...savedVision, encourage: previous.encourage, correct: null, updatedAt: "2026-12-14T00:00:00.000Z" };
+  const data = { currentYearMonth: "2026-12", visions: [saved, previous] };
+  client.setQueryData(monthlyKey, data);
+  await render(section);
+  await click("Resume draft");
+  await fill({ correct: " " });
+  expect(button("Save Vision").disabled).toBe(true);
+  await fill({ correct: "" });
+  expect(button("Save Vision").disabled).toBe(false);
+  vi.mocked(fetch).mockClear().mockResolvedValueOnce(Response.json({ vision: saved }))
+    .mockResolvedValueOnce(Response.json(data));
+  await click("Save Vision");
+  await settle();
+  expect(new Headers(vi.mocked(fetch).mock.calls[0][1]?.headers).get("x-parrot-draft-retry")).toBe("1");
+  expect(sessionStorage.length).toBe(0);
+});
+
+it("allows the original vision PATCH to be confirmed after a lost response and a review update", async () => {
+  const vision = <MonthlyVisionSection {...child} />;
+  await render(vision);
+  await click("Set Vision");
+  await fill({ encourage: "Celebrate" });
+  vi.mocked(fetch).mockRejectedValueOnce(new TypeError("Lost response"));
+  await click("Save Vision");
+  await settle();
+  const request = vi.mocked(fetch).mock.calls[0][1]!;
+  const saved = { ...savedVision, encourage: "Celebrate", reviewNotes: "Updated notes", updatedAt: "2026-12-14T00:00:00.000Z" };
+  const data = { currentYearMonth: "2026-12", visions: [saved] };
+  await render(null);
+  client.setQueryData(monthlyKey, data);
+  await render(vision);
+  await click("Resume draft");
+  expect(button("Save Vision").disabled).toBe(false);
+  vi.mocked(fetch).mockClear().mockResolvedValueOnce(Response.json({ vision: saved }))
+    .mockResolvedValueOnce(Response.json(data));
+  await click("Save Vision");
+  await settle();
+  expect(vi.mocked(fetch).mock.calls[0][1]?.body).toBe(request.body);
+  expect(new Headers(request.headers).has("x-parrot-draft-retry")).toBe(false);
+  expect(new Headers(vi.mocked(fetch).mock.calls[0][1]?.headers).get("x-parrot-draft-retry")).toBe("1");
+  expect(field("encourage")).toBeNull();
+  expect(sessionStorage.length).toBe(0);
+});
+
+it("does not assume a stale revision was saved when this draft was never submitted", async () => {
+  const plan = <AnnualPlanSection {...child} />;
+  await render(plan);
+  await click("Edit");
+  await fill({ characterGoal: "My goal" });
+  await render(null);
+  const revision = { ...savedPlan, characterGoal: "My goal", updatedAt: "2026-12-10T15:00:00.000Z" };
+  client.setQueryData(annualKey, { children: [{ memberId: child.memberId, plans: [revision] }] });
+  await render(plan);
+  await click("Resume draft");
+  expect(button("Save Plan").disabled).toBe(true);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each(["Taking turns", "Sharing"])("protects newer edits ending in %s after a child switch and slow save", async final => {
   const plan = <AnnualPlanSection {...child} />;
   client.setQueryData(annualKey, { children: [{ memberId: child.memberId, plans: [] }] });
   await render(plan);
   await click("Create Plan");
   await fill({ characterGoal: "Patience", competencyGoal: "Sharing" });
   const pending = Promise.withResolvers<Response>();
-  vi.mocked(fetch).mockReturnValueOnce(pending.promise)
-    .mockResolvedValueOnce(Response.json({ children: [{ memberId: child.memberId, plans: [savedPlan] }] }));
+  vi.mocked(fetch).mockReturnValueOnce(pending.promise);
   await click("Save Plan");
   await settle();
   const [url, request] = vi.mocked(fetch).mock.calls[0];
@@ -248,13 +347,16 @@ it("does not clear later edits when confirmation arrives after a child switch", 
   await render(plan);
   await click("Resume draft");
   await fill({ competencyGoal: "Taking turns" });
+  await fill({ competencyGoal: final });
+  const saved = { ...savedPlan, competencyGoal: "Sharing", competencyType: "PERSONAL", id: JSON.parse(request!.body as string).draftId };
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ children: [{ memberId: child.memberId, plans: [saved] }] }));
   await act(async () => {
-    pending.resolve(Response.json({ plan: savedPlan }));
+    pending.resolve(Response.json({ plan: saved }));
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     await new Promise(resolve => setTimeout(resolve, 0));
   });
-  expect(field("competencyGoal").value).toBe("Taking turns");
-  expect(button("Save Plan").disabled).toBe(true);
+  expect(field("competencyGoal").value).toBe(final);
+  expect(button("Save Plan").disabled).toBe(final !== "Sharing");
 });
 
 it("warns on failed device storage, keeps editing, and permits an explicit save", async () => {
@@ -329,7 +431,10 @@ it("keeps both December editors independent and sends next year’s draft as a n
   expect(fetch).not.toHaveBeenCalled();
 
   const created = { ...savedPlan, id: "next", year: 2027, characterGoal: "Gentleness", competencyGoal: "Collaboration" };
-  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ plan: created }))
+  vi.mocked(fetch).mockImplementationOnce(async (_, init) => {
+    created.id = JSON.parse(String(init?.body)).draftId;
+    return Response.json({ plan: created });
+  })
     .mockResolvedValueOnce(Response.json({ children: [{ memberId: child.memberId, plans: [created, savedPlan] }] }));
   await click("Save 2027 Plan");
   await settle();

@@ -5,7 +5,8 @@
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { checkJournalScope, planConflict } from "@/lib/journal-write";
+import { checkJournalScope, savePlanVersion } from "@/lib/journal-write";
+import { monthlyVisionFields } from "@/lib/plan-fields";
 import prisma from "@/lib/prisma";
 import { requireAuthenticatedUser } from "@/lib/auth";
 import { assertHouseholdAccess } from "@/lib/householdService";
@@ -185,8 +186,14 @@ export async function POST(request: Request) {
   // vision. Review notes and older callers retain their partial upsert.
   const fields = { memoryVerse, characterFocus, competencyFocus, emphasize, watchFor, encourage, correct, reviewNotes };
   const data = { memberId, yearMonth, ...fields };
+  const target = { id: draftId.data, memberId, yearMonth };
   const vision = draftId.data
-    ? await prisma.discipleshipMonthlyVision.create({ data: { ...data, id: draftId.data } }).catch(planConflict)
+    ? await savePlanVersion({
+        period: yearMonth,
+        fields: body,
+        write: prisma.discipleshipMonthlyVision.create({ data: { ...data, id: draftId.data } }),
+        read: () => prisma.discipleshipMonthlyVision.findUnique({ where: target }),
+      })
     : await prisma.discipleshipMonthlyVision.upsert({
         where: { memberId_yearMonth: { memberId, yearMonth } },
         create: data,
@@ -253,33 +260,26 @@ export async function PATCH(request: Request) {
     );
   }
 
-  if (body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== vision.updatedAt.toISOString()) {
-    return NextResponse.json({ error: "The saved version changed." }, { status: 409 });
-  }
-
-  // Filter allowed update fields
-  const allowedFields = [
-    "memoryVerse",
-    "characterFocus",
-    "competencyFocus",
-    "emphasize",
-    "watchFor",
-    "encourage",
-    "correct",
-    "reviewNotes",
-  ];
-
+  const stale = body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== vision.updatedAt.toISOString();
   const filteredUpdates: Record<string, unknown> = {};
-  for (const key of allowedFields) {
+  for (const key of monthlyVisionFields) {
     if (key in updates) {
       filteredUpdates[key] = updates[key];
     }
   }
 
-  const updatedVision = await prisma.discipleshipMonthlyVision.update({
-    where: { id: visionId, updatedAt: vision.updatedAt },
-    data: filteredUpdates,
-  }).catch(planConflict);
+  const target = { id: vision.id, memberId: vision.memberId, yearMonth: vision.yearMonth };
+  const updatedVision = await savePlanVersion({
+    period: vision.yearMonth,
+    fields: filteredUpdates,
+    patch: true,
+    write: stale ? null : prisma.discipleshipMonthlyVision.update({
+      where: { ...target, updatedAt: vision.updatedAt },
+      data: filteredUpdates,
+    }),
+    read: request.headers.get("x-parrot-draft-retry") === "1"
+      ? () => prisma.discipleshipMonthlyVision.findUnique({ where: target }) : undefined,
+  });
   if (updatedVision instanceof Response) return updatedVision;
 
   return NextResponse.json({

@@ -259,6 +259,26 @@ describe("LogsSection recovery", () => {
     expect(container.textContent).toContain("Shepherding reflection incomplete");
   });
 
+  it("waits for the saved reflection after a retry stream drops before the final stage", async () => {
+    const refreshed = Promise.withResolvers<Response>();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ type: "progress", message: "Finishing reflection" })))
+      .mockReturnValueOnce(refreshed.promise);
+    await click("Retry reflection");
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/kids-discipleship/logs?memberId=child-1"));
+    expect(container.textContent).not.toContain("Retry reflection");
+    await act(async () => {
+      refreshed.resolve(Response.json({
+        logs: [{ ...partialLog, tags: ["recovered"], aiOutput: { call1: partialCall1, call2: {} } }],
+      }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    await vi.waitFor(() => expect(container.textContent).toContain("recovered"));
+    expect(container.textContent).not.toContain("Retry reflection");
+    expect(container.textContent).not.toContain("Generation stopped");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps a newly checkpointed reflection when the next stage of a retry fails", async () => {
     const logsKey = ["kids-discipleship", "logs", "child-1"];
     await act(async () => {

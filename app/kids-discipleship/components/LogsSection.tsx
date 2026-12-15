@@ -457,14 +457,14 @@ export function LogsSection({ userId, memberId, childName }: Props) {
         setSubmissionError(message);
       }
     } finally {
-      setIsSubmitting(false);
-      setStreamProgress(null);
       // Keep the saved log in history even if the reflection stream broke.
       if (createdLogId) {
-        void queryClient.invalidateQueries({
+        await queryClient.invalidateQueries({
           queryKey: ["kids-discipleship", "logs", memberId],
         });
       }
+      setIsSubmitting(false);
+      setStreamProgress(null);
     }
   };
 
@@ -478,7 +478,6 @@ export function LogsSection({ userId, memberId, childName }: Props) {
         message: "Regenerating shepherding reflection...",
       });
       setLogActionError(null);
-      let completed = false;
 
       try {
         const response = await fetch(
@@ -486,9 +485,6 @@ export function LogsSection({ userId, memberId, childName }: Props) {
           { method: "POST", headers: await journalHeaders(userId) }
         ).then(verifyJournalResponse);
 
-        if (response.status === 409) {
-          void queryClient.invalidateQueries({ queryKey: ["kids-discipleship", "logs", memberId] });
-        }
         await consumeLogStream(response, (event) => {
           switch (event.type) {
             case "entry_created":
@@ -516,7 +512,6 @@ export function LogsSection({ userId, memberId, childName }: Props) {
               break;
 
             case "done":
-              completed = true;
               updateVisibleLog(entry.id, (current) => ({
                 ...current,
                 tags: event.entry.tags || [],
@@ -529,16 +524,7 @@ export function LogsSection({ userId, memberId, childName }: Props) {
           }
         });
 
-        if (completed) {
-          await Promise.all([
-            queryClient.invalidateQueries({
-              queryKey: ["kids-discipleship", "logs", memberId],
-            }),
-            queryClient.invalidateQueries({
-              queryKey: ["kids-discipleship", "prayer-focus", memberId],
-            }),
-          ]);
-        }
+        void queryClient.invalidateQueries({ queryKey: ["kids-discipleship", "prayer-focus", memberId] });
       } catch (error) {
         setLogActionError({
           id: entry.id,
@@ -548,6 +534,9 @@ export function LogsSection({ userId, memberId, childName }: Props) {
               : "AI processing failed. Please try again.",
         });
       } finally {
+        // A dropped stream can miss a committed stage. Wait for the saved
+        // record before offering another retry, even on error or conflict.
+        await queryClient.invalidateQueries({ queryKey: ["kids-discipleship", "logs", memberId] });
         setRetryingLogId(null);
         setRetryProgress(null);
       }

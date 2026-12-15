@@ -179,6 +179,32 @@ describe.skipIf(!databaseUrl)("structured generation through the HTTP handlers a
     }
   });
 
+  it("acknowledges only the same plan or vision snapshot without changing its saved version", async () => {
+    const year = new Date().getFullYear() + 2;
+    const yearMonth = year + "-03";
+    const plan = { memberId, year, draftId: randomUUID(), characterGoal: "Patience", competencyGoal: "Cooking" };
+    const vision = { memberId, yearMonth, draftId: randomUUID(), encourage: "Keep going" };
+    const saved = await (await createPlan(submit(plan))).json();
+    const recorded = await (await createVision(submit(vision))).json();
+    expect(await (await createPlan(submit(plan))).json()).toEqual(saved);
+    expect(await (await createVision(submit(vision))).json()).toEqual(recorded);
+    expect((await createPlan(submit({ ...plan, year: year + 1 }))).status).toBe(409);
+    expect((await createVision(submit({ ...vision, yearMonth: year + "-04" }))).status).toBe(409);
+    const patchPlan = { planId: plan.draftId, characterAction: "Listen", expectedUpdatedAt: saved.plan.updatedAt };
+    const patchVision = { visionId: vision.draftId, correct: "Practice", expectedUpdatedAt: recorded.vision.updatedAt };
+    const updated = await (await updatePlan(submit(patchPlan))).json();
+    const revised = await (await updateVision(submit(patchVision))).json();
+    const retry = { "x-parrot-draft-retry": "1" };
+    expect((await updatePlan(submit(patchPlan))).status).toBe(409);
+    expect((await updateVision(submit(patchVision))).status).toBe(409);
+    expect(await (await updatePlan(submit(patchPlan, retry))).json()).toEqual(updated);
+    expect(await (await updateVision(submit(patchVision, retry))).json()).toEqual(revised);
+    expect((await createPlan(submit(plan))).status).toBe(409);
+    expect((await createVision(submit(vision))).status).toBe(409);
+    expect((await updatePlan(submit({ ...patchPlan, characterAction: "Changed" }, retry))).status).toBe(409);
+    expect((await updateVision(submit({ ...patchVision, correct: "Changed" }, retry))).status).toBe(409);
+  });
+
   it("guards plan and vision edits atomically and preserves separate review notes", async () => {
     const year = new Date().getFullYear() + 1;
     const yearMonth = year + "-03";
