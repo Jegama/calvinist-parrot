@@ -1,6 +1,6 @@
 // utils/bibleUtils.ts
 
-import { getBookId } from '@/utils/bookMappings';
+import { bookNameToId, getBookId } from '@/utils/bookMappings';
 import { VerseContent } from '@/types/bible';
 
 type CommentaryCacheKey = string;
@@ -90,14 +90,22 @@ export function extractText(contentItem: VerseContent | string): string {
 
 const UNICODE_DASH_CLASS = '\\-\\u2010\\u2011\\u2012\\u2013\\u2014\\u2015\\u2212\\uFE58\\uFE63\\uFF0D';
 
+const books = Object.keys(bookNameToId)
+  .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll(' ', '\\s+'))
+  .join('|');
+const number = '[1-9]\\d{0,2}';
+// The reader loads one chapter. Never turn John 3:16–4:2 into John 3:16–4.
+const crossChapter = `${number}\\s*[${UNICODE_DASH_CLASS}]\\s*${number}:\\d`;
+const verse = `(?!${crossChapter})${number}(?:[${UNICODE_DASH_CLASS}]${number})?`;
+// A comma may introduce another verse or a numbered book (“John 3:16,1 Peter 3:15”).
+const moreVerses = `(?:,(?![1-3]\\s+\\p{L}+\\s+\\d+:)${verse})*`;
+const word = '[\\p{L}\\p{M}\\p{N}_]';
+
 export const bibleVerseRegex = new RegExp(
-  `\\b(?!In\\b)(?:[1-3]\\s)?(?!In\\b)[A-Z][a-zA-Z]+(?:\\s+[A-Z][a-zA-Z]+)*\\s+\\d+:\\d+(?:[${UNICODE_DASH_CLASS}]\\d+|(?:,\\d+)+)*\\b`,
-  'g'
+  `(?<!${word})(?:${books})\\s+${number}:${verse}${moreVerses}(?!${word})`,
+  'giu'
 );
 
-export const extractReferences = (text: string): string[] => {
-  const matches = text.match(bibleVerseRegex);
-  return matches
-    ? matches.map(ref => ref.trim().replace(/[.,;:]$/, ''))
-    : [];
-};
+export function extractReferences(text: string): string[] {
+  return text.match(bibleVerseRegex) ?? [];
+}
