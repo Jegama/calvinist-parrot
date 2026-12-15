@@ -321,8 +321,8 @@ export function useChatList(
       : query.failureCount || query.isPaused ? saved ? "stale" : "error"
       : "ready",
     ownerKey: changed ? "changed" : userId ? actorKey : sidebar.key,
-    searchOwner: authLoading || changed ? null : userId ? actorKey : guest ? `guest:${guest}` : null,
-    transcriptOwner: !authLoading && !changed && transcript?.guestScope ? `guest:${transcript.guestScope}` : null,
+    searchOwner: !verified ? null : userId ? actorKey : `guest:${guest}`,
+    transcriptOwner: !authLoading && !changed && !guest && transcript?.guestScope ? `guest:${transcript.guestScope}` : null,
     refreshIfStale: () => {
       if (userId && (stale || !navigator.onLine)) void query.refetch({ cancelRefetch: false });
     },

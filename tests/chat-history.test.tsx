@@ -166,20 +166,62 @@ it("reports offline instead of pausing forever and retries after reconnect", asy
   await wait(() => expect(links()).toHaveLength(50));
 });
 
-it("keeps unverified guest titles hidden and clears the filter only when the guest changes", async () => {
-  fetchHistory.mockResolvedValueOnce(guest("one")).mockResolvedValueOnce(error())
-    .mockResolvedValueOnce(guest("one")).mockResolvedValueOnce(guest("two"));
+it.each([true, false])("masks both guest titles and search until the same guest is confirmed (restored %s)", async restored => {
+  const pending = Promise.withResolvers<Response>();
+  const retry = Promise.withResolvers<Response>();
+  fetchHistory.mockResolvedValueOnce(guest("one"));
   await render("");
+  await wait(() => expect(links()).toHaveLength(50));
+  await search("psalm");
+  if (restored) {
+    await act(async () => { root.render(null); });
+    fetchHistory.mockResolvedValueOnce(guest("one"));
+    await render("", { ...chats[0], guestScope: "one" });
+    await wait(() => expect(links()).toHaveLength(2));
+  }
+  fetchHistory.mockReturnValueOnce(pending.promise).mockReturnValueOnce(retry.promise).mockResolvedValueOnce(guest("two"));
+  await act(async () => { void list.refetch(); });
+  await wait(() => expect(list.history.status).toBe("loading"));
+  expect(input().value).toBe("");
+  expect(button("Clear search")).toBeUndefined();
+  pending.resolve(error());
+  await wait(() => expect(button("Retry")).toBeTruthy());
+  expect(input().value).toBe("");
+  expect(links()).toHaveLength(0);
+  expect(text()).not.toContain("Showing saved results");
+  await click(button("Retry"));
+  await wait(() => expect(list.history.status).toBe("loading"));
+  expect(input().value).toBe("");
+  retry.resolve(guest("one"));
+  await wait(() => expect(links()).toHaveLength(2));
+  expect(input().value).toBe("psalm");
+  await act(async () => { await list.refetch(); });
+  await wait(() => expect(reverify).toHaveBeenCalledOnce());
+  expect(input().value).toBe("");
+});
+
+it.each([
+  { navigate: false, clear: false }, { navigate: false, clear: true },
+  { navigate: true, clear: false }, { navigate: true, clear: true },
+])("keeps new guest edits local until verified (navigate $navigate, clear $clear)", async ({ navigate, clear }) => {
+  fetchHistory.mockResolvedValueOnce(guest("one")).mockResolvedValueOnce(error()).mockResolvedValueOnce(guest("one"));
+  await render("", { ...chats[0], guestScope: "one" });
   await wait(() => expect(links()).toHaveLength(50));
   await search("psalm");
   await act(async () => { await list.refetch(); });
   await wait(() => expect(button("Retry")).toBeTruthy());
-  expect(links()).toHaveLength(0);
-  expect(text()).not.toContain("Showing saved results");
-  await click(button("Retry"));
-  await wait(() => expect(links()).toHaveLength(2));
-  await act(async () => { await list.refetch(); });
-  await wait(() => expect(input().value).toBe(""));
+  expect(input().value).toBe("");
+  await search("part 0");
+  if (clear) await click(button("Clear search"));
+  if (navigate) {
+    await act(async () => { root.render(null); });
+    await render("");
+  } else {
+    await click(button("Retry"));
+  }
+  await wait(() => expect(list.history.status).toBe("ready"));
+  expect(input().value).toBe(clear || navigate ? "" : "part 0");
+  expect(links()).toHaveLength(clear || navigate ? 50 : 1);
 });
 
 it("masks a guest rename during an outage and retires late notices after a guest change", async () => {

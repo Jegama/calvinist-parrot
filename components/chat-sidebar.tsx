@@ -61,17 +61,25 @@ const searchKey = ["chat-title-search"];
 
 function useTitleSearch(owner: string | null, transcriptOwner: string | null) {
   const client = useQueryClient();
-  const { data } = useQuery<{ owner: string; value: string }>({
+  const { data } = useQuery<{ owner: string; value: string } | null>({
     queryKey: searchKey, queryFn: skipToken, gcTime: Infinity,
   });
   const [edit, setQuery] = React.useState<string | null>(null);
+  const [previousOwner, setPreviousOwner] = React.useState(owner);
+  // Mask the local copy immediately when verification lapses. The cache
+  // can restore it after a match, unless a new edit was made while waiting.
+  if (owner !== previousOwner) {
+    setPreviousOwner(owner);
+    if (previousOwner) setQuery(null);
+  }
   const query = edit ?? (owner && owner === data?.owner ? data.value : "");
-  // During a slow list read, the transcript can already identify the
-  // guest typing a new filter. Wait for history before restoring old text.
+  // During the initial list read, a confirmed transcript can identify the
+  // guest typing a new filter. After verification lapses the prior transcript
+  // cannot bind a new search, so retire the old filter and keep edits local.
   const writer = owner ?? (edit !== null ? transcriptOwner : null);
   React.useEffect(() => {
-    if (writer) client.setQueryData(searchKey, { owner: writer, value: query });
-  }, [client, writer, query]);
+    if (writer || edit !== null) client.setQueryData(searchKey, writer ? { owner: writer, value: query } : null);
+  }, [client, writer, query, edit]);
   return [query, setQuery] as const;
 }
 
