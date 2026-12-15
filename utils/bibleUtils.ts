@@ -94,15 +94,16 @@ const books = Object.keys(bookNameToId)
   .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll(' ', '\\s+'))
   .join('|');
 const number = '[1-9]\\d{0,2}';
-// The reader loads one chapter. Never turn John 3:16–4:2 into John 3:16–4.
-const crossChapter = `${number}\\s*[${UNICODE_DASH_CLASS}]\\s*${number}:\\d`;
-const verse = `(?!${crossChapter})${number}(?:[${UNICODE_DASH_CLASS}]${number})?`;
+// Check the whole selection before matching. The one-chapter reader must not
+// open just John 3:16 when the text says John 3:16,18–4:2.
+const crossChapter = `${number}(?:\\s*[,${UNICODE_DASH_CLASS}]\\s*${number})+:\\d`;
+const verse = `${number}(?:[${UNICODE_DASH_CLASS}]${number})?`;
 // A comma may introduce another verse or a numbered book (“John 3:16,1 Peter 3:15”).
 const moreVerses = `(?:,(?![1-3]\\s+\\p{L}+\\s+\\d+:)${verse})*`;
 const word = '[\\p{L}\\p{M}\\p{N}_]';
 
 export const bibleVerseRegex = new RegExp(
-  `(?<!${word})(?:${books})\\s+${number}:${verse}${moreVerses}(?!${word})`,
+  `(?<!${word})(?:${books})\\s+${number}:(?!${crossChapter})${verse}${moreVerses}(?!${word})`,
   'giu'
 );
 

@@ -60,7 +60,7 @@ it("opens a single verse in the anchored popover", async () => {
 it("uses the matched text and offset in Markdown, skipping existing links and code", async () => {
   const content = [
     "NotPsalm 23:4. Read Psalm 23:4, see **1 Peter 3:15** and *Song of Songs 2:1*.",
-    "Meeting 12:30. John 3:16–4:2. [**John 3:16**](/study) and [Mark 1:1][note]. `Luke 1:1`",
+    "Meeting 12:30. John 3:16–4:2. John 3:16,18–4:2. [**John 3:16**](/study) and [Mark 1:1][note]. `Luke 1:1`",
     "```\nActs 1:1\n```",
     "[note]: /note",
   ].join("\n\n");
