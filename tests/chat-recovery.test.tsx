@@ -840,6 +840,61 @@ it.each(["home", "conversation"] as const)("preserves a newer short edit on Back
   if (page === "home") expect(router.push).toHaveBeenCalledOnce();
 });
 
+it.each([null, "account-one"].flatMap(account =>
+  ["current", "back", "late", "other chat", "other reader", "failed", "missing", "mismatched"].map(scenario => ({ account, scenario })),
+))("delivers a deletion only to the matching open chat ($account, $scenario)", async ({ account, scenario }) => {
+  const client = newClient();
+  user = account;
+  params.chatId = "private";
+  const deletion = Promise.withResolvers<Response>();
+  const transcript = Promise.withResolvers<void>();
+  const original = transport.getMockImplementation()!;
+  transport.mockImplementation(async (url, options) => {
+    if (options?.method === "DELETE") return deletion.promise;
+    const response = await original(url, options);
+    if (scenario === "late" && url === "/api/web/chats/private") await transcript.promise;
+    return response;
+  });
+  await visit(scenario === "current" ? "conversation" : "home", client);
+  await act(async () => { button("Delete test chat")!.click(); });
+  await vi.waitFor(() => expect(client.isMutating()).toBe(1));
+  if (scenario === "other chat") params.chatId = "other";
+  if (scenario === "other reader") {
+    if (user) user = "account-two";
+    else guest = "guest-two";
+  }
+  if (scenario === "late") {
+    rows.push({ id: "initial", sender: "user", content: "A saved question", requestId: "prior" });
+    search.set("autoSendMessageId", "initial");
+    history = () => new Response(null, { status: 503 });
+  }
+  if (scenario !== "current") await navigate("conversation", client);
+  if (scenario === "late") {
+    await vi.waitFor(() => expect(transport.mock.calls.some(([url]) => url === "/api/web/chats/private")).toBe(true));
+  } else {
+    await write("A draft in the open chat");
+  }
+  await act(async () => {
+    deletion.resolve(scenario === "failed" ? new Response(null, { status: 503 })
+      : Response.json({ success: true, chatId: scenario === "missing" ? undefined : scenario === "mismatched" ? "other" : "private" }));
+  });
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(client.isMutating()).toBe(0);
+  });
+  await act(async () => { transcript.resolve(); });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  if (["current", "back", "late"].includes(scenario)) {
+    expect(router.push).toHaveBeenCalledExactlyOnceWith("/");
+    expect(container.querySelector('main > p[role="status"]')?.textContent).toBe("Conversation deleted.");
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(transport.mock.calls.some(([url]) => String(url).endsWith("/messages"))).toBe(false);
+  } else {
+    expect(router.push).not.toHaveBeenCalled();
+    expect(editor().value).toBe("A draft in the open chat");
+  }
+});
+
 it("ignores an old guest’s late deletion failure after returning under a new cookie", async () => {
   const client = newClient();
   history = () => Response.json({

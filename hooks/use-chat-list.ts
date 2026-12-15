@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { useAuth } from "@/hooks/use-auth";
 import type { CreateChatRequest } from "@/lib/api/contracts/chat";
@@ -36,6 +36,16 @@ export type ChatHistory = {
 };
 
 type ChatList = { chats: ChatSummary[]; guestScope: string | null };
+
+const deletionKey = (id: string) => ["chat-deletion", id];
+
+// A reader can return to a chat while Delete is in flight. Keep the receipt
+// only for the open page, even if its own transcript is still loading.
+export function useChatDeleted(id: string, userId?: string, guestScope?: string | null) {
+  const { data } = useQuery<string>({ queryKey: deletionKey(id), queryFn: skipToken, gcTime: 0 });
+  const owner = userId ? `account:${userId}` : guestScope ? `guest:${guestScope}` : null;
+  return owner !== null && owner === data;
+}
 
 async function loadChats(userId: string | undefined, signal: AbortSignal): Promise<ChatList> {
   const response = await fetch("/api/user-chats", {
@@ -273,10 +283,18 @@ export function useChatList(
         method: "DELETE",
         signal: AbortSignal.timeout(15_000),
       });
-      if (!response.ok || (await response.json()).success !== true) throw new Error("Failed to delete conversation");
+      const result = response.ok && await response.json();
+      if (result?.success !== true || result.chatId !== chatId) {
+        throw new Error("Failed to delete conversation");
+      }
       return chatId;
     },
     onSuccess: (id, _, guestScope) => {
+      const owner = userId ? actorKey : guestScope ? `guest:${guestScope}` : null;
+      const key = deletionKey(id);
+      if (owner && queryClient.getQueryCache().find({ queryKey: key })?.getObserversCount()) {
+        queryClient.setQueryData(key, owner);
+      }
       takeChatContinuation(queryClient, id);
       updateChats(current => current.filter(item => item.id !== id), guestScope);
     },

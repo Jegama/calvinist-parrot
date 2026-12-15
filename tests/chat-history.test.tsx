@@ -132,7 +132,7 @@ it("uses the empty state only for a valid list and distinguishes a failed refres
 
 it("marks the last good signed-in list after a failed refresh, including after transcript and delete updates", async () => {
   fetchHistory.mockResolvedValueOnce(Response.json({ chats })).mockResolvedValueOnce(error())
-    .mockResolvedValueOnce(Response.json({ success: true })).mockResolvedValueOnce(error())
+    .mockResolvedValueOnce(Response.json({ success: true, chatId: "0" })).mockResolvedValueOnce(error())
     .mockResolvedValueOnce(Response.json({ chats: chats.slice(1) }));
   await render();
   await wait(() => expect(links()).toHaveLength(50));
@@ -359,7 +359,7 @@ it.each(["PATCH", "DELETE"].flatMap(method => ["one", "two"].flatMap(owner =>
     await wait(() => expect(list.history.status).toBe("ready"));
   }
   await act(async () => {
-    write.resolve(Response.json(method === "PATCH" ? { chat: renamed } : { success: true }));
+    write.resolve(Response.json(method === "PATCH" ? { chat: renamed } : { success: true, chatId: "0" }));
   });
   await wait(() => expect(client.isMutating()).toBe(0));
   if (pending) lookup.resolve(history(owner, previous));

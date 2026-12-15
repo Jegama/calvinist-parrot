@@ -22,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useHeaderConfig } from "@/components/providers/header-config-provider";
 import { useAuth } from "@/hooks/use-auth";
-import { useChatList, useChatSession } from "@/hooks/use-chat-list";
+import { useChatDeleted, useChatList, useChatSession } from "@/hooks/use-chat-list";
 import { useQuestionDraft } from "@/hooks/use-question-draft";
 import { accountDraftScope, canAutoSend, questionDraftKey, savedQuestion } from "@/lib/question-draft";
 import {
@@ -97,6 +97,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
     history,
     checkingOwner,
     ownerChanged,
+    guestScope: historyGuest,
     title,
     invalidate: invalidateChatList,
     upsertChat,
@@ -105,11 +106,17 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
   } = useChatList(accountId, authLoading, reverify, chat);
   const { restore, settle, begin, composer, setStatus, status, attempt: pending } = useQuestionDraft(suspended);
 
+  const deleted = useChatDeleted(params.chatId, accountId, chat?.guestScope ?? historyGuest);
+  const closing = deleted && !authLoading && !ownerChanged;
+  useEffect(() => {
+    if (closing) router.push("/");
+  }, [closing, router]);
+
   const summary = chats.find(item => item.id === params.chatId);
   const readOnly = chat?.id === params.chatId
     ? chat.startedViaMcp
     : summary?.startedViaMcp;
-  const canWrite = !authLoading && !ownerChanged && chat?.id === params.chatId && !chat.startedViaMcp && Boolean(accountId || chat.guestScope);
+  const canWrite = !authLoading && !ownerChanged && !deleted && chat?.id === params.chatId && !chat.startedViaMcp && Boolean(accountId || chat.guestScope);
   const [replyTarget, setReplyTarget] = useState<{ messageId: string; operation: string } | null>(null);
   const pendingVisibility = useRef<{ chatId: string; operation: string } | null>(null);
 
@@ -717,6 +724,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
 
   if (suspended) return <ChatSessionCheck retry={retrySession} />;
   if (ownerChanged) return <ChatSessionCheck retry={reverify} />;
+  if (closing) return <main><p role="status">Conversation deleted.</p></main>;
   return (
     <>
       <ChatShell
@@ -750,9 +758,6 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
         onRename={(chatId, conversationName) =>
           renameChat.mutateAsync({ chatId, conversationName }).then(() => undefined)
         }
-        onDeleted={(chatId) => {
-          if (chatId === params.chatId) router.push("/");
-        }}
       >
         <div className="flex h-full min-h-0 flex-col">
           <div
