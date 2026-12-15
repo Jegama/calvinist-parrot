@@ -9,9 +9,50 @@ vi.mock("@/hooks/use-auth", () => {
   const session = { user: { $id: "viewer" }, loading: false };
   return { useAuth: () => session };
 });
-vi.mock("next/navigation", () => ({ useRouter: () => ({}), useSearchParams: () => new URLSearchParams() }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({}), useSearchParams: () => new URLSearchParams(window.location.search) }));
 vi.mock("@/lib/analytics/engagement-client", () => ({ trackEngagement: vi.fn(async () => {}) }));
 vi.mock("@/components/BibleVerse", () => ({ BibleVerse: () => null }));
+
+it("opens family details from the name, separately from Edit, and returns focus after Escape", async () => {
+  const families = ["Jones", "Rivers"].map(familyName => ({ id: familyName, familyName, children: [] }));
+  window.history.replaceState(null, "", "?tab=families");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("fetch", async (path: string) => {
+    switch (path) {
+      case "/api/prayer-tracker/spaces": return Response.json({ space: { id: "space", spaceName: "Home", members: [] } });
+      case "/api/prayer-tracker/sync":
+      case "/api/prayer-tracker/rotation/session": return Response.json({ spaceId: "space", version: "first" });
+      case "/api/prayer-tracker/requests": return Response.json([]);
+      case "/api/prayer-tracker/families": return Response.json(families);
+      default: throw new Error(`Unexpected request: ${path}`);
+    }
+  });
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const client = new QueryClient();
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><PrayerTrackerPage /></QueryClientProvider>));
+    const title = container.querySelector<HTMLButtonElement>('button[aria-label="View details for Rivers"]')!;
+    const edit = container.querySelector<HTMLButtonElement>('button[aria-label="Edit family Rivers"]')!;
+    expect(title.tabIndex).toBe(0);
+    expect(edit.tabIndex).toBe(0);
+    expect(title.contains(edit)).toBe(false);
+    await act(async () => title.click());
+    expect(document.activeElement).toBe(document.querySelector('[role="dialog"] h2'));
+    expect(document.activeElement?.textContent).toBe("Rivers");
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await vi.waitFor(() => expect(document.activeElement).toBe(title));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    client.clear();
+    window.history.replaceState(null, "", "/");
+    vi.unstubAllGlobals();
+  }
+});
 
 it("syncs a shared session, keeps edits on rename and shows a partner’s receipt", async () => {
   let unavailable: string | null = "/api/prayer-tracker/spaces";

@@ -8,6 +8,8 @@ import { z } from "zod";
 import { useAutoGrowingTextarea } from "@/hooks/use-auto-growing-textarea";
 import { JournalDraftPrompt, JournalDraftStatus, useJournalDraft } from "@/hooks/use-journal-draft";
 import { journalHeaders, verifyJournalResponse } from "@/lib/journal-draft";
+import { journalWordError } from "@/lib/journal-words";
+import { JournalSaveInfo } from "@/components/journal-save-info";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
@@ -190,11 +192,28 @@ async function fetchLogs(memberId: string, headers: HeadersInit, previous: LogEn
   return { ...page, logs };
 }
 
+// The keyboard or a wrapping footer can shrink the form without a new
+// focus event. Reveal only the clipped part, without scrolling the page.
+function keepWritingFieldVisible(panel: HTMLDivElement | null) {
+  if (!panel || typeof ResizeObserver === "undefined") return;
+  const observer = new ResizeObserver(() => {
+    const field = document.activeElement;
+    if (!(field instanceof HTMLTextAreaElement) || !panel.contains(field)) return;
+    const bounds = panel.getBoundingClientRect();
+    const input = field.getBoundingClientRect();
+    if (input.bottom > bounds.bottom) panel.scrollTop += input.bottom - bounds.bottom + 4;
+    else if (input.top < bounds.top) panel.scrollTop -= bounds.top - input.top + 4;
+  });
+  observer.observe(panel);
+  return () => observer.disconnect();
+}
+
 export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props) {
   const queryClient = useQueryClient();
   const draft = useJournalDraft({ userId, memberId, kind: "log", schema: logDraftSchema });
   const fields = draft.fields ?? emptyLog;
   const { category: selectedCategory, entryText, gospelConnection } = fields;
+  const wordError = journalWordError(entryText);
   const chooseCategory = (category: LogEntry["category"]) => {
     if (category !== selectedCategory) draft.update({ ...fields, category });
   };
@@ -422,7 +441,7 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
   );
 
   const handleSubmit = async () => {
-    if (!entryText.trim() || isSubmitting) return;
+    if (wordError || isSubmitting) return;
 
     setIsSubmitting(true);
     setStreamProgress("Creating log...");
@@ -751,13 +770,18 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
               }}
               onCloseAutoFocus={draft.focusResume}
             >
-              <DialogHeader className="shrink-0 space-y-3 px-5 pb-0 pt-5 pr-12 text-left sm:px-6 sm:pt-6 sm:pr-12">
-                <DialogTitle>Log a Parenting Moment for {childName}</DialogTitle>
-                <DialogDescription className="text-sm leading-relaxed">
+              <DialogHeader className="shrink-0 px-5 pt-5 pr-12 text-left sm:px-6 sm:pt-6 sm:pr-12">
+                <DialogTitle className="max-h-[20dvh] overflow-y-auto [overflow-wrap:anywhere]">
+                  Log a Parenting Moment for {childName}
+                </DialogTitle>
+              </DialogHeader>
+              <div
+                ref={keepWritingFieldVisible}
+                className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 pt-3 pb-4 sm:px-6"
+              >
+                <DialogDescription className="pr-7 text-sm leading-relaxed sm:pr-6">
                   Record what happened and how you responded. The reflection will help you consider the heart and connect the moment to Christ.
                 </DialogDescription>
-              </DialogHeader>
-              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6">
                 <JournalDraftStatus draft={draft} disabled={isSubmitting} />
                 {/* Category Toggle */}
                 <div>
@@ -807,6 +831,8 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
                   <Textarea
                     ref={entryTextareaRef}
                     id="entryText"
+                    aria-describedby="log-save-info"
+                    aria-invalid={!!entryText && !!wordError}
                     placeholder={
                       selectedCategory === "NURTURE"
                         ? "Describe the moment of obedience and how you blessed them..."
@@ -841,7 +867,8 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
                   {submissionError}
                 </p>
               )}
-              <DialogFooter className="shrink-0 flex-row justify-end gap-2 border-t bg-background px-5 py-4 sm:px-6 sm:space-x-0">
+              <JournalSaveInfo id="log-save-info" error={wordError} audience="Everyone in your household can read this log." />
+              <DialogFooter className="shrink-0 flex-row justify-end gap-2 bg-background px-5 py-3 sm:px-6 sm:space-x-0">
                 <DialogClose asChild>
                   <Button variant="outline" className="flex-1 sm:flex-none" disabled={isSubmitting}>
                     Close log
@@ -850,7 +877,8 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
                 <Button
                   className="flex-1 sm:flex-none"
                   onClick={handleSubmit}
-                  disabled={!entryText.trim() || isSubmitting}
+                  aria-describedby="log-save-info"
+                  disabled={!!wordError || isSubmitting}
                 >
                   {isSubmitting ? (
                     <>

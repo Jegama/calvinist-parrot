@@ -1,6 +1,6 @@
 "use client";
 
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardTitleButton } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
@@ -268,16 +268,23 @@ export function FamilySection({
                   <div
                     key={family.id}
                     className={joinClassNames(
-                      "rounded-xl border border-border/60 bg-card p-4 shadow-xs transition-colors hover:border-primary/40",
+                      "relative rounded-xl border border-border/60 bg-card p-4 shadow-xs transition-colors hover:border-primary/40",
                       isArchived ? "opacity-75" : ""
                     )}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="flex-1 cursor-pointer space-y-2" onClick={() => onViewFamilyDetail(family)}>
+                      <div className="min-w-0 flex-1 space-y-2">
                         <div className="flex items-center gap-2">
-                          <span className="h-2.5 w-2.5 rounded-full bg-primary/70" aria-hidden="true" />
-                          <h4 className="text-base font-serif font-semibold transition-colors hover:text-primary">
-                            {family.familyName}
+                          <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-primary/70" aria-hidden="true" />
+                          <h4 className="min-w-0 flex-1 text-base font-serif font-semibold">
+                            <CardTitleButton
+                              id={`family-title-${family.id}`}
+                              aria-label={`View details for ${family.familyName}`}
+                              aria-haspopup="dialog"
+                              onClick={() => onViewFamilyDetail(family)}
+                            >
+                              {family.familyName}
+                            </CardTitleButton>
                           </h4>
                         </div>
                         <div className="flex flex-wrap gap-2 text-[11px] font-medium">
@@ -293,7 +300,8 @@ export function FamilySection({
                           )}
                         </div>
                       </div>
-                      <Button size="sm" variant="outline" onClick={() => onEditFamily(family)}>
+                      <Button size="sm" variant="outline" className="relative z-10 min-h-11"
+                        aria-label={`Edit family ${family.familyName}`} onClick={() => onEditFamily(family)}>
                         Edit
                       </Button>
                     </div>

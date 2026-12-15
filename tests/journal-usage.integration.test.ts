@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { POST as addPrayer } from "@/app/api/prayer-tracker/requests/route";
 import { POST as continueChat } from "@/app/api/journal/entries/[id]/continue-chat/route";
 import { GET as listPersonal, POST as createPersonal } from "@/app/api/journal/entries/route";
+import { GET as readFocus } from "@/app/api/journal/focus/route";
 import { GET as readPersonal } from "@/app/api/journal/entries/[id]/route";
 import { POST as retryPersonal } from "@/app/api/journal/entries/[id]/reprocess/route";
 import { POST as createPlan, PATCH as updatePlan } from "@/app/api/kids-discipleship/annual-plan/route";
@@ -31,10 +32,11 @@ const text = "Today I had a hard time listening patiently and I want to grow in 
 const devotional = { title: "Patience", bible_verse: "James 1:19", devotional: "Be quick to listen." };
 const returnedModel = "claude-haiku-5-5-test-version";
 let db: PrismaClient;
+let signedInUser = userId;
 let invalidStage: keyof typeof journalResponses | undefined;
 
 vi.mock("@/lib/prisma", () => ({ get default() { return db; } }));
-vi.mock("@/lib/auth", () => ({ requireAuthenticatedUser: async () => ({ userId, errorResponse: null }) }));
+vi.mock("@/lib/auth", () => ({ requireAuthenticatedUser: async () => ({ userId: signedInUser, errorResponse: null }) }));
 vi.mock("@/utils/generateConversationName", () => ({ generateConversationName: async () => "Synthetic conversation" }));
 vi.mock("@tavily/core", () => ({ tavily: () => ({ search: async () => ({ results: [] }) }) }));
 
@@ -140,6 +142,71 @@ describe.skipIf(!databaseUrl)("structured generation through the HTTP handlers a
   function submit(body: object, headers?: HeadersInit) {
     return new Request("http://localhost/api", { method: "POST", headers, body: JSON.stringify(body) });
   }
+
+  it("searches personal titles and bodies before pagination within the current writer’s journal", async () => {
+    const partner = await db.userProfile.create({ data: { appwriteUserId: randomUUID(), displayName: "Partner" } });
+    const entry = {
+      authorProfileId: profileId, spaceId, entryText: text, tags: ["Friendship"],
+      aiOutput: { create: { call1: { title: "A 50% chance of Snow_Fall", oneSentenceSummary: "Secret summary" }, modelInfo: {} } },
+    };
+    const search = async (query: string, options = "") =>
+      (await listPersonal(new Request(`http://localhost/api?search=${encodeURIComponent(query)}${options}`))).json();
+    try {
+      await db.prayerMember.create({ data: { spaceId, appwriteUserId: partner.appwriteUserId, displayName: "Partner" } });
+      const titleOnly = await db.journalEntry.create({ data: { ...entry, entryDate: new Date("2024-01-01") } });
+      const bodyOnly = await db.journalEntry.create({
+        data: { authorProfileId: profileId, spaceId, entryText: "Fresh snow today", tags: [] },
+      });
+      const privateEntry = await db.journalEntry.create({
+        data: { ...entry, authorProfileId: partner.id, entryText: "Fresh snow at home", entryDate: new Date("2024-01-01") },
+      });
+      const log = await db.journalEntry.create({
+        data: { ...entry, entryType: "DISCIPLESHIP", subjectMemberId: memberId, entryText: "Fresh snow at school" },
+      });
+      expect(await search("SNOW", "&limit=1")).toMatchObject({ entries: [{ id: bodyOnly.id }], total: 2, totalPages: 2 });
+      expect(await search("snow", "&limit=1&page=2")).toMatchObject({ entries: [{ id: titleOnly.id }], total: 2 });
+      expect(await search("snow", "&tags=Friendship")).toMatchObject({ entries: [{ id: titleOnly.id }], total: 1 });
+      for (const phrase of ["50% CHANCE", "_", "%"]) {
+        expect(await search(phrase)).toMatchObject({ entries: [{ id: titleOnly.id }], total: 1 });
+      }
+      expect(await search("Fresh")).toMatchObject({ entries: [{ id: bodyOnly.id }], total: 1 });
+      expect(await search("Secret summary")).toMatchObject({ entries: [], total: 0 });
+
+      signedInUser = partner.appwriteUserId;
+      expect(await search("snow")).toMatchObject({ entries: [{ id: privateEntry.id }], total: 1 });
+      expect((await readPersonal(request(), { params: Promise.resolve({ id: titleOnly.id }) })).status).toBe(403);
+      const household = await readHeritage(request(), { params: Promise.resolve({ id: log.id }) });
+      expect(await household.json()).toMatchObject({ log: { id: log.id, entryText: log.entryText } });
+      const focus = await readFocus(new Request("http://localhost/api?days=30"));
+      expect(await focus.json()).toMatchObject({ entriesAnalyzed: 0, periodDays: 30 });
+      const switched = new Request("http://localhost/api?days=30", { headers: await journalHeaders(userId) });
+      expect((await readFocus(switched)).status).toBe(412);
+    } finally {
+      signedInUser = userId;
+      await db.journalEntry.deleteMany({ where: { authorProfileId: partner.id } });
+      await db.prayerMember.deleteMany({ where: { spaceId, appwriteUserId: partner.appwriteUserId } });
+      await db.userProfile.delete({ where: { id: partner.id } });
+    }
+  });
+
+  it.each(features)("enforces the inclusive $feature word limits on the main text alone", async ({ create }) => {
+    invalidStage = undefined;
+    const input = (count: number) => ({
+      entryText: "  two-words!\t\n".repeat(count), memberId, category: "NURTURE", gospelConnection: text,
+    });
+    const attempts = transport.mock.calls.length;
+    for (const [count, error] of [[14, "Add 1 more word"], [2001, "Remove 1 word"]] as const) {
+      const rejected = await create(submit(input(count)));
+      expect(rejected.status).toBe(400);
+      expect((await rejected.json()).error).toContain(error);
+    }
+    expect(transport).toHaveBeenCalledTimes(attempts);
+    for (const count of [15, 2000]) {
+      const events = await readEvents(await create(submit(input(count))));
+      operationIds.push(events[0].entry.id);
+      expect(events[0].entry.entryText).toBe(input(count).entryText);
+    }
+  });
 
   it("only acknowledges a dated Personal replay for the saved instant", async () => {
     invalidStage = undefined;

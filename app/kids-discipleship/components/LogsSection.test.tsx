@@ -153,6 +153,60 @@ describe("LogsSection recovery", () => {
     });
   }
 
+  it("shows the household audience and counts only What happened for log word limits", async () => {
+    await click("New Log");
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const save = Array.from(dialog.querySelectorAll("button")).find(node => node.textContent?.trim() === "Save Log")!;
+    expect(dialog.textContent).toContain("15–2,000 words");
+    expect(dialog.textContent).toContain("Everyone in your household can read this log.");
+    await write("gospelConnection", connection);
+    for (const [count, message] of [[14, "Add 1 more word"], [15, ""], [2001, "Remove 1 word"], [2000, ""]] as const) {
+      const words = "  two-words!\n\t".repeat(count);
+      await write("entryText", words);
+      expect(save.disabled).toBe(!!message);
+      expect(editor("entryText").disabled).toBe(false);
+      expect(editor("entryText").value).toBe(words);
+      if (message) expect(dialog.textContent).toContain(message);
+      else expect(dialog.textContent).not.toMatch(/Add \d+ more words?|Remove \d+ words?/);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the focused writing field in the log’s scroll area when the available height shrinks", async () => {
+    const observers = new Map<Element, () => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly resize: () => void) {}
+      observe(element: Element) { observers.set(element, this.resize); }
+      disconnect() {
+        for (const [element, resize] of observers) if (resize === this.resize) observers.delete(element);
+      }
+    });
+    await click("New Log");
+    const entry = editor("entryText");
+    const gospel = editor("gospelConnection");
+    const panel = entry.closest<HTMLElement>(".overflow-y-auto")!;
+    const resize = () => observers.get(panel)?.();
+    await write("entryText", "word ".repeat(14));
+    entry.focus();
+    vi.spyOn(panel, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 90, 320, 220));
+    vi.spyOn(entry, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 350, 280, 128));
+    resize();
+    expect(panel.scrollTop).toBeGreaterThanOrEqual(168);
+    expect(document.activeElement).toBe(entry);
+    const first = panel.scrollTop;
+    gospel.focus();
+    vi.spyOn(gospel, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 70, 280, 80));
+    resize();
+    expect(panel.scrollTop).toBeLessThanOrEqual(first - 20);
+    expect(document.activeElement).toBe(gospel);
+    const second = panel.scrollTop;
+    panel.querySelector("button")!.focus();
+    resize();
+    expect(panel.scrollTop).toBe(second);
+    await click("Close log");
+    expect(observers.has(panel)).toBe(false);
+  });
+
   async function poll() {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000);

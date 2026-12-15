@@ -3,7 +3,9 @@
 // POST: Create entry + stream AI results progressively with parallel calls
 
 import { NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { checkJournalScope, createJournalEntry } from "@/lib/journal-write";
+import { journalWordError } from "@/lib/journal-words";
 import prisma from "@/lib/prisma";
 import { getMembershipForUser } from "@/lib/householdService";
 import { getRecentEntryContext } from "@/utils/journal/llm";
@@ -23,7 +25,7 @@ export async function GET(request: Request) {
   const page = parseInt(searchParams.get("page") || "1", 10);
   const requestedLimit = parseInt(searchParams.get("limit") || "20", 10);
   const tags = searchParams.get("tags")?.split(",").filter(Boolean);
-  const search = searchParams.get("search");
+  const search = searchParams.get("search")?.trim();
   const startDate = searchParams.get("startDate");
   const endDate = searchParams.get("endDate");
 
@@ -46,8 +48,7 @@ export async function GET(request: Request) {
   }
 
   // Build where clause
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const where: any = {
+  const where: Prisma.journalEntryWhereInput = {
     authorProfileId: profile.id,
     entryType: "PERSONAL",
   };
@@ -57,13 +58,19 @@ export async function GET(request: Request) {
   }
 
   if (search) {
-    where.entryText = { contains: search, mode: "insensitive" };
+    // Both filters use PostgreSQL LIKE patterns. Search for literal text.
+    const term = search.replace(/[\\%_]/g, "\\$&");
+    where.OR = [
+      { entryText: { contains: term, mode: "insensitive" } },
+      { aiOutput: { call1: { path: ["title"], string_contains: term, mode: "insensitive" } } },
+    ];
   }
 
   if (startDate || endDate) {
-    where.entryDate = {};
-    if (startDate) where.entryDate.gte = new Date(startDate);
-    if (endDate) where.entryDate.lte = new Date(endDate);
+    where.entryDate = {
+      ...(startDate && { gte: new Date(startDate) }),
+      ...(endDate && { lte: new Date(endDate) }),
+    };
   }
 
   // Fetch entries with pagination
@@ -126,26 +133,15 @@ export async function POST(request: Request) {
     if (errorResponse || !authenticatedUserId)
       return errorResponse ?? NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-    if (!entryText) {
+    if (typeof entryText !== "string" || !entryText) {
       return NextResponse.json(
         { error: "Missing entryText" },
         { status: 400 }
       );
     }
 
-    const wordCount = entryText.trim().split(/\s+/).filter(Boolean).length;
-    if (wordCount < 15) {
-      return NextResponse.json(
-        { error: "Entry text is too short. Please write at least a few words describing what happened." },
-        { status: 400 }
-      );
-    }
-    if (wordCount > 2000) {
-      return NextResponse.json(
-        { error: "Entry text is too long. Please keep it under 2,000 words." },
-        { status: 400 }
-      );
-    }
+    const error = journalWordError(entryText);
+    if (error) return NextResponse.json({ error }, { status: 400 });
 
     const mismatch = await checkJournalScope(request, authenticatedUserId);
     if (mismatch) return mismatch;

@@ -93,10 +93,13 @@ describe("Personal Journal draft recovery", () => {
     client.setQueryData(["journal", "focus", "reader"], { entriesAnalyzed: 0 });
     submit.mockReset();
     vi.stubGlobal("fetch", (url: string, options?: RequestInit) => {
+      if (url.startsWith("/api/journal/focus?")) {
+        return Promise.resolve(Response.json({ entriesAnalyzed: saved.length, recurringThemes: [], periodDays: 30 }));
+      }
       if (!options?.method) scopes.push(new Headers(options?.headers).get("x-parrot-draft-scope"));
       if (url.startsWith("/api/journal/entries?")) {
         if (offline) return Promise.reject(new Error("Offline"));
-        return Promise.resolve(Response.json({ ...entries, entries: saved }));
+        return Promise.resolve(Response.json({ ...entries, entries: saved, total: saved.length }));
       }
       if (url === "/api/journal/entries/confirmed" && detail) {
         if (detail instanceof Promise || detail instanceof Response) return Promise.resolve(detail);
@@ -111,6 +114,25 @@ describe("Personal Journal draft recovery", () => {
     await act(async () => root.unmount());
     container.remove();
     client.clear();
+  });
+
+  it("shows the private audience and word limits before typing and leaves invalid entries editable", async () => {
+    await click("Write Today's Entry");
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const save = Array.from(dialog.querySelectorAll("button")).find(node => node.textContent?.trim() === "Save Entry")!;
+    expect(dialog.textContent).toContain("15–2,000 words");
+    expect(dialog.textContent).toContain("Your journal entry stays private.");
+    for (const [count, message] of [[13, "Add 2 more words"], [14, "Add 1 more word"], [15, ""],
+      [2002, "Remove 2 words"], [2001, "Remove 1 word"], [2000, ""]] as const) {
+      const words = "  two-words!\n\t".repeat(count);
+      await write(words);
+      expect(save.disabled).toBe(!!message);
+      expect(editor().disabled).toBe(false);
+      expect(editor().value).toBe(words);
+      if (message) expect(dialog.textContent).toContain(message);
+      else expect(dialog.textContent).not.toMatch(/Add \d+ more words?|Remove \d+ words?/);
+    }
+    expect(submit).not.toHaveBeenCalled();
   });
 
   it("keeps the exact long entry after Escape and a remount until deliberate discard", async () => {
@@ -393,11 +415,6 @@ describe("Personal Journal draft recovery", () => {
     submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: partial, replayed: true }));
     await click("Save Entry");
 
-    const search = (value: string) => act(async () => {
-      const input = container.querySelector("input")!;
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
     const transport = fetch;
     const delayed = Promise.withResolvers<Response>();
     let first: AbortSignal | null | undefined;
@@ -455,7 +472,7 @@ describe("Personal Journal draft recovery", () => {
     submit.mockResolvedValueOnce(new Response(new ReadableStream({ start(c) { controller = c; } })));
     await click(scenario === "save" ? "Save Entry" : "Retry reflection", { expectRefresh: false });
     if (scenario === "save") await act(async () => send({ type: "entry_created", entry: pending }));
-    await act(async () => container.querySelector<HTMLElement>("h3")!.click());
+    await open(0);
     expect(container.textContent).toContain("The selected prayer");
     const overview = { ...journalResponses.title, title: "Different reflection" };
     await act(async () => {
@@ -488,7 +505,7 @@ describe("Personal Journal draft recovery", () => {
     expect(container.textContent).toContain("Reflection in progress");
     expect(container.textContent).not.toContain("Retry");
     if (opened) {
-      await act(async () => container.querySelector<HTMLElement>("h3")!.click());
+      await open(0);
       expect(container.textContent).toContain(progress);
     }
     saved = [{ ...pending, generationStatus: "failed" }];
@@ -527,7 +544,7 @@ describe("Personal Journal draft recovery", () => {
     const held = Promise.withResolvers<Response>();
     detail = held.promise;
     await poll();
-    await act(async () => container.querySelector<HTMLElement>("h3")!.click());
+    await open(0);
     await act(async () => held.resolve(Response.json({ ...pending, generationStatus: "failed" })));
     expect(container.textContent).not.toContain(text);
     expect(container.textContent).not.toContain("Retry reflection");
@@ -557,7 +574,138 @@ describe("Personal Journal draft recovery", () => {
       end: () => act(async () => controller.close()),
     };
   }
-  const open = (index: number) => act(async () => container.querySelectorAll<HTMLElement>("h3")[index].click());
+  const titles = () => container.querySelectorAll<HTMLButtonElement>("h3 button");
+  const open = (index: number) => act(async () => titles()[index].click());
+  const search = (value: string) => act(async () => {
+    const input = container.querySelector("input")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  it.each([false, true])("opens all four title buttons and restores focus and search after close (mobile %s)", async mobile => {
+    viewport.mobile = mobile;
+    const entries = ["Trip", "Friend", "School", "Home"].map(id => ({
+      ...failedEntry(id), aiOutput: reflection("Weekend " + id), generationStatus: "complete", tags: ["virtue:Patience"],
+    }));
+    client.setQueryData(["journal", "entries", "reader", 1, "Weekend", []], { entries, total: 4 });
+    await search("Weekend");
+    expect(titles()).toHaveLength(4);
+    for (const [index, entry] of entries.entries()) {
+      const title = titles()[index];
+      expect(title.tabIndex).toBe(0);
+      expect(title.textContent).toBe(entry.aiOutput.call1.title);
+      await open(index);
+      const heading = document.activeElement;
+      expect(heading?.tagName).toBe("H2");
+      expect(heading?.textContent).toBe(title.textContent);
+      if (mobile) await escape();
+      else await click("Close entry");
+      await vi.waitFor(() => expect(document.activeElement).toBe(title));
+      expect(container.querySelector("input")?.value).toBe("Weekend");
+    }
+  });
+
+  it("distinguishes an empty search from a new journal and explains the window for older entries", async () => {
+    expect(container.textContent).toContain("Start Your First Entry");
+    await seed({ ...failedEntry("older"), entryDate: "2022-01-01" });
+    expect(container.textContent).toContain("Recent focus · Last 30 days");
+    expect(container.textContent).toContain("No entries in the last 30 days.");
+    const input = container.querySelector("input")!;
+    expect(input.placeholder).toBe("Search titles and entries");
+    client.setQueryData(["journal", "entries", "reader", 1, "not found", []], { entries: [], total: 0 });
+    await search("not found");
+    expect(container.textContent).toContain("No entries match your search.");
+    expect(container.textContent).not.toMatch(/first entry|no journal entries yet/i);
+    await click("Clear search");
+    expect(input.value).toBe("");
+    expect(document.activeElement).toBe(input);
+    expect(titles()).toHaveLength(1);
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("returns to the detail on Cancel and search after deleting it (mobile %s)", async mobile => {
+    viewport.mobile = mobile;
+    await seed({ ...failedEntry("friend"), generationStatus: "complete", aiOutput: reflection("Friend") });
+    await open(0);
+    await click("Delete Entry");
+    await click("Cancel");
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Friend"));
+    await click("Delete Entry");
+    saved = [];
+    submit.mockResolvedValueOnce(Response.json({ success: true }));
+    await click("Delete Entry");
+    await vi.waitFor(() => expect(document.activeElement).toBe(container.querySelector("input")));
+    expect(titles()).toHaveLength(0);
+  });
+
+  it("returns focus to the selected entry on retry and leaves the reader in search when it completes", async () => {
+    await seed(failedEntry("friend"));
+    await open(0);
+    const retry = Array.from(container.querySelectorAll("button")).find(node => node.textContent?.trim() === "Retry reflection")!;
+    retry.focus();
+    const attempt = startStream();
+    await click("Retry reflection", { expectRefresh: false });
+    expect(document.activeElement?.tagName).toBe("H2");
+    const input = container.querySelector("input")!;
+    input.focus();
+    saved = [{ ...failedEntry("friend"), generationStatus: "complete", aiOutput: reflection("Friend") }];
+    await attempt.send({ type: "done", ...reflection("Friend") });
+    await attempt.end();
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("keeps the composer and its recovery prompt in front when resizing from a selected desktop entry", async () => {
+    await seed(failedEntry("friend"));
+    await open(0);
+    await click("Write Today's Entry");
+    await write();
+    viewport.mobile = true;
+    await visit();
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    expect(document.activeElement).toBe(editor());
+    await escape();
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Resume draft"));
+    await click("Resume draft");
+    expect(editor().value).toBe(text);
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("refreshes the 30-day window as soon as the first entry is saved, before its reflection arrives", async () => {
+    await click("Start Your First Entry");
+    await write();
+    const attempt = startStream();
+    await click("Save Entry", { expectRefresh: false });
+    saved = [pending];
+    await attempt.send({ type: "entry_created", entry: pending });
+    await vi.waitFor(() => expect(container.textContent).toContain("No recurring patterns detected yet."));
+    expect(container.textContent).not.toMatch(/first entry|No entries in the last 30 days/iu);
+    await attempt.send({ type: "done", ...reflection("Friend") });
+    await attempt.end();
+  });
+
+  it.each(["body", "title"])("shows the first matching %s in an existing search before the stream ends", async field => {
+    const query = field === "body" ? "fictional" : "Friend";
+    client.setQueryData(["journal", "entries", "reader", 1, query, []], { entries: [], total: 0 });
+    await search(query);
+    expect(container.textContent).toContain("No entries match your search.");
+    await click("Write Today's Entry");
+    await write();
+    const attempt = startStream();
+    await click("Save Entry", { expectRefresh: false });
+    if (field === "body") saved = [pending];
+    await attempt.send({ type: "entry_created", entry: pending });
+    if (field === "title") {
+      const call1 = reflection("Friend").call1;
+      saved = [{ ...pending, aiOutput: { call1, call2: null } }];
+      await attempt.send({ type: "call1a_complete", call1a: call1 });
+    }
+    await click("Close entry");
+    await vi.waitFor(() => expect(titles()).toHaveLength(1));
+    expect(container.textContent).not.toContain("No entries match your search.");
+    expect(container.querySelector("input")?.value).toBe(query);
+    await attempt.send({ type: "done", ...reflection("Friend") });
+    await attempt.end();
+  });
 
   it.each([true, false])("separates simultaneous reflections and opens the completed one on request (first ends first %s)", async first => {
     const a = failedEntry("friend");

@@ -5,6 +5,7 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { requireAuthenticatedUser } from "@/lib/auth";
+import { checkJournalScope } from "@/lib/journal-write";
 import type { Call2Output } from "@/types/journal";
 
 interface FocusResponse {
@@ -26,6 +27,8 @@ export async function GET(request: Request) {
 
   const { userId, errorResponse } = await requireAuthenticatedUser();
   if (errorResponse) return errorResponse;
+  const mismatch = await checkJournalScope(request, userId);
+  if (mismatch) return mismatch;
 
   // Get user profile
   const profile = await prisma.userProfile.findUnique({
