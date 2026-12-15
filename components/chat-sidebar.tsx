@@ -113,9 +113,43 @@ export function AppSidebar({
   const cancel = React.useRef<HTMLButtonElement>(null);
   const restoreSearch = useFocusOnRemoval(search);
   const restoreCancel = useFocusOnRemoval(cancel);
-  const { isMobile, open, openMobile } = useSidebar();
+  const { isMobile, open, openMobile, setOpen, setOpenMobile } = useSidebar();
   const visible = isMobile ? openMobile : open;
   const wasVisible = React.useRef(visible);
+
+  // At the breakpoint the search input moves between a Sheet portal and
+  // the desktop column. Only follow the reader if they were editing it.
+  const lastLayout = React.useRef(isMobile);
+  const selection = React.useRef<Pick<HTMLInputElement, "selectionStart" | "selectionEnd" | "selectionDirection"> | null>(null);
+  const connectSearch = React.useCallback((node: HTMLInputElement | null) => {
+    search.current = node;
+    if (!node || !visible) return;
+    const saved = selection.current;
+    if (saved) {
+      selection.current = null;
+      node.focus({ preventScroll: true });
+      node.setSelectionRange(saved.selectionStart, saved.selectionEnd, saved.selectionDirection ?? undefined);
+    }
+    return () => {
+      if (node === document.activeElement) {
+        const { selectionStart, selectionEnd, selectionDirection } = node;
+        selection.current = { selectionStart, selectionEnd, selectionDirection };
+      }
+      search.current = null;
+    };
+  }, [visible]);
+
+  React.useLayoutEffect(() => {
+    if (lastLayout.current === isMobile) {
+      if (!visible) selection.current = null;
+      return;
+    }
+    lastLayout.current = isMobile;
+    if (!isMobile) setOpenMobile(false);
+    if (!selection.current) return;
+    if (isMobile) setOpenMobile(true);
+    else if (!open) setOpen(true);
+  }, [isMobile, open, visible, setOpen, setOpenMobile]);
 
   // The list is loaded by the page, even with the drawer closed. Refresh
   // a cached result on opening, without restarting an in-flight lookup.
@@ -253,7 +287,7 @@ export function AppSidebar({
             />
             <SidebarInput
               id={searchId}
-              ref={search}
+              ref={connectSearch}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               className="h-11 bg-input-bg ps-8"

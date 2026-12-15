@@ -117,6 +117,237 @@ describe("chat interaction rendering", () => {
     expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(["/api/web/chats/performance-test"]);
   });
 
+  it("previews rendered openings without moving the transcript, then focuses the requested Parrot message", async () => {
+    const openings = [
+      "## **Let us** [read](https://example.invalid)\n\nthis Psalm together.",
+      "Let us read this Psalm again.",
+      "*Grace* alone.",
+    ];
+    fetchMock.mockImplementationOnce(async () => Response.json({
+      ...transcript(), messages: openings.map((content, index) => ({
+        id: "stable:" + index, sender: "parrot", content,
+      })),
+    }, { headers: guestHeaders }));
+    await act(async () => { root.render(<ChatPageWithHeader />); });
+    const transcriptNode = container.querySelector<HTMLElement>('[aria-label="Conversation messages"]')!;
+    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="Parrot responses"] button'));
+    expect(buttons.map(button => button.textContent)).toEqual([
+      "Response 1 · Let us read this Psalm…",
+      "Response 2 · Let us read this Psalm…",
+      "Response 3 · Grace alone.",
+    ]);
+    expect(buttons.map(button => button.tabIndex)).toEqual([-1, -1, 0]);
+    transcriptNode.scrollTop = 350;
+    await act(async () => buttons[2].focus());
+    for (const [key, index] of [["Home", 0], ["ArrowDown", 1], ["End", 2], ["ArrowUp", 1]] as const) {
+      await act(async () => {
+        document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      });
+      expect(document.activeElement).toBe(buttons[index]);
+      expect(buttons.filter(button => button.tabIndex === 0)).toEqual([buttons[index]]);
+      expect(transcriptNode.scrollTop).toBe(350);
+    }
+    await act(async () => buttons[1].click());
+    expect(document.activeElement?.id).toBe("response-stable:1");
+    expect(transcriptNode.scrollTop).not.toBe(350);
+  });
+
+  it("returns from the response list without jumping unless a row is chosen", async () => {
+    await act(async () => { root.render(<ChatPageWithHeader />); });
+    const transcriptNode = container.querySelector<HTMLElement>('[aria-label="Conversation messages"]')!;
+    transcriptNode.scrollTop = 350;
+    const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Jump to response"]')!;
+    await act(async () => { trigger.focus(); trigger.click(); });
+    expect(document.querySelectorAll('[role="dialog"] button[aria-current]')).toHaveLength(1);
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(transcriptNode.scrollTop).toBe(350);
+    await act(async () => trigger.click());
+    const row = document.querySelector<HTMLButtonElement>('[role="dialog"] button')!;
+    expect(row.textContent).toContain("Response 1 ·");
+    await act(async () => row.click());
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe("response-a0"));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("skips to the editor, returns to a reflowed turn and resumes following only on Jump to latest", async () => {
+    let resize!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    await act(async () => { root.render(<ChatPageWithHeader />); });
+    const reader = container.querySelector<HTMLElement>('[aria-label="Conversation messages"]')!;
+    const editor = container.querySelector("textarea")!;
+    const action = (name: string) => [...container.querySelectorAll("button")].find(button => button.textContent === name)!;
+    let width = 360;
+    let turnHeight = 800;
+    Object.defineProperties(reader, {
+      clientWidth: { get: () => width }, clientHeight: { value: 400 },
+      scrollHeight: { get: () => 10 * turnHeight },
+    });
+    for (const [index, article] of Array.from(reader.querySelectorAll("article")).entries()) {
+      article.getBoundingClientRect = () => new DOMRect(0, index * turnHeight - reader.scrollTop, width, turnHeight);
+    }
+    const scroll = (top: number) => act(async () => {
+      reader.scrollTop = top;
+      reader.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => resize());
+    await scroll(5 * turnHeight + 87);
+    expect(container.querySelector('[aria-label="Parrot responses"] [aria-current]')?.textContent).toContain("Response 6 ·");
+    const skip = action("Jump to reply");
+    await act(async () => { skip.focus(); skip.click(); });
+    expect(document.activeElement).toBe(editor);
+    await act(async () => { context.onChange!("Keep my draft"); });
+    editor.setSelectionRange(4, 7);
+    width = 768;
+    turnHeight = 380;
+    // Some browsers clamp to the new bottom before delivering ResizeObserver.
+    await scroll(reader.scrollHeight - reader.clientHeight);
+    await act(async () => resize());
+    expect(reader.scrollTop).toBe(5 * turnHeight + 87);
+    expect(document.activeElement).toBe(editor);
+    expect([editor.value, editor.selectionStart, editor.selectionEnd]).toEqual(["Keep my draft", 4, 7]);
+    await scroll(120);
+    await act(async () => action("Back to reading").click());
+    expect(reader.scrollTop).toBe(5 * turnHeight + 87);
+    expect(document.activeElement).toBe(skip);
+    await scroll(reader.scrollTop);
+    await act(async () => skip.click());
+    await act(async () => { container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    const append = () => act(async () => {
+      stream!.enqueue(new TextEncoder().encode(JSON.stringify({ type: "parrot", requestId: activeRequestId, content: "Another line." }) + "\n"));
+    });
+    await append();
+    expect(reader.scrollTop).toBe(5 * turnHeight + 87);
+    await act(async () => action("Back to reading").click());
+    expect(document.activeElement).toBe(reader);
+    await act(async () => action("Jump to latest").click());
+    expect(reader.scrollTop).toBe(reader.scrollHeight);
+    turnHeight += 15;
+    await append();
+    expect(reader.scrollTop).toBe(reader.scrollHeight);
+    expect(action("Jump to latest")).toBeUndefined();
+  });
+
+  it("keeps the same character in view when a streaming paragraph grows before a resize", async () => {
+    let resize!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    await act(async () => { root.render(<ChatPageWithHeader />); });
+    await act(async () => { context.onChange!("Tell me a story"); });
+    await act(async () => { container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    const append = (content: string) => act(async () => {
+      stream!.enqueue(new TextEncoder().encode(JSON.stringify({ type: "parrot", requestId: activeRequestId, content }) + "\n"));
+    });
+    await append("A paragraph with many lines. ".repeat(100));
+    const reader = container.querySelector<HTMLElement>('[aria-label="Conversation messages"]')!;
+    const paragraph = reader.querySelector("article:last-child h2[data-response-id] + div p")!.firstChild!;
+    let columns = 20;
+    Object.defineProperties(reader, {
+      clientWidth: { get: () => columns * 10 }, clientHeight: { value: 400 },
+      scrollHeight: { value: 5000 },
+    });
+    // Model a 20px line of fixed-width text. Appending to a text node resets live ranges.
+    const createRange = document.createRange.bind(document);
+    const ranges = vi.spyOn(document, "createRange").mockImplementation(() => {
+      const range = createRange();
+      const rect = () => {
+        if (range.startContainer !== paragraph) return new DOMRect(0, -100, 100, 20);
+        const row = Math.floor(range.startOffset / columns);
+        const rows = Math.ceil(range.endOffset / columns) - row;
+        return new DOMRect(0, row * 20 - reader.scrollTop, 200, rows * 20);
+      };
+      range.getBoundingClientRect = rect;
+      range.getClientRects = () => [rect()] as unknown as DOMRectList;
+      return range;
+    });
+    try {
+      await act(async () => resize());
+      await act(async () => {
+        reader.scrollTop = 1000;
+        reader.dispatchEvent(new Event("scroll"));
+      });
+      await append("More lines.");
+      expect(reader.scrollTop).toBe(1000);
+      columns = 40;
+      await act(async () => resize());
+      expect(reader.scrollTop).toBe(500);
+      columns = 20;
+      await act(async () => resize());
+      expect(reader.scrollTop).toBe(1000);
+    } finally {
+      ranges.mockRestore();
+    }
+  });
+
+  it("keeps a live response current and completes a list jump as its saved ID arrives", async () => {
+    await act(async () => { root.render(<ChatPageWithHeader />); });
+    await act(async () => { context.onChange!("Tell me a story"); });
+    await act(async () => { container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    const content = "A story about a garden.";
+    await act(async () => {
+      stream!.enqueue(new TextEncoder().encode(JSON.stringify({ type: "parrot", requestId: activeRequestId, content }) + "\n"));
+    });
+    const reader = container.querySelector<HTMLElement>('[aria-label="Conversation messages"]')!;
+    const current = () => container.querySelector('[aria-label="Parrot responses"] [aria-current]');
+    Object.defineProperty(reader, "scrollHeight", { value: 3000 });
+    await act(async () => {
+      reader.scrollTop = 2100;
+      reader.dispatchEvent(new Event("scroll"));
+    });
+    expect(current()?.textContent).toContain("Response 11 ·");
+    const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Jump to response"]')!;
+    await act(async () => trigger.click());
+    const row = document.querySelector<HTMLButtonElement>('[role="dialog"] [aria-current]')!;
+    fetchMock.mockImplementationOnce(async () => Response.json({
+      ...transcript(),
+      messages: [...messages,
+        { id: "saved-question", sender: "user", content: "Tell me a story", requestId: activeRequestId },
+        { id: "saved-answer", sender: "parrot", content, requestId: activeRequestId },
+      ],
+    }, { headers: guestHeaders }));
+    await act(async () => {
+      row.click();
+      stream!.enqueue(new TextEncoder().encode('{"type":"done"}\n'));
+      stream!.close();
+    });
+    expect(current()?.textContent).toContain("Response 11 ·");
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe("response-saved-answer"));
+  });
+
+  it("closes the list when its only streamed response fails and keeps it closed on retry", async () => {
+    const question = () => Response.json({ ...transcript(), messages: [messages[0]] }, { headers: guestHeaders });
+    fetchMock.mockResolvedValueOnce(question());
+    await act(async () => { root.render(<ChatPageWithHeader />); });
+    const retry = async () => {
+      const button = [...container.querySelectorAll("button")].find(node => node.textContent === "Retry reply")!;
+      await act(async () => button.click());
+      await act(async () => {
+        stream!.enqueue(new TextEncoder().encode(JSON.stringify({ type: "parrot", requestId: activeRequestId, content: "A beginning" }) + "\n"));
+      });
+    };
+    await retry();
+    const trigger = () => container.querySelector<HTMLButtonElement>('[aria-label="Jump to response"]');
+    await act(async () => trigger()!.click());
+    expect(document.querySelector('[role="dialog"]')).toBeTruthy();
+    fetchMock.mockResolvedValueOnce(question());
+    await act(async () => stream!.close());
+    expect(trigger()).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await vi.waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Conversation messages"));
+    await retry();
+    expect(trigger()).toBeTruthy();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
   it("does not reparse unchanged messages when typing into a loaded conversation", async () => {
     await act(async () => { root.render(<ChatPageWithHeader />); });
     expect(container.querySelectorAll('[aria-label="Conversation turn"]')).toHaveLength(10);

@@ -51,6 +51,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
     <article
       className="space-y-4 scroll-mt-20"
       aria-label="Conversation turn"
+      data-turn-key={turn.key}
       data-request-id={turn.requestId ?? undefined}
     >
       {turn.user ? (
@@ -89,7 +90,10 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
       {turn.assistant ? (
         <section className="max-w-[72ch]">
           <div className="rounded-lg border border-border/70 bg-card/85 px-4 py-4 text-card-foreground shadow-xs sm:px-5">
-            <p className="mb-2 text-sm font-semibold text-accent">Parrot</p>
+            <h2 id={"response-" + turn.assistant.id} data-response-id={turn.assistant.id} tabIndex={-1}
+              className="mb-2 rounded-sm text-sm font-semibold text-accent focus-visible:outline-2 focus-visible:outline-ring">
+              Parrot
+            </h2>
             <div
               ref={assistantContentRef}
               dir="auto"

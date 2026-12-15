@@ -9,10 +9,12 @@ import {
   useState,
 } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { ArrowDown } from "lucide-react";
+import { ArrowDown, Undo2 } from "lucide-react";
 
 import { ChatComposer } from "@/components/chat/chat-composer";
 import { ChatShell } from "@/components/chat/chat-shell";
+import { ResponseList, ResponseRail } from "@/components/chat/response-navigation";
+import { useTranscriptPosition } from "@/components/chat/use-transcript-position";
 import { ChatSessionCheck } from "@/components/chat/chat-session-check";
 import { ChatTurn } from "@/components/chat/chat-turn";
 import { DenominationContextMenu } from "@/components/chat/denomination-context-menu";
@@ -143,7 +145,6 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
     title: string;
     content: string;
   } | null>(null);
-  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [editingMessage, setEditingMessage] =
     useState<(ChatMessageRecord & { draft?: string }) | null>(null);
   const rejectedEdit = useRef<{ scope: string; messageId: string; text: string } | null>(null);
@@ -156,8 +157,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
   const branchController = useRef<AbortController | null>(null);
   const fetchRetryTimeoutRef = useRef<number | null>(null);
   const isFetchingRef = useRef(false);
-  const nearBottomRef = useRef(true);
-  const initialScrollCompleteRef = useRef(false);
+  const composerContainer = useRef<HTMLDivElement>(null);
   const autoSentMessageIdRef = useRef<string | null>(null);
 
   const autoSendMessageId = searchParams.get("autoSendMessageId");
@@ -165,6 +165,11 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
     () => groupChatMessagesIntoTurns(messages),
     [messages],
   );
+
+  const showingChat = !suspended && !ownerChanged && !closing;
+  const reading = useTranscriptPosition(messagesContainerRef, turns, showingChat);
+  const responses = useMemo(() => turns.flatMap(turn => turn.assistant ?? []), [turns]);
+  const navigation = { responses, current: reading.current, transcript: messagesContainerRef };
 
   const fetchChat = useCallback(
     async (attempt = 0, background = false) => {
@@ -275,9 +280,6 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
     setStartingReply(false);
     setRemoteReply(null);
     setProgress(null);
-    setShowJumpToLatest(false);
-    nearBottomRef.current = true;
-    initialScrollCompleteRef.current = false;
     autoSentMessageIdRef.current = null;
     if (!authLoading) void fetchChat();
 
@@ -304,40 +306,8 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
     if (!container) return;
 
     setHeaderConfig({ scrollContainer: container });
-    const updateScrollState = () => {
-      const distanceFromBottom =
-        container.scrollHeight - container.scrollTop - container.clientHeight;
-      const isNearBottom = distanceFromBottom < 96;
-      nearBottomRef.current = isNearBottom;
-      if (isNearBottom) setShowJumpToLatest(false);
-    };
-
-    container.addEventListener("scroll", updateScrollState, { passive: true });
-    return () => {
-      container.removeEventListener("scroll", updateScrollState);
-      setHeaderConfig({ scrollContainer: null });
-    };
-  }, [setHeaderConfig, suspended]);
-
-  useEffect(() => {
-    const container = messagesContainerRef.current;
-    if (!container || messages.length === 0) return;
-
-    const frame = window.requestAnimationFrame(() => {
-      if (!initialScrollCompleteRef.current || nearBottomRef.current) {
-        container.scrollTo({
-          top: container.scrollHeight,
-          behavior: initialScrollCompleteRef.current ? "auto" : "auto",
-        });
-        nearBottomRef.current = true;
-        initialScrollCompleteRef.current = true;
-        setShowJumpToLatest(false);
-      } else {
-        setShowJumpToLatest(true);
-      }
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [messages]);
+    return () => setHeaderConfig({ scrollContainer: null });
+  }, [setHeaderConfig, showingChat]);
 
   // After a reload, another worker may still be finishing this reply.
   // Poll only while the server reports a live generation.
@@ -370,7 +340,6 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
         title: options.retry ? "Retrying your answer" : "Preparing your answer",
         content: "Thinking through your question to give a clear reply.",
       });
-      nearBottomRef.current = true;
 
       if (options.retry) {
         setMessages((current) =>
@@ -676,14 +645,6 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
     );
   };
 
-  const jumpToLatest = () => {
-    const container = messagesContainerRef.current;
-    if (!container) return;
-    container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
-    nearBottomRef.current = true;
-    setShowJumpToLatest(false);
-  };
-
   const stopActiveResponse = async () => {
     const activeRequest = activeRequestRef.current ?? remoteReply;
     const controller = abortControllerRef.current;
@@ -742,6 +703,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
         }
         toolbarEnd={
           <>
+            {responses.length > 0 && <ResponseList {...navigation} />}
             {chat?.id === params.chatId && turns.length > 0 && (
               <ShareConversationButton chatId={chat.id} isAuthenticated={Boolean(user)} disabled={authLoading} />
             )}
@@ -759,67 +721,88 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
         }
       >
         <div className="flex h-full min-h-0 flex-col">
-          <div
-            ref={messagesContainerRef}
-            className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-5 scroll-smooth sm:px-6 sm:py-7"
-            aria-busy={busy}
-          >
-            <div className="mx-auto w-full max-w-4xl space-y-8 pb-5">
-              {isLoading ? (
-                <div className="space-y-7" aria-label="Loading conversation">
-                  <div className="ms-auto w-3/4 max-w-xl space-y-2">
-                    <Skeleton className="h-20 w-full" />
-                    <Skeleton className="ms-auto h-8 w-36" />
+          <div className="relative flex min-h-0 flex-1">
+            {canWrite && !isLoading && (
+              <button type="button" disabled={isStreaming}
+                className="sr-only focus:not-sr-only focus:absolute focus:start-3 focus:top-3 focus:z-20 focus:rounded-md focus:bg-primary focus:px-4 focus:py-3 focus:text-primary-foreground focus:shadow-lg"
+                onClick={event => {
+                  reading.save(event.currentTarget);
+                  composerContainer.current?.querySelector("textarea")?.focus({ preventScroll: true });
+                }}
+              >
+                Jump to reply
+              </button>
+            )}
+            {responses.length > 0 && <ResponseRail {...navigation} />}
+            <div
+              ref={messagesContainerRef}
+              className="relative min-w-0 flex-1 overflow-y-auto overscroll-contain px-3 py-5 [overflow-anchor:none] sm:px-6 sm:py-7"
+              aria-busy={busy}
+              tabIndex={0}
+              aria-label="Conversation messages"
+              role="region"
+            >
+              <div className="mx-auto w-full max-w-4xl space-y-8 pb-5">
+                {isLoading ? (
+                  <div className="space-y-7" aria-label="Loading conversation">
+                    <div className="ms-auto w-3/4 max-w-xl space-y-2">
+                      <Skeleton className="h-20 w-full" />
+                      <Skeleton className="ms-auto h-8 w-36" />
+                    </div>
+                    <Skeleton className="h-48 w-full max-w-[72ch]" />
                   </div>
-                  <Skeleton className="h-48 w-full max-w-[72ch]" />
-                </div>
-              ) : pageError ? (
-                <div
-                  className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-destructive"
-                  role="alert"
-                >
-                  {pageError}
-                  <Button className="ms-2" onClick={() => {
-                    checkingOwner.current = false;
-                    void fetchChat();
-                  }}>Try again</Button>
-                </div>
-              ) : turns.length === 0 ? (
-                <p className="py-12 text-center text-muted-foreground">
-                  {readOnly ? "This transcript has no messages." : "Ask a theological question to begin."}
-                </p>
-              ) : (
-                turns.map((turn) => (
-                  <ChatTurn
-                    key={turn.key}
-                    turn={turn}
-                    visibilityOperation={turn.assistant && replyTarget?.messageId === encodeURIComponent(turn.assistant.id) ? replyTarget.operation : undefined}
-                    onReplyVisible={onReplyVisible}
-                    onEdit={canWrite ? setEditingMessage : undefined}
-                    onRetry={canWrite && !busy && status === "idle" &&
-                      turn === turns.at(-1) && turn.user && turn.requestId && !turn.assistant
-                      ? handleRetry : undefined}
-                  />
-                ))
-              )}
+                ) : pageError ? (
+                  <div
+                    className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-destructive"
+                    role="alert"
+                  >
+                    {pageError}
+                    <Button className="ms-2" onClick={() => {
+                      checkingOwner.current = false;
+                      void fetchChat();
+                    }}>Try again</Button>
+                  </div>
+                ) : turns.length === 0 ? (
+                  <p className="py-12 text-center text-muted-foreground">
+                    {readOnly ? "This transcript has no messages." : "Ask a theological question to begin."}
+                  </p>
+                ) : (
+                  turns.map((turn) => (
+                    <ChatTurn
+                      key={turn.key}
+                      turn={turn}
+                      visibilityOperation={turn.assistant && replyTarget?.messageId === encodeURIComponent(turn.assistant.id) ? replyTarget.operation : undefined}
+                      onReplyVisible={onReplyVisible}
+                      onEdit={canWrite ? setEditingMessage : undefined}
+                      onRetry={canWrite && !busy && status === "idle" &&
+                        turn === turns.at(-1) && turn.user && turn.requestId && !turn.assistant
+                        ? handleRetry : undefined}
+                    />
+                  ))
+                )}
+              </div>
             </div>
-            {showJumpToLatest ? (
-              <div className="pointer-events-none sticky bottom-3 flex justify-center">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  className="pointer-events-auto min-h-10 rounded-full border border-border shadow-lg"
-                  onClick={jumpToLatest}
-                >
-                  <ArrowDown className="h-4 w-4" aria-hidden="true" />
+            <div className="pointer-events-none absolute inset-x-0 bottom-3 flex flex-wrap justify-center gap-2">
+              {turns.length > 0 && reading.away && (
+                <Button type="button" size="sm" variant="secondary"
+                  className="pointer-events-auto min-h-11 rounded-full border border-border shadow-lg"
+                  onClick={reading.latest}>
+                  <ArrowDown aria-hidden="true" />
                   Jump to latest
                 </Button>
-              </div>
-            ) : null}
+              )}
+              {reading.canReturn && (
+                <Button type="button" size="sm" variant="secondary"
+                  className="pointer-events-auto min-h-11 rounded-full border border-border shadow-lg"
+                  onClick={reading.back}>
+                  <Undo2 aria-hidden="true" />
+                  Back to reading
+                </Button>
+              )}
+            </div>
           </div>
 
-          <div className="shrink-0 border-t border-border/70 bg-background/95 px-3 py-3 backdrop-blur-sm supports-backdrop-filter:bg-background/80 sm:px-6">
+          <div ref={composerContainer} className="shrink-0 border-t border-border/70 bg-background/95 px-3 py-3 backdrop-blur-sm supports-backdrop-filter:bg-background/80 sm:px-6">
             <div className="mx-auto w-full max-w-4xl">
               {readOnly ? (
                 <div className="text-sm">
