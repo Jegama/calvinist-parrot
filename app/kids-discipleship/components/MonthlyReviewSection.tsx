@@ -5,6 +5,7 @@
 import { useState, useRef, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { formatMonthLabel, useMonthlyVisions } from "./planQueries";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -42,14 +43,6 @@ async function fetchPrayerFocus(memberId: string) {
   return res.json();
 }
 
-async function fetchMonthlyVision(memberId: string) {
-  const res = await fetch(
-    `/api/kids-discipleship/monthly-vision?memberId=${memberId}`
-  );
-  if (!res.ok) throw new Error("Failed to fetch monthly vision");
-  return res.json();
-}
-
 async function updateReviewNotes(
   memberId: string,
   yearMonth: string,
@@ -71,13 +64,8 @@ export function MonthlyReviewSection({ userId, memberId, childName }: Props) {
   const queryClient = useQueryClient();
   // Track timeout for cleanup
   const savedTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  // Local edits - only used when user has modified the notes
-  const [localNotes, setLocalNotes] = useState("");
+  const [edit, setEdit] = useState<{ memberId: string; yearMonth: string; text: string } | null>(null);
   const [notesSaved, setNotesSaved] = useState(false);
-  // Track if user has manually edited the notes (to avoid showing stale local state)
-  const [userHasEdited, setUserHasEdited] = useState(false);
-  // Track which memberId the local state belongs to
-  const [editingMemberId, setEditingMemberId] = useState(memberId);
 
   // Cleanup timeout helper
   const cleanupTimeouts = useCallback(() => {
@@ -86,13 +74,6 @@ export function MonthlyReviewSection({ userId, memberId, childName }: Props) {
       savedTimeoutRef.current = null;
     }
   }, []);
-
-  // Reset local state when switching children
-  if (memberId !== editingMemberId) {
-    setEditingMemberId(memberId);
-    setUserHasEdited(false);
-    setLocalNotes("");
-  }
 
   // Fetch stats from prayer focus API
   const { data: focusData, isLoading: statsLoading } = useQuery({
@@ -111,33 +92,25 @@ export function MonthlyReviewSection({ userId, memberId, childName }: Props) {
   };
 
   // Fetch monthly vision for review notes
-  const { data: visionData, isLoading: visionLoading } = useQuery({
-    queryKey: ["kids-discipleship", "monthly-vision", memberId],
-    queryFn: () => fetchMonthlyVision(memberId),
-    enabled: !!userId && !!memberId,
-  });
+  const { data: visionData, isLoading: visionLoading } = useMonthlyVisions(userId, memberId);
 
   const currentYearMonth = visionData?.currentYearMonth;
   const currentVision = visionData?.visions?.find(
     (v: { yearMonth: string }) => v.yearMonth === currentYearMonth
   );
 
-  // Use server data as source of truth until user edits
-  const fetchedNotes = currentVision?.reviewNotes || "";
-
-  // Display notes: show local edits if user has edited, otherwise show fetched data
-  const displayNotes = userHasEdited ? localNotes : fetchedNotes;
-
-  const handleNotesChange = (value: string) => {
-    setUserHasEdited(true);
-    setLocalNotes(value);
-  };
+  // A refresh at midnight must never move unfinished notes to the following month.
+  const notes = edit?.memberId === memberId ? edit : null;
+  const period = notes?.yearMonth ?? currentYearMonth;
+  const month = period && formatMonthLabel(period);
+  const monthChanged = notes && currentYearMonth !== period;
 
   const saveNotesMutation = useMutation({
-    mutationFn: () => updateReviewNotes(memberId, currentYearMonth, displayNotes),
+    networkMode: "always",
+    mutationFn: () => updateReviewNotes(memberId, period, notes?.text ?? currentVision?.reviewNotes ?? ""),
     onSuccess: () => {
       setNotesSaved(true);
-      setUserHasEdited(false); // Reset after save so future fetches can update
+      setEdit(null);
       // Clear any existing timeout before setting a new one
       cleanupTimeouts();
       savedTimeoutRef.current = setTimeout(() => {
@@ -174,17 +147,17 @@ export function MonthlyReviewSection({ userId, memberId, childName }: Props) {
   }
 
   return (
-    <Card>
+    <Card className="[overflow-wrap:anywhere]">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <BarChart3 className="h-5 w-5 text-accent" />
-          Monthly Review Dashboard
+        <CardTitle role="heading" aria-level={2} className="flex items-center gap-2">
+          <BarChart3 className="h-5 w-5 shrink-0 text-accent" />
+          Monthly review for {childName}{month && ` · ${month}`}
         </CardTitle>
-        <CardDescription>Last 30 days summary for {childName}</CardDescription>
+        <CardDescription>Summary of the last 30 days</CardDescription>
       </CardHeader>
 
       <CardContent>
-        {!hasData ? (
+        {!hasData && !notes ? (
           <div className="text-center py-8 text-muted-foreground">
             <BarChart3 className="h-8 w-8 mx-auto mb-3 opacity-50" />
             <p>No data yet for the dashboard.</p>
@@ -266,21 +239,23 @@ export function MonthlyReviewSection({ userId, memberId, childName }: Props) {
             </div>
 
             {/* Ratio indicator */}
-            <div className="p-5 rounded-xl border bg-card/50">
-              <h4 className="text-sm font-medium mb-3">Nurture/Admonition Ratio</h4>
-              <div className="h-4 rounded-full bg-destructive/30 overflow-hidden flex">
-                <div
-                  className="h-full bg-success"
-                  style={{
-                    width: `${(stats.nurtureCount / totalLogs) * 100}%`,
-                  }}
-                />
+            {hasData && (
+              <div className="p-5 rounded-xl border bg-card/50">
+                <h4 className="text-sm font-medium mb-3">Nurture/Admonition Ratio</h4>
+                <div className="h-4 rounded-full bg-destructive/30 overflow-hidden flex">
+                  <div
+                    className="h-full bg-success"
+                    style={{
+                      width: `${(stats.nurtureCount / totalLogs) * 100}%`,
+                    }}
+                  />
+                </div>
+                <div className="flex justify-between text-xs text-muted-foreground mt-2">
+                   <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-success"></span> {Math.round((stats.nurtureCount / totalLogs) * 100)}% nurture</span>
+                   <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-destructive"></span> {Math.round((stats.admonitionCount / totalLogs) * 100)}% admonition</span>
+                </div>
               </div>
-              <div className="flex justify-between text-xs text-muted-foreground mt-2">
-                 <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-success"></span> {Math.round((stats.nurtureCount / totalLogs) * 100)}% nurture</span>
-                 <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-destructive"></span> {Math.round((stats.admonitionCount / totalLogs) * 100)}% admonition</span>
-              </div>
-            </div>
+            )}
 
             {/* What to adjust next month */}
             <div className="p-5 rounded-xl border bg-muted/30">
@@ -289,30 +264,47 @@ export function MonthlyReviewSection({ userId, memberId, childName }: Props) {
                 Based on your observations, what would you like to focus on or change?
               </p>
               <Textarea
+                aria-label={month ? `Review notes for ${childName} · ${month}` : `Review notes for ${childName}`}
                 placeholder="E.g., Focus more on patience during mealtimes, introduce new bedtime routine..."
-                value={displayNotes}
-                onChange={(e) => handleNotesChange(e.target.value)}
+                value={notes?.text ?? currentVision?.reviewNotes ?? ""}
+                readOnly={!currentYearMonth || !!monthChanged || saveNotesMutation.isPending}
+                onChange={(e) => {
+                  setEdit({ memberId, yearMonth: currentYearMonth, text: e.target.value });
+                  setNotesSaved(false);
+                }}
                 rows={3}
                 className="resize-none bg-input-bg"
               />
-              <div className="flex items-center justify-between mt-3">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => saveNotesMutation.mutate()}
-                  disabled={saveNotesMutation.isPending}
-                >
-                  {saveNotesMutation.isPending ? (
-                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                  ) : notesSaved ? (
-                    <Check className="h-4 w-4 mr-2 text-green-600" />
-                  ) : (
-                    <Save className="h-4 w-4 mr-2" />
-                  )}
-                  {notesSaved ? "Saved!" : "Save Notes"}
-                </Button>
-                {userHasEdited && <span className="text-xs text-muted-foreground">Unsaved changes</span>}
-              </div>
+              {!currentYearMonth ? (
+                <p role="alert">We couldn’t load the review month. Reload to try again.</p>
+              ) : monthChanged ? (
+                <div className="mt-3 space-y-2">
+                  <p role="alert">{month} has ended. Copy your notes before discarding them.</p>
+                  <Button variant="outline" className="h-auto min-h-11 whitespace-normal" onClick={() => setEdit(null)}>
+                    Discard notes and open {formatMonthLabel(currentYearMonth)}
+                  </Button>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2 mt-3">
+                  <Button
+                    variant="outline"
+                    className="h-auto min-h-11 max-w-full whitespace-normal"
+                    onClick={() => saveNotesMutation.mutate()}
+                    disabled={saveNotesMutation.isPending || !notes}
+                  >
+                    {saveNotesMutation.isPending ? (
+                      <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                    ) : notesSaved ? (
+                      <Check className="h-4 w-4 mr-2 text-green-600" />
+                    ) : (
+                      <Save className="h-4 w-4 mr-2" />
+                    )}
+                    {notesSaved ? "Saved!" : `Save ${month} notes for ${childName}`}
+                  </Button>
+                  {notes && <span className="text-xs text-muted-foreground">Unsaved changes</span>}
+                  {saveNotesMutation.isError && <p role="alert">We couldn’t save your notes. Try again.</p>}
+                </div>
+              )}
             </div>
           </div>
         )}

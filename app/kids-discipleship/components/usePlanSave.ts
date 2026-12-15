@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { useJournalDraft } from "@/hooks/use-journal-draft";
 import { verifyJournalResponse } from "@/lib/journal-draft";
 import { samePlanFields } from "@/lib/plan-fields";
+import type { AnnualPlans } from "./planQueries";
 
 type PlanDraft = Pick<ReturnType<typeof useJournalDraft<object>>, "base" | "fields" | "editing" | "prepare" | "draftId" | "submitted">;
 
@@ -34,7 +35,7 @@ export function usePlanSave(
       const { base, fields } = draft;
       const { headers, draftId, confirm } = await draft.prepare();
       const target = base
-        ? { [annual ? "planId" : "visionId"]: base.id, expectedUpdatedAt: base.updatedAt }
+        ? { ...(annual ? { planId: base.id, memberId, year: period } : { visionId: base.id }), expectedUpdatedAt: base.updatedAt }
         : { memberId, [annual ? "year" : "yearMonth"]: period, draftId };
       const response = await fetch(`/api/kids-discipleship/${resource}`, {
         method: base ? "PATCH" : "POST",
@@ -42,8 +43,23 @@ export function usePlanSave(
         body: JSON.stringify({ ...fields, ...target }),
       }).then(verifyJournalResponse);
       if (response.status === 409) throw new PlanConflict();
-      const savedId = response.ok && (await response.json())[label]?.id;
-      if (savedId !== (base?.id ?? draftId)) throw new Error("Save not confirmed");
+      const saved = response.ok && (await response.json())[label];
+      if (saved?.id !== (base?.id ?? draftId)) throw new Error("Save not confirmed");
+      if (annual) {
+        if (saved.year !== period || saved.memberId !== memberId) throw new Error("Unexpected plan target");
+        // Both the editor and the review shortcut need the confirmed record
+        // before the follow-up read, without replacing a newer household edit.
+        await queryClient.cancelQueries({ queryKey });
+        queryClient.setQueryData<AnnualPlans>(queryKey, previous => {
+          const children = previous?.children ?? [];
+          const child = children.find(item => item.memberId === memberId);
+          if (!child) return { children: [...children, { memberId, plans: [saved], receiptOnly: true }] };
+          const latest = child.plans.find(plan => plan.year === period);
+          if (latest && (latest.id !== saved.id || latest.updatedAt > saved.updatedAt)) return previous;
+          const plans = [saved, ...child.plans.filter(plan => plan.year !== period)];
+          return { children: children.map(item => item === child ? { ...child, plans } : item) };
+        });
+      }
       confirm();
     },
     onSuccess: () => {

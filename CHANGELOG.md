@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.4.0 — December 15, 2026
+
+- Start a new Heritage Journal plan with a blank page or preview and copy last year’s goals for the same child. Edit the copy before saving. The earlier plan stays unchanged. [#204](https://github.com/Jegama/calvinist-parrot/pull/204)
+- Return from the discipleship framework or reload the same tab to find the selected child and plan year. Monthly visions and reviews show the child and month. Both the review and Prayer Focus appear after the first saved log.
+
 ## 4.3.4 — December 15, 2026
 
 - Keep each Personal Journal reflection and prayer suggestion with the entry that inspired it. If another reflection finishes while you’re reading, choose View entry to open it. Only saved suggestions can be added to the household. [#203](https://github.com/Jegama/calvinist-parrot/pull/203)

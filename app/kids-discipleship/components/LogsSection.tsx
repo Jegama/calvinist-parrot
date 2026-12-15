@@ -457,10 +457,10 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
             // A recovered first log can be saved before the new month's
             // vision. Keep the section mounted when its draft disappears.
             const progression = ["kids-discipleship", "progression", userId, memberId];
-            const state = queryClient.getQueryState(progression);
+            const state = queryClient.getQueryState<{ hasLogs: boolean }>(progression);
             if (state) {
               queryClient.setQueryData<{ hasLogs: boolean }>(progression, previous => ({ ...previous, hasLogs: true }));
-              if (!state.data || state.fetchStatus === "fetching") {
+              if (!state.data?.hasLogs || state.fetchStatus === "fetching") {
                 void queryClient.invalidateQueries({ queryKey: progression });
               }
             }

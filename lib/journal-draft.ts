@@ -14,6 +14,11 @@ export function journalScope({ userId, kind, memberId, period }: JournalScope, g
   return prefix + (generation ?? "") + ":" + JSON.stringify([userId, kind, memberId, period]) + ":";
 }
 
+// Selection has no draft text or dirty state, but shares the same sign-out cleanup.
+export function journalSelectionKey(userId: string, generation: string | null) {
+  return prefix + (generation ?? "") + ":selection:" + userId;
+}
+
 export async function journalHeaders(account: string) {
   return {
     "Content-Type": "application/json",
