@@ -309,6 +309,8 @@ const SidebarTrigger = React.forwardRef<
       className={cn("h-7 w-7", className)}
       onClick={(event) => {
         onClick?.(event)
+        // Some touch browsers activate buttons without focusing them.
+        if (!isMobile && open) event.currentTarget.focus({ preventScroll: true })
         toggleSidebar()
       }}
       {...props}

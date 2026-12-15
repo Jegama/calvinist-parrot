@@ -79,6 +79,7 @@ it("names the title search, distinguishes first load from an outage and retries 
   fetchHistory.mockReturnValueOnce(first.promise).mockResolvedValueOnce(Response.json({ chats }));
   await render();
   expect(text()).toContain("Loading conversations…");
+  const status = container.querySelector('[role="status"]')!;
   expect(input().labels?.[0].textContent).toBe("Search chat titles");
   await search("PSALM 23");
   await act(async () => { first.resolve(error()); });
@@ -87,13 +88,17 @@ it("names the title search, distinguishes first load from an outage and retries 
   await click(button("Retry"));
   await wait(() => expect(links()).toHaveLength(2));
   expect(input().value).toBe("PSALM 23");
+  expect(status.textContent).toBe("2 matching titles.");
   expect(document.activeElement).toBe(input());
+  await search("part 0");
+  expect(status.textContent).toBe("1 matching title.");
   await search("still waters");
-  expect(text()).toContain("No titles match your search.");
+  expect(status.textContent).toBe("No titles match your search.");
   await click(button("Clear search"));
   expect(input().value).toBe("");
   expect(document.activeElement).toBe(input());
   expect(links()).toHaveLength(50);
+  expect(status.textContent).toBe("50 conversations.");
   expect(fetchHistory).toHaveBeenCalledTimes(2);
 });
 
@@ -350,6 +355,48 @@ it("keeps the composer focused on shortcut collapse while restoring History from
   await toggle(composer);
   await toggle(input());
   expect(document.activeElement).toBe(trigger());
+});
+
+it("focuses History on collapse even when a click does not focus the button", async () => {
+  fetchHistory.mockResolvedValueOnce(Response.json({ chats: [] }));
+  await render();
+  await wait(() => expect(list.history.status).toBe("ready"));
+  await act(async () => { trigger().click(); });
+  expect(trigger().getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(trigger());
+});
+
+it("formats dates and filters titles when the browser reports the system locale C", async () => {
+  const language = vi.spyOn(navigator, "language", "get").mockReturnValue("C");
+  try {
+    fetchHistory.mockResolvedValueOnce(Response.json({ chats }));
+    await render();
+    await wait(() => expect(links()).toHaveLength(50));
+    await search("PSALM");
+    expect(links()).toHaveLength(2);
+    expect(links()[0].getAttribute("title")).toContain("Psalm 23 part 0 — ");
+  } finally {
+    language.mockRestore();
+  }
+});
+
+it("keeps a failed action in the dialog without announcing it again after Cancel", async () => {
+  fetchHistory.mockResolvedValueOnce(Response.json({ chats: [chats[0]] }))
+    .mockResolvedValueOnce(error()).mockResolvedValueOnce(Response.json({ chats: [chats[0]] }));
+  await render();
+  await wait(() => expect(links()).toHaveLength(1));
+  await act(async () => {
+    const actions = document.querySelector<HTMLElement>('[aria-label="Actions for Psalm 23 part 0"]')!;
+    actions.focus();
+    actions.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await click(document.querySelectorAll<HTMLElement>('[role="menuitem"]')[1]);
+  await click(button("Delete"));
+  await wait(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain("couldn’t confirm"));
+  await click(button("Cancel"));
+  await wait(() => expect(document.querySelector('[role="alert"]')).toBeNull());
+  expect(container.querySelector('[aria-live="polite"]')?.textContent).toBe("");
+  expect(links()).toHaveLength(1);
 });
 
 it.each(["reader", ""])("carries a filter across chat shells for the same owner only (account %s)", async user => {

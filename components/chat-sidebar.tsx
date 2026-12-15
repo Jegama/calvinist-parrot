@@ -103,8 +103,13 @@ export function AppSidebar({
     if (visible && !wasVisible.current && history.status === "ready") history.refreshIfStale();
     wasVisible.current = visible;
   }, [visible, history]);
-  const locale =
-    typeof navigator === "undefined" ? "en" : navigator.language || "en";
+  // Some WebKit hosts expose a system name such as "C" in navigator.language.
+  // Use the runtime's supported locale for both formatting and title search.
+  const dateFormatter = React.useMemo(
+    () => new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }),
+    [],
+  );
+  const locale = dateFormatter.resolvedOptions().locale;
 
   const visibleChats = React.useMemo(
     () =>
@@ -123,11 +128,6 @@ export function AppSidebar({
     stale: chats.length ? "Showing saved results. We couldn’t refresh your conversations." : "We couldn’t refresh your conversations.",
     ready: chats.length ? "" : "No conversations yet. Start a chat to see it here.",
   }[history.status];
-  const dateFormatter = React.useMemo(
-    () => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }),
-    [locale],
-  );
-
   const mergedStyle = {
     ...style,
     top: "var(--app-header-height)",
@@ -140,6 +140,12 @@ export function AppSidebar({
     setAnnouncement("");
     setRenameValue(chat.conversationName);
     setPendingAction({ type: "rename", chat });
+  };
+
+  const cancelAction = () => {
+    if (isSaving) return;
+    setAnnouncement("");
+    setPendingAction(null);
   };
 
   const finishAction = async () => {
@@ -215,9 +221,16 @@ export function AppSidebar({
               className="h-11 bg-input-bg ps-8"
             />
           </div>
-          <div role="status" className="text-sm empty:hidden">
+          <div role="status" aria-atomic="true" className="text-sm">
             {notice}
             {chats.length > 0 && visibleChats.length === 0 && <p>No titles match your search.</p>}
+            {!notice && visibleChats.length > 0 && (
+              <span className="sr-only">
+                {visibleChats.length} {query.trim()
+                  ? visibleChats.length === 1 ? "matching title." : "matching titles."
+                  : visibleChats.length === 1 ? "conversation." : "conversations."}
+              </span>
+            )}
           </div>
           {failed && (
             <Button type="button" variant="outline" className="min-h-11" onClick={() => {
@@ -305,7 +318,7 @@ export function AppSidebar({
       <Dialog
         open={Boolean(pendingAction)}
         onOpenChange={(open) => {
-          if (!open && !isSaving) setPendingAction(null);
+          if (!open) cancelAction();
         }}
       >
         <DialogContent onCloseAutoFocus={event => {
@@ -342,12 +355,12 @@ export function AppSidebar({
             />
           ) : null}
           {unverified && <p role="status" className="text-sm">{notice}</p>}
-          {announcement && <p role="alert" className="text-sm">{announcement}</p>}
+          {pendingAction && announcement && <p role="alert" className="text-sm">{announcement}</p>}
           <DialogFooter className="gap-2">
             <Button
               type="button"
               variant="outline"
-              onClick={() => setPendingAction(null)}
+              onClick={cancelAction}
               disabled={isSaving}
             >
               Cancel
