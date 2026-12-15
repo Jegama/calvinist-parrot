@@ -100,6 +100,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [notice, setNotice] = useState<AccountNotice | null>(null);
   const activeCheck = useRef<{ posting: boolean } | null>(null);
   const suspended = useRef(false);
+  const [away, setAway] = useState(false);
+  const previousFocus = useRef<HTMLElement | null>(null);
   const pathname = usePathname();
   const [previousPath, setPreviousPath] = useState(pathname);
   const enteringProfile = pathname === "/profile" && pathname !== previousPath && !!identity.user && !notice;
@@ -261,6 +263,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => { current = false; };
   }, [pathname, previousPath, notice]);
 
+  useLayoutEffect(() => {
+    if (away || notice) return;
+    const field = previousFocus.current;
+    previousFocus.current = null;
+    if (field?.isConnected && document.activeElement === document.body) field.focus();
+  }, [away, notice]);
+
   useEffect(() => {
     if (retired) return;
     // A newer document in the same tab can already have its own edits.
@@ -284,30 +293,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const onStorage = (event: StorageEvent) => {
       if (event.key === chatLogoutKey) check();
     };
-    // A cached return can fire both pairs of events. Mask the header too
-    // and check only once, before exposing the document again.
+    // A return can fire pageshow, visibilitychange and focus. Check only
+    // once, before exposing the document again.
     const suspend = () => {
       suspended.current = true;
-      document.body.hidden = true;
       if (!activeCheck.current?.posting) activeCheck.current = null;
     };
     const resume = () => {
       if (!suspended.current || document.hidden) return;
       suspended.current = false;
       if (currentChatLogout() !== draftGeneration) check();
-      else flushSync(restoreAccount);
+      else flushSync(() => {
+        setAway(false);
+        restoreAccount();
+      });
       document.body.hidden = false;
     };
     const onHide = (event: PageTransitionEvent) => {
-      if (event.persisted) suspend();
+      if (!event.persisted) return;
+      document.body.hidden = true;
+      suspend();
     };
     const onShow = (event: PageTransitionEvent) => {
       if (event.persisted) resume();
     };
-    const onVisibility = () => {
-      if (!document.hidden) resume();
-      else if (window.location.pathname === "/profile" || activeCheck.current) suspend();
+    // Two windows can stay visible while focus moves between them.
+    const onBlur = () => {
+      if (window.location.pathname !== "/profile" && !activeCheck.current) return;
+      if (!suspended.current && document.activeElement instanceof HTMLElement) {
+        previousFocus.current = document.activeElement;
+      }
+      suspend();
+      flushSync(() => setAway(true));
     };
+    const onFocus = () => suspended.current ? resume() : check();
+    const onVisibility = () => document.hidden ? onBlur() : resume();
     let channel: BroadcastChannel | undefined;
     try {
       channel = new window.BroadcastChannel(chatLogoutKey);
@@ -317,14 +337,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.addEventListener("pagehide", onHide);
     window.addEventListener("pageshow", onShow);
     document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("focus", check);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
     return () => {
       channel?.close();
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("pagehide", onHide);
       window.removeEventListener("pageshow", onShow);
       document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("focus", check);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
     };
   }, [draftGeneration, queryClient, retired]);
 
@@ -333,6 +355,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let mounted = true;
     queueMicrotask(() => {
       if (!mounted) return;
+      // A Profile link opened in a background tab never received blur.
+      // Start its first lookup when the tab becomes visible.
+      if (document.hidden && window.location.pathname === "/profile") {
+        suspended.current = true;
+        return;
+      }
       if (pendingOwner(draftGeneration) === null) void refresh();
       else void checkAccount("check");
     });
@@ -352,6 +380,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   if (retired) return null;
   return (
     <AuthContext.Provider value={value}>
+      {away && !notice && (
+        <main className="mx-auto max-w-md px-5 py-12 text-center">
+          <p role="status">Profile hidden. Return to this window to check your account.</p>
+        </main>
+      )}
       {notice && (
         <main className="mx-auto max-w-md space-y-4 px-5 py-12 text-center">
           {notice === "changed" ? (
@@ -387,7 +420,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         </main>
       )}
       {notice !== "changed" && (
-        <Activity mode={notice || enteringProfile ? "hidden" : "visible"}>{children}</Activity>
+        <Activity mode={notice || enteringProfile || away ? "hidden" : "visible"}>{children}</Activity>
       )}
     </AuthContext.Provider>
   );

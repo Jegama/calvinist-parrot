@@ -41,6 +41,16 @@ const visibility = (hidden: boolean) => act(async () => {
   Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
   document.dispatchEvent(new Event("visibilitychange"));
 });
+const windowEvent = (event: "blur" | "focus") => act(async () => {
+  window.dispatchEvent(new Event(event));
+});
+const routes = ["client navigation", "cached Back", "tab switch", "window switch"] as const;
+const navigate = (route: typeof routes[number], leaving: boolean) => {
+  if (route === "cached Back") return transition(leaving ? "pagehide" : "pageshow");
+  if (route === "tab switch") return visibility(leaving);
+  if (route === "window switch") return windowEvent(leaving ? "blur" : "focus");
+  return visit(leaving ? "/church-finder" : "/profile");
+};
 function HeaderName() {
   const { displayName } = useAuth();
   return <header>{displayName}</header>;
@@ -192,9 +202,9 @@ it.each(["Retry sign-out", "Stay signed in"])("rechecks before applying %s to a 
   expect(transport.mock.calls.filter(([url]) => url === "/api/auth/logout")).toHaveLength(1);
 });
 
-it.each(["Stay signed in", "Retry sign-out", "Check again", "lost receipt"].flatMap(action => [
-  { action, route: "client" }, { action, route: "cached" }, { action, route: "tab switch" },
-]))("discards a held $action read across navigation ($route)", async ({ action, route }) => {
+it.each(["Stay signed in", "Retry sign-out", "Check again", "lost receipt"].flatMap(action =>
+  routes.map(route => ({ action, route })),
+))("discards a held $action read across navigation ($route)", async ({ action, route }) => {
   const first = Promise.withResolvers<Response>();
   const second = Promise.withResolvers<Response>();
   transport.mockRejectedValueOnce(new TypeError("Offline"));
@@ -205,13 +215,9 @@ it.each(["Stay signed in", "Retry sign-out", "Check again", "lost receipt"].flat
   }
   transport.mockReturnValueOnce(first.promise);
   await click(action === "lost receipt" ? "Sign out" : action);
-  if (route === "cached") await transition("pagehide");
-  else if (route === "tab switch") await visibility(true);
-  else await visit("/church-finder");
+  await navigate(route, true);
   transport.mockReturnValueOnce(second.promise);
-  if (route === "cached") await transition("pageshow");
-  else if (route === "tab switch") await visibility(false);
-  else await visit();
+  await navigate(route, false);
   expect(visibleText()).toBe("Checking sign-out…");
   expect(transport.mock.calls.at(-1)?.[0]).toBe("/api/auth/me");
   await act(async () => first.resolve(Response.json(action === "lost receipt" ? { authenticated: false } : session)));
@@ -229,10 +235,12 @@ it("preserves an actual sign-out across navigation without a second submission",
   await click("Sign out");
   await visit("/church-finder");
   await visit();
+  await windowEvent("blur");
   await transition("pagehide");
   await visibility(true);
   await visibility(false);
   await transition("pageshow");
+  await windowEvent("focus");
   expect(visibleText()).toBe("Signing out…");
   expect(transport).toHaveBeenCalledTimes(2);
   await act(async () => request.resolve(Response.json({ success: true })));
@@ -245,6 +253,7 @@ it("checks a receipt lost in a hidden tab just once on return", async () => {
   const request = Promise.withResolvers<Response>();
   transport.mockReturnValueOnce(request.promise);
   await click("Sign out");
+  await windowEvent("blur");
   await visibility(true);
   await transition("pagehide");
   await act(async () => request.reject(new TypeError("Offline")));
@@ -252,10 +261,49 @@ it("checks a receipt lost in a hidden tab just once on return", async () => {
   expect(document.body.hidden).toBe(true);
   transport.mockResolvedValueOnce(Response.json(session));
   await transition("pageshow");
+  await windowEvent("focus");
   await visibility(false);
   expect(transport.mock.calls.map(([url]) => url)).toEqual(["/api/auth/me", "/api/auth/logout", "/api/auth/me"]);
   expect(visibleText()).toContain("You’re still signed in");
   expect(document.body.hidden).toBe(false);
+});
+
+it("retains the same person's pending edits and focus through a window switch", async () => {
+  await choosePresbyterian();
+  await click("Edit profile");
+  const field = host.querySelector<HTMLInputElement>("#firstName")!;
+  await act(async () => {
+    denomination().focus();
+    field.focus();
+    field.value = "Fictional";
+  });
+  expect(visibleText()).toContain(session.user.email);
+  expect(transport).toHaveBeenCalledTimes(1);
+  await windowEvent("blur");
+  expect(document.body.hidden).toBe(false);
+  expect(visibleText()).toContain("Profile hidden");
+  expect(visibleText()).not.toContain(session.user.name);
+  field.blur();
+  await visibility(true);
+  await transition("pagehide");
+  transport.mockResolvedValueOnce(Response.json(session));
+  await visibility(false);
+  await transition("pageshow");
+  await windowEvent("focus");
+  expect(transport.mock.calls.map(([url]) => url)).toEqual(["/api/auth/me", "/api/auth/me"]);
+  expect(document.activeElement).toBe(field);
+  expect(field.value).toBe("Fictional");
+  expect(denomination().textContent).toContain("Presbyterian");
+  expect(button("Save Changes").disabled).toBe(false);
+});
+
+it("leaves an unrelated page available on ordinary window blur and focus", async () => {
+  await visit("/church-finder");
+  await windowEvent("blur");
+  expect(document.body.hidden).toBe(false);
+  expect(visibleText()).toContain("Church Finder");
+  await windowEvent("focus");
+  expect(transport).toHaveBeenCalledTimes(1);
 });
 
 it("masks a cached document before Back and removes the previous account on a changed sign-out marker", async () => {
@@ -268,18 +316,14 @@ it("masks a cached document before Back and removes the previous account on a ch
   expect(window.sessionStorage.getItem(draftKey)).toBeNull();
 });
 
-it.each(["same", "different", "guest"].flatMap(next => [
-  { next, route: "cached Back" }, { next, route: "client navigation" }, { next, route: "tab switch" },
-]))("rechecks Profile and the header on $route after an outage without a logout marker ($next)", async ({ next, route }) => {
-  if (route === "cached Back") await transition("pagehide");
-  else if (route === "tab switch") await visibility(true);
-  else await visit("/church-finder");
+it.each(["same", "different", "guest"].flatMap(next =>
+  routes.map(route => ({ next, route })),
+))("rechecks Profile and the header on $route after an outage without a logout marker ($next)", async ({ next, route }) => {
+  await navigate(route, true);
   expect(transport).toHaveBeenCalledTimes(1);
   const pending = Promise.withResolvers<Response>();
   transport.mockReturnValueOnce(pending.promise);
-  if (route === "cached Back") await transition("pageshow");
-  else if (route === "tab switch") await visibility(false);
-  else await visit();
+  await navigate(route, false);
   expect(visibleText()).toBe("Checking your account…");
   expect(document.body.hidden).toBe(false);
   await act(async () => pending.reject(new TypeError("Verification unavailable")));
@@ -300,19 +344,34 @@ it.each(["same", "different", "guest"].flatMap(next => [
   expect(window.sessionStorage.getItem(draftKey)).toBe(next === "guest" ? null : "Fictional question");
 });
 
-it.each(["cached Back", "tab switch"])("restarts a delayed first Profile lookup on %s", async route => {
+it.each([false, true])("checks a background Profile on first display (pending sign-out %s)", async pending => {
+  if (pending) {
+    transport.mockRejectedValueOnce(new TypeError("Offline")).mockRejectedValueOnce(new TypeError("Offline"));
+    await click("Sign out");
+    expect(visibleText()).toContain("couldn’t confirm sign-out");
+  }
+  await act(async () => root.render(null));
+  await visibility(true);
+  transport.mockReset();
+  await visit();
+  expect(transport).not.toHaveBeenCalled();
+  transport.mockResolvedValueOnce(Response.json({ authenticated: false }));
+  await visibility(false);
+  await windowEvent("focus");
+  expect(transport.mock.calls.map(([url]) => url)).toEqual(["/api/auth/me"]);
+  expect(visibleText()).not.toContain(session.user.email);
+  if (pending) expect(window.sessionStorage.getItem(draftKey)).toBeNull();
+  else expect(router.replace).toHaveBeenCalledWith("/login");
+});
+
+it.each(routes)("restarts a delayed first Profile lookup on %s", async route => {
   await act(async () => root.render(null));
   const initial = Promise.withResolvers<Response>();
   const current = Promise.withResolvers<Response>();
   transport.mockReset().mockReturnValueOnce(initial.promise).mockReturnValueOnce(current.promise);
   await visit();
-  if (route === "cached Back") {
-    await transition("pagehide");
-    await transition("pageshow");
-  } else {
-    await visibility(true);
-    await visibility(false);
-  }
+  await navigate(route, true);
+  await navigate(route, false);
   await act(async () => initial.resolve(Response.json(session)));
   expect(visibleText()).not.toContain(session.user.name);
   expect(transport.mock.calls.map(([url]) => url)).toEqual(["/api/auth/me", "/api/auth/me"]);
