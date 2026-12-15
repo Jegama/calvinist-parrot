@@ -396,6 +396,119 @@ describe("chat interaction rendering", () => {
     expect(action("Jump to latest")).toBeTruthy();
   });
 
+  it("keeps manual scrolling before the next token or stream completion even with delayed scroll events", async () => {
+    let resize!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    await act(async () => { root.render(<ChatPageWithHeader />); });
+    await act(async () => { context.onChange!("Tell me a story"); });
+    await act(async () => { container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    const reader = container.querySelector<HTMLElement>('[aria-label="Conversation messages"]')!;
+    let height = 5000;
+    let viewport = 400;
+    let scroll = 0;
+    Object.defineProperties(reader, {
+      clientHeight: { get: () => viewport }, scrollHeight: { get: () => height },
+      scrollTop: {
+        get: () => Math.min(scroll, height - viewport),
+        set: (value: number) => { scroll = Math.min(value, height - viewport); },
+      },
+    });
+    for (const [index, article] of Array.from(reader.querySelectorAll("article")).entries()) {
+      article.getBoundingClientRect = () => new DOMRect(0, index * 450 - reader.scrollTop, 400, 450);
+    }
+    const append = async () => {
+      height += 100;
+      await act(async () => {
+        stream!.enqueue(new TextEncoder().encode(JSON.stringify({ type: "parrot", requestId: activeRequestId, content: "Another line." }) + "\n"));
+      });
+      await act(async () => resize());
+    };
+    await act(async () => resize());
+    await append();
+    expect(reader.scrollTop).toBe(height - 400);
+    for (const top of [1300, 700]) {
+      reader.scrollTop = top;
+      await append();
+      expect(reader.scrollTop).toBe(top);
+    }
+    const latest = [...container.querySelectorAll("button")].find(button => button.textContent === "Jump to latest")!;
+    await act(async () => latest.click());
+    await append();
+    expect(reader.scrollTop).toBe(height - 400);
+    // Ending the stream removes its status row, increasing the viewport.
+    reader.scrollTop = 2468;
+    viewport += 48;
+    await act(async () => {
+      stream!.enqueue(new TextEncoder().encode('{"type":"done"}\n'));
+      stream!.close();
+    });
+    await act(async () => resize());
+    expect(reader.scrollTop).toBe(2468);
+  });
+
+  it.each(["none", "code", "cross-block"])("anchors the visible paragraph after clipped code (selection %s)", async selection => {
+    let resize!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const content = "```text\n" + "x\n".repeat(120) + "```\n\nA visible paragraph.";
+    fetchMock.mockResolvedValueOnce(Response.json({
+      ...transcript(), messages: [{ ...messages[1], content }],
+    }, { headers: guestHeaders }));
+    await act(async () => { root.render(<ChatPageWithHeader />); });
+    const reader = container.querySelector<HTMLElement>('[aria-label="Conversation messages"]')!;
+    const code = reader.querySelector("pre code")!.firstChild!;
+    const paragraph = reader.querySelector("[data-message-text] p")!.firstChild!;
+    let paragraphTop = 1010;
+    Object.defineProperties(reader, { clientHeight: { value: 300 }, scrollHeight: { value: 3000 } });
+    reader.nextElementSibling!.getBoundingClientRect = () => new DOMRect(0, 244, 200, 44);
+    code.parentElement!.closest("pre")!.getBoundingClientRect = () => new DOMRect(0, -reader.scrollTop, 400, 500);
+    const createRange = document.createRange.bind(document);
+    const ranges = vi.spyOn(document, "createRange").mockImplementation(() => {
+      const range = createRange();
+      const rect = () => {
+        if (range.startContainer === paragraph) return new DOMRect(0, paragraphTop - reader.scrollTop, 200, 20);
+        if (range.startContainer !== code) return new DOMRect(0, -100, 100, 20);
+        if (range.endContainer === paragraph) return new DOMRect(0, 1020 - reader.scrollTop, 200, 1200);
+        const row = Math.floor(range.startOffset / 2);
+        return new DOMRect(0, row * 20 - reader.scrollTop, 200, (Math.ceil(range.endOffset / 2) - row) * 20);
+      };
+      range.getBoundingClientRect = rect;
+      range.getClientRects = () => [rect()] as unknown as DOMRectList;
+      return range;
+    });
+    try {
+      await act(async () => resize());
+      await act(async () => {
+        reader.scrollTop = 1000;
+        reader.dispatchEvent(new Event("scroll"));
+        if (selection !== "none") {
+          const token = document.createRange();
+          token.setStart(code, 102);
+          if (selection === "cross-block") token.setEnd(paragraph, 1);
+          else token.setEnd(code, 103);
+          window.getSelection()!.removeAllRanges();
+          window.getSelection()!.addRange(token);
+          document.dispatchEvent(new Event("selectionchange"));
+        }
+      });
+      const retained = window.getSelection()!.toString();
+      paragraphTop = 780;
+      await act(async () => resize());
+      expect(reader.scrollTop).toBe(770);
+      expect(window.getSelection()!.toString()).toBe(retained);
+    } finally {
+      window.getSelection()!.removeAllRanges();
+      ranges.mockRestore();
+    }
+  });
+
   it("keeps the same character in view when a streaming paragraph grows before a resize", async () => {
     let resize!: () => void;
     vi.stubGlobal("ResizeObserver", class {

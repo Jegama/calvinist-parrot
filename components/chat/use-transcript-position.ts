@@ -3,14 +3,23 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ChatTurn } from "@/lib/chat-turns";
 
+// Range geometry includes text clipped by a scrollable code block.
+function intersects(rect: DOMRect | undefined, top: number, height: number, block?: HTMLElement | null) {
+  if (!rect) return false;
+  const clip = block?.getBoundingClientRect();
+  return Math.min(rect.bottom, top + height, clip?.bottom ?? Infinity)
+    > Math.max(rect.top, top, clip?.top ?? -Infinity);
+}
+
 function visibleSelection(container: HTMLElement) {
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
   const range = selection.getRangeAt(0);
   if (!container.contains(range.startContainer)) return null;
   const top = container.getBoundingClientRect().top;
-  const rect = range.getBoundingClientRect?.();
-  return rect?.bottom > top && rect.top < top + container.clientHeight ? range : null;
+  const block = range.startContainer.parentElement?.closest("pre");
+  const clip = block?.contains(range.endContainer) ? block : null;
+  return intersects(range.getBoundingClientRect?.(), top, container.clientHeight, clip) ? range : null;
 }
 
 // A single paragraph can span several screens. Keep the character at the
@@ -23,6 +32,9 @@ function passageAt(turn: HTMLElement, line: number) {
     if (!text.textContent?.trim()) continue;
     range.selectNodeContents(text);
     if (range.getBoundingClientRect().bottom <= line) continue;
+    const clip = text.parentElement?.closest("pre")?.getBoundingClientRect();
+    if (clip && clip.bottom <= line) continue;
+    const visibleLine = Math.max(line, clip?.top ?? line);
 
     // Find the first character on this line without measuring every word.
     let low = 0;
@@ -31,11 +43,12 @@ function passageAt(turn: HTMLElement, line: number) {
       const mid = (low + high) >>> 1;
       range.setStart(text, mid);
       range.setEnd(text, mid + 1);
-      if (range.getBoundingClientRect().bottom <= line) low = mid + 1;
+      if (range.getBoundingClientRect().bottom <= visibleLine) low = mid + 1;
       else high = mid;
     }
     range.setStart(text, low);
     range.setEnd(text, low + 1);
+    if (clip && range.getBoundingClientRect().top >= clip.bottom) continue;
     return range;
   }
   return null;
@@ -62,7 +75,8 @@ function capture(container: HTMLElement, selection = visibleSelection(container)
   if (!turns?.length) return null;
   // A selection may span several screens. If its beginning is out of view,
   // preserve the first visible character without changing the selection.
-  const start = selection && selection.getClientRects()[0]?.bottom > top ? selection : null;
+  const block = selection?.startContainer.parentElement?.closest("pre");
+  const start = intersects(selection?.getClientRects()[0], top, container.clientHeight, block) ? selection : null;
   const line = selection ? top : top + 12;
   let low = 0;
   let high = turns.length - 1;
@@ -124,13 +138,14 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
   const [away, setAway] = useState(false);
   const position = useRef<Anchor>(null);
   const sourcesChanging = useRef(false);
-  const restoredTop = useRef<number | undefined>(undefined);
+  const trackedTop = useRef(0);
   const [saved, setSaved] = useState<{ anchor: Anchor; focus: HTMLElement } | null>(null);
   const hasTurns = showingChat && turns.length > 0;
   if (!hasTurns && saved) setSaved(null);
 
   const update = useCallback((container: HTMLElement, selected = visibleSelection(container)) => {
     const pinned = atEnd(container);
+    trackedTop.current = container.scrollTop;
     position.current = pinned && !selected ? null : capture(container, selected);
     setAway(!pinned);
     setCurrentTurn(position.current?.turn.dataset.turnKey);
@@ -151,7 +166,6 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
     container.scrollTop += heading.getBoundingClientRect().top - container.getBoundingClientRect().top - 16;
     heading.focus({ preventScroll: true });
     update(container, null);
-    restoredTop.current = container.scrollTop;
     return true;
   }, [ref, update]);
 
@@ -161,24 +175,25 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
 
     let width = container.clientWidth;
     let height = container.clientHeight;
-    restoredTop.current = undefined;
 
     function onScroll() {
-      if (!container || container.scrollTop === restoredTop.current) return;
-      // Layout can clamp scrollTop before ResizeObserver runs. Don't replace
-      // the saved passage with a measurement from the new width.
-      if (container.clientWidth !== width || container.clientHeight !== height) return;
-      restoredTop.current = undefined;
+      if (!container || container.scrollTop === trackedTop.current) return;
+      // A new width can rewrap the text. A height change alone can clamp
+      // scrollTop to the end, but can't explain movement away from it.
+      if (container.clientWidth !== width || (container.clientHeight !== height && atEnd(container))) return;
       update(container);
     }
 
     function reflow() {
       if (!container) return;
+      // A wheel or scrollbar move can precede its scroll event. Capture
+      // that movement before restoring the previous passage.
+      onScroll();
       width = container.clientWidth;
       height = container.clientHeight;
       if (position.current) restore(container, position.current);
       else container.scrollTop = container.scrollHeight;
-      restoredTop.current = container.scrollTop;
+      trackedTop.current = container.scrollTop;
       if (sourcesChanging.current) {
         // Collapsing the disclosure can put the reader back at the end.
         sourcesChanging.current = false;
@@ -211,7 +226,11 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
   useLayoutEffect(() => {
     const container = ref.current;
     if (!container || !turns.length || position.current) return;
+    // Content growth alone leaves scrollTop unchanged. If it moved, let
+    // the scroll/resize handlers account for the reader's new position.
+    if (container.scrollTop !== trackedTop.current) return;
     container.scrollTop = container.scrollHeight;
+    trackedTop.current = container.scrollTop;
   }, [ref, turns]);
 
   function latest() {
@@ -219,7 +238,7 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
     if (!container) return;
     position.current = null;
     container.scrollTop = container.scrollHeight;
-    restoredTop.current = container.scrollTop;
+    trackedTop.current = container.scrollTop;
     setAway(false);
   }
 
@@ -236,7 +255,6 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
     const target = focus.isConnected && !focus.matches(":disabled") ? focus : container;
     target.focus({ preventScroll: true });
     update(container);
-    restoredTop.current = container.scrollTop;
     setSaved(null);
   }
 
