@@ -21,6 +21,7 @@ vi.mock("@/lib/mcp/auth-consent", () => ({ loadConsent: async () => ({ state: "s
 
 const { push, replace } = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("next/navigation", () => ({
+  usePathname: () => window.location.pathname,
   useRouter: () => ({ push, replace }),
   useSearchParams: () => new URLSearchParams(window.location.search),
 }));

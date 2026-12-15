@@ -1,6 +1,7 @@
 "use client";
 
 import type { Models } from "appwrite";
+import { usePathname } from "next/navigation";
 import {
   Activity,
   createContext,
@@ -8,6 +9,7 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -96,7 +98,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const activeUserId = useRef<string | undefined>(undefined);
   const authRevision = useRef(0);
   const [notice, setNotice] = useState<AccountNotice | null>(null);
-  const busy = useRef(false);
+  const activeCheck = useRef<{ action: AccountAction } | null>(null);
+  const inProfile = usePathname() === "/profile";
+  const [wasInProfile, setWasInProfile] = useState(inProfile);
+  const enteringProfile = inProfile && !wasInProfile && !!identity.user && !notice;
 
   // A same-document Back can leave the journal while the only copy of
   // a draft is still in this document. Keep the warning across routes.
@@ -157,7 +162,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [setUser]);
 
-  const verifyAccount = useCallback(async () => {
+  const verifyAccount = useCallback(async (check: { action: AccountAction }) => {
     const session = await readSession(AbortSignal.timeout(10_000)).catch(() => null);
     if (session?.authenticated === false && session.user == null) return "ended";
     if (session?.authenticated !== true || !session.user?.$id) return "unknown";
@@ -167,19 +172,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       ? activeUserId.current === session.user.$id
       : pendingOwner(draftGeneration) === await accountDraftScope(session.user.$id).catch(() => undefined);
     if (!sameAccount) return "changed";
-    setUser(session.user, session.profile, session.verificationEmailSent);
+    if (activeCheck.current === check) setUser(session.user, session.profile, session.verificationEmailSent);
     return "active";
   }, [draftGeneration, setUser]);
 
   const checkAccount = useCallback(async (action: AccountAction) => {
-    if (busy.current) return;
-    busy.current = true;
+    if (activeCheck.current) return;
+    const check = { action };
+    activeCheck.current = check;
     const submit = action === "start" || action === "retry";
     setNotice(submit ? "pending" : action === "restore" ? "restoring" : "checking");
 
     // Recheck before acting on an older warning. Another tab may have
     // switched accounts since the first attempt.
-    let result = action === "start" ? "active" : await verifyAccount();
+    let result = action === "start" ? "active" : await verifyAccount(check);
+    if (activeCheck.current !== check) return;
     if (submit && result === "active") {
       void rememberSignOut(draftGeneration, activeUserId.current);
       let confirmed = false;
@@ -187,7 +194,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const response = await fetch("/api/auth/logout", { method: "POST", signal: AbortSignal.timeout(15_000) });
         confirmed = response.ok && (await response.json())?.success === true;
       } catch { /* The response may have been lost after sign-out. */ }
-      result = confirmed ? "ended" : await verifyAccount();
+      result = confirmed ? "ended" : await verifyAccount(check);
     }
 
     if (result === "ended") {
@@ -200,7 +207,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       window.location.replace("/");
       return;
     }
-    busy.current = false;
+    activeCheck.current = null;
     if (result === "changed") {
       // Remove the old account and never retry its request on the new one.
       flushSync(() => setNotice("changed"));
@@ -220,6 +227,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     else if (notice || pendingOwner(draftGeneration) !== null) void checkAccount("check");
     else if (window.location.pathname === "/profile" && activeUserId.current) void checkAccount("restore");
   });
+
+  // Client navigation keeps the provider and query cache alive and never
+  // fires pageshow. Mask the first render, including the shared header.
+  useLayoutEffect(() => {
+    if (inProfile === wasInProfile) return;
+    // A delayed read must never authorize another visit. An actual sign-out
+    // still needs to finish, even when the user has pressed Back.
+    if (!inProfile && activeCheck.current?.action === "restore") activeCheck.current = null;
+    let current = true;
+    queueMicrotask(() => {
+      if (!current) return;
+      setWasInProfile(inProfile);
+      if (enteringProfile) void checkAccount("restore");
+      if (!inProfile && (notice === "restoring" || notice === "offline")) setNotice(null);
+    });
+    return () => { current = false; };
+  }, [inProfile, wasInProfile, enteringProfile, checkAccount, notice]);
 
   useEffect(() => {
     if (retired) return;
@@ -247,7 +271,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Hide the whole document, including the header, before the browser
     // caches it. Retire a previous session before showing any cached frame.
     const onHide = (event: PageTransitionEvent) => {
-      if (event.persisted) document.body.hidden = true;
+      if (!event.persisted) return;
+      document.body.hidden = true;
+      if (activeCheck.current?.action === "restore") activeCheck.current = null;
     };
     const onShow = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
@@ -332,7 +358,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         </main>
       )}
       {notice !== "changed" && (
-        <Activity mode={notice ? "hidden" : "visible"}>{children}</Activity>
+        <Activity mode={notice || enteringProfile ? "hidden" : "visible"}>{children}</Activity>
       )}
     </AuthContext.Provider>
   );

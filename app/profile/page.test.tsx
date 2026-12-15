@@ -5,12 +5,12 @@ import { webcrypto } from "node:crypto";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { AuthProvider } from "@/hooks/use-auth";
+import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { chatLogoutCookie, questionDraftKey } from "@/lib/question-draft";
 import ProfilePage from "./page";
 
 const router = vi.hoisted(() => ({ replace: vi.fn() }));
-vi.mock("next/navigation", () => ({ useRouter: () => router }));
+vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => window.location.pathname }));
 vi.mock("@/components/MarkdownWithBibleVerses", () => ({ MarkdownWithBibleVerses: () => null }));
 
 const session = {
@@ -37,18 +37,28 @@ const settle = () => act(async () => { await new Promise(resolve => setTimeout(r
 const transition = (type: "pagehide" | "pageshow") => act(async () => {
   window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
 });
-const visit = () => act(async () => root.render(
-  <QueryClientProvider client={client}>
-    <AuthProvider><ProfilePage /></AuthProvider>
-  </QueryClientProvider>,
-));
+function HeaderName() {
+  const { displayName } = useAuth();
+  return <header>{displayName}</header>;
+}
+
+const visit = (path = "/profile") => act(async () => {
+  window.history.replaceState(null, "", path);
+  root.render(
+    <QueryClientProvider client={client}>
+      <AuthProvider>
+        <HeaderName />
+        {path === "/profile" ? <ProfilePage /> : <main>Church Finder</main>}
+      </AuthProvider>
+    </QueryClientProvider>,
+  );
+});
 
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("crypto", webcrypto);
   vi.stubGlobal("fetch", transport);
   transport.mockReset().mockResolvedValueOnce(Response.json(session));
-  window.history.replaceState(null, "", "/profile");
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -187,15 +197,21 @@ it("masks a cached document before Back and removes the previous account on a ch
   expect(window.sessionStorage.getItem(draftKey)).toBeNull();
 });
 
-it.each(["same", "different", "guest"])("rechecks a cached profile after an outage without a logout marker (%s)", async next => {
-  await transition("pagehide");
+it.each(["same", "different", "guest"].flatMap(next => [
+  { next, route: "cached Back" }, { next, route: "client navigation" },
+]))("rechecks Profile and the header on $route after an outage without a logout marker ($next)", async ({ next, route }) => {
+  if (route === "cached Back") await transition("pagehide");
+  else await visit("/church-finder");
+  expect(transport).toHaveBeenCalledTimes(1);
   const pending = Promise.withResolvers<Response>();
   transport.mockReturnValueOnce(pending.promise);
-  await transition("pageshow");
+  if (route === "cached Back") await transition("pageshow");
+  else await visit();
   expect(visibleText()).toBe("Checking your account…");
   expect(document.body.hidden).toBe(false);
   await act(async () => pending.reject(new TypeError("Verification unavailable")));
   expect(visibleText()).not.toContain(session.user.email);
+  expect(visibleText()).not.toContain(session.user.name);
   expect(host.querySelector('[role="alert"]')?.textContent).toContain("We couldn’t check your account");
   expect(client.getQueryData(profileKey)).toEqual(overview);
   transport.mockResolvedValueOnce(Response.json(next === "guest" ? { authenticated: false }
@@ -209,6 +225,42 @@ it.each(["same", "different", "guest"])("rechecks a cached profile after an outa
     expect(client.getQueryData(profileKey)).toBeUndefined();
   }
   expect(window.sessionStorage.getItem(draftKey)).toBe(next === "guest" ? null : "Fictional question");
+});
+
+it.each(["same", "guest", "different"])("ignores a late %s result from a previous Profile visit", async stale => {
+  await visit("/church-finder");
+  const first = Promise.withResolvers<Response>();
+  const second = Promise.withResolvers<Response>();
+  transport.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  await visit();
+  expect(visibleText()).toBe("Checking your account…");
+  await visit("/church-finder");
+  expect(visibleText()).toContain("Church Finder");
+  await visit();
+  expect(transport).toHaveBeenCalledTimes(3);
+  await act(async () => first.resolve(Response.json(stale === "guest" ? { authenticated: false }
+    : stale === "different" ? { authenticated: true, user: { $id: "other" } } : session)));
+  expect(visibleText()).toBe("Checking your account…");
+  expect(window.sessionStorage.getItem(draftKey)).toBe("Fictional question");
+  await act(async () => second.resolve(Response.json({ authenticated: true, user: { $id: "other" } })));
+  expect(visibleText()).toContain("account may have changed");
+  expect(host.textContent).not.toContain(session.user.name);
+});
+
+it("leaves a Profile-only lookup warning behind but keeps a real sign-out warning across navigation", async () => {
+  await visit("/church-finder");
+  transport.mockRejectedValueOnce(new TypeError("Offline"));
+  await visit();
+  expect(visibleText()).toContain("We couldn’t check your account");
+  await visit("/church-finder");
+  expect(visibleText()).toContain("Church Finder");
+  transport.mockResolvedValueOnce(Response.json(session));
+  await visit();
+  transport.mockRejectedValueOnce(new TypeError("Offline")).mockRejectedValueOnce(new TypeError("Offline"));
+  await click("Sign out");
+  await visit("/church-finder");
+  expect(visibleText()).toContain("We couldn’t confirm sign-out");
+  expect(visibleText()).not.toContain("Church Finder");
 });
 
 it("keeps a failed choice through refresh and publishes the retry only after its acknowledgement", async () => {

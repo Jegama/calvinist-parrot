@@ -17,6 +17,7 @@ const { router, params, search } = vi.hoisted(() => ({
   search: new URLSearchParams(), router: { push: vi.fn(), replace: vi.fn() }, params: { chatId: "first-chat" },
 }));
 vi.mock("next/navigation", () => ({
+  usePathname: () => window.location.pathname,
   useRouter: () => router, useParams: () => params, useSearchParams: () => search,
 }));
 vi.mock("@/components/chat/chat-shell", () => ({
