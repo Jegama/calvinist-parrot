@@ -87,7 +87,7 @@ function ChatPageContent() {
   const params = useParams() as { chatId: string };
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { user, loading } = useAuth();
+  const { user, loading, draftGeneration } = useAuth();
   const accountId = user?.$id;
   const { setConfig: setHeaderConfig } = useHeaderConfig();
   const {
@@ -201,7 +201,7 @@ function ChatPageContent() {
             return;
           }
           checkingOwner.current = false;
-          const scope = questionDraftKey(accountId, guestScope, data.chat.id);
+          const scope = questionDraftKey(accountId, guestScope, data.chat.id, draftGeneration);
           const edit = rejectedEdit.current;
           rejectedEdit.current = null;
           if (edit && edit.scope === scope) {
@@ -252,7 +252,7 @@ function ChatPageContent() {
         }
       }
     },
-    [accountId, params.chatId, restore, reverify, settle, upsertChat],
+    [accountId, draftGeneration, params.chatId, restore, reverify, settle, upsertChat],
   );
 
   useEffect(() => {
@@ -658,7 +658,7 @@ function ChatPageContent() {
     });
     if (branchController.current !== controller) return;
     if (response.status === 412) {
-      const owner = questionDraftKey(accountId, chat?.guestScope, params.chatId);
+      const owner = questionDraftKey(accountId, chat?.guestScope, params.chatId, draftGeneration);
       if (owner) rejectedEdit.current = { scope: owner, messageId: message.id, text: editedText };
       void reverify();
       return;

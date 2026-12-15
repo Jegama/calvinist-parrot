@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { chatLogoutCookie, chatLogoutMaxAge } from "@/lib/question-draft";
 
 import {
   clearAppwriteSessionCookie,
@@ -13,5 +14,8 @@ export async function POST() {
 
   const response = NextResponse.json({ success: true });
   clearAppwriteSessionCookie(response);
+  response.cookies.set(chatLogoutCookie, crypto.randomUUID(), {
+    path: "/", sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: chatLogoutMaxAge,
+  });
   return response;
 }

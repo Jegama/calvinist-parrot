@@ -11,7 +11,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { chatLogoutKey, clearQuestionDrafts } from "@/lib/question-draft";
+import { flushSync } from "react-dom";
+import { chatLogoutKey, clearQuestionDrafts, currentChatLogout, publishChatLogout } from "@/lib/question-draft";
 import { useQueryClient } from "@tanstack/react-query";
 
 export type AppwriteUser = Models.User<Models.Preferences>;
@@ -28,6 +29,7 @@ type SessionIdentity = {
 type AuthContextValue = SessionIdentity & {
   displayName: string;
   loading: boolean;
+  draftGeneration: string | null;
   refresh: (options?: { requireConfirmation?: boolean }) => Promise<boolean>;
   setUser: (nextUser: AppwriteUser | null, profile?: ProfileSnapshot | null, verificationEmailSent?: boolean) => void;
   updateProfile: (userId: string, profile: ProfileSnapshot) => void;
@@ -52,6 +54,8 @@ async function readSession(signal?: AbortSignal): Promise<AuthResponse> {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const [draftGeneration] = useState(currentChatLogout);
+  const [retired, setRetired] = useState(false);
   const [identity, setIdentity] = useState<SessionIdentity>({ user: null, profile: null, verificationEmailSent: false });
   const [loading, setLoading] = useState(true);
   const queryClient = useQueryClient();
@@ -108,39 +112,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   useEffect(() => {
-    // sessionStorage is tab-local. Notify other open tabs without broadcasting
-    // any draft content, and avoid restoring a signed-out page from bfcache.
-    const onStorage = (event: StorageEvent) => {
-      if (event.key !== chatLogoutKey) return;
-      clearQuestionDrafts();
-      window.location.reload();
-    };
-    let lastLogout: string | null = null;
+    if (retired) return;
+    // A newer document in the same tab can already have its own edits.
+    // Clear only older generations, and never unmask this document's memory.
     try {
-      lastLogout = window.localStorage.getItem(chatLogoutKey);
-      // A tab on another site missed the storage event. Check its own marker
-      // before the initial session lookup can enable draft restoration.
-      if (lastLogout && window.sessionStorage.getItem(chatLogoutKey) !== lastLogout) {
-        clearQuestionDrafts();
-        window.sessionStorage.setItem(chatLogoutKey, lastLogout);
+      if (draftGeneration && window.sessionStorage.getItem(chatLogoutKey) !== draftGeneration) {
+        clearQuestionDrafts(draftGeneration);
+        window.sessionStorage.setItem(chatLogoutKey, draftGeneration);
       }
     } catch { /* Storage may be disabled. */ }
-    const onShow = (event: PageTransitionEvent) => {
-      if (!event.persisted) return;
-      try {
-        if (lastLogout !== window.localStorage.getItem(chatLogoutKey)) {
-          clearQuestionDrafts();
-          window.location.reload();
-        }
-      } catch { /* Storage may be disabled. */ }
+    const check = () => {
+      const current = currentChatLogout();
+      if (current === draftGeneration) return;
+      flushSync(() => setRetired(true));
+      clearQuestionDrafts(current);
+      window.location.reload();
     };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === chatLogoutKey) check();
+    };
+    const onShow = (event: PageTransitionEvent) => { if (event.persisted) check(); };
+    let channel: BroadcastChannel | undefined;
+    try {
+      channel = new window.BroadcastChannel(chatLogoutKey);
+      channel.onmessage = check;
+    } catch { /* Storage and focus listeners still apply. */ }
     window.addEventListener("storage", onStorage);
     window.addEventListener("pageshow", onShow);
+    window.addEventListener("focus", check);
     return () => {
+      channel?.close();
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("pageshow", onShow);
+      window.removeEventListener("focus", check);
     };
-  }, []);
+  }, [draftGeneration, retired]);
 
   const logout = useCallback(async () => {
     let signedOut = false;
@@ -155,22 +161,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signedOut = session?.authenticated === false;
     }
     if (signedOut) {
-      clearQuestionDrafts();
-      try { window.localStorage.setItem(chatLogoutKey, crypto.randomUUID()); } catch { /* Storage may be disabled. */ }
+      flushSync(() => setRetired(true));
+      const confirmed = publishChatLogout(draftGeneration);
+      clearQuestionDrafts(confirmed);
     }
     queryClient.clear();
     window.location.href = "/";
-  }, [queryClient]);
+  }, [draftGeneration, queryClient]);
 
   const value = useMemo(
     () => ({
       ...identity, displayName: identity.profile?.displayName || identity.user?.name || "",
-      loading, refresh, setUser, updateProfile, updateCredentials, logout,
+      loading, draftGeneration, refresh, setUser, updateProfile, updateCredentials, logout,
     }),
-    [identity, loading, refresh, setUser, updateProfile, updateCredentials, logout],
+    [identity, loading, draftGeneration, refresh, setUser, updateProfile, updateCredentials, logout],
   );
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return retired ? null : <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {

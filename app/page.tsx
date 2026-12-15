@@ -26,14 +26,14 @@ export default function MainChatPage() {
 
 function NewChat({ userId, loading }: { userId?: string; loading: boolean }) {
   const router = useRouter();
-  const { refresh } = useAuth();
+  const { refresh, draftGeneration } = useAuth();
   const queryClient = useQueryClient();
   const [sessionChanged, setSessionChanged] = useState(false);
   const {
     chats, guestScope, isLoading, suspended, retrySession, createChat, upsertChat, renameChat, deleteChat,
   } = useChatList(userId, loading || sessionChanged);
 
-  const key = loading || sessionChanged || suspended ? null : questionDraftKey(userId, guestScope);
+  const key = loading || sessionChanged || suspended ? null : questionDraftKey(userId, guestScope, undefined, draftGeneration);
   const { restore, begin, settle, status, setStatus, composer, attempt } = useQuestionDraft(suspended);
   const [restoredKey, setRestoredKey] = useState<string | null>(null);
   const [savedChat, setSavedChat] = useState<{ key: string; id: string; href: string } | null>(null);

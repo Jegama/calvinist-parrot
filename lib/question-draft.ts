@@ -4,6 +4,39 @@ import type { ChatMessageRecord } from "@/lib/chat-turns";
 
 const prefix = "parrot:question:";
 export const chatLogoutKey = "parrot:chat-logout";
+export const chatLogoutCookie = "parrot_chat_logout";
+export const chatLogoutMaxAge = 365 * 24 * 60 * 60;
+
+// This random marker carries no identity or credentials. A normal session
+// cookie still determines all access. Web Storage can be full at sign-out.
+export function currentChatLogout() {
+  if (typeof window === "undefined") return null;
+  try {
+    const prefix = chatLogoutCookie + "=";
+    const value = document.cookie.split(/;\s*/).find(entry => entry.startsWith(prefix))?.slice(prefix.length);
+    if (value) return value;
+  } catch { /* Fall back to the cross-tab storage signal. */ }
+  try { return window.localStorage.getItem(chatLogoutKey); } catch { return null; }
+}
+
+export function publishChatLogout(previous: string | null) {
+  const current = currentChatLogout();
+  const marker = current && current !== previous ? current : crypto.randomUUID();
+  if (marker !== current) {
+    // The server may have signed out successfully but lost the response.
+    try {
+      document.cookie = `${chatLogoutCookie}=${marker}; Path=/; Max-Age=${chatLogoutMaxAge}; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`;
+    } catch { /* Storage notifications can still reach other tabs. */ }
+  }
+  try { window.localStorage.setItem(chatLogoutKey, marker); } catch {
+    try {
+      const channel = new window.BroadcastChannel(chatLogoutKey);
+      channel.postMessage(marker);
+      channel.close();
+    } catch { /* Other tabs also check the cookie when they regain focus. */ }
+  }
+  return marker;
+}
 
 const questionDraft = z.object({
   text: z.string(),
@@ -28,10 +61,14 @@ export async function accountDraftScope(account: string) {
   return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export function questionDraftKey(userId?: string, guestScope?: string | null, chatId?: string) {
+function draftPrefix(logout: string | null) {
+  return logout ? `${prefix}${logout}:` : prefix;
+}
+
+export function questionDraftKey(userId?: string, guestScope?: string | null, chatId?: string, logout: string | null = null) {
   if (!userId && !guestScope) return null;
   const actor = userId ? ["user", userId] : ["guest", guestScope];
-  return prefix + JSON.stringify([...actor, chatId ?? null]);
+  return draftPrefix(logout) + JSON.stringify([...actor, chatId ?? null]);
 }
 
 export function readQuestionDraft(key: string): QuestionDraft | undefined {
@@ -55,10 +92,12 @@ export function writeQuestionDraft(key: string | null, draft: QuestionDraft) {
   }
 }
 
-export function clearQuestionDrafts() {
+export function clearQuestionDrafts(keepLogout: string | null = null) {
   try {
     for (const key of Object.keys(window.sessionStorage)) {
-      if (key.startsWith(prefix)) window.sessionStorage.removeItem(key);
+      if (key.startsWith(prefix) && !(keepLogout && key.startsWith(draftPrefix(keepLogout)))) {
+        window.sessionStorage.removeItem(key);
+      }
     }
   } catch { /* Keep sign-out working with storage disabled. */ }
 }

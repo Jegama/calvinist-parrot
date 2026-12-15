@@ -9,7 +9,7 @@ import Home from "@/app/page";
 import ChatPage from "@/app/[chatId]/page";
 import { HeaderConfigProvider } from "@/components/providers/header-config-provider";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
-import { chatLogoutKey } from "@/lib/question-draft";
+import { chatLogoutCookie, chatLogoutKey, questionDraftKey } from "@/lib/question-draft";
 import type { ChatMessageRecord } from "@/lib/chat-turns";
 import type { CreateChatRequest, SendChatMessageRequest } from "@/lib/api/contracts/chat";
 
@@ -103,6 +103,11 @@ function saved(body: SendChatMessageRequest): ChatMessageRecord {
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const localStorage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => localStorage.get(key) ?? null,
+    setItem: (key: string, value: string) => localStorage.set(key, value),
+  });
   HTMLElement.prototype.scrollTo = vi.fn();
   container = document.createElement("div");
   document.body.append(container);
@@ -149,6 +154,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   window.sessionStorage.clear();
+  document.cookie = `${chatLogoutCookie}=; Path=/; Max-Age=0`;
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   vi.restoreAllMocks();
@@ -369,6 +375,60 @@ it("clears drafts on return after missing another tab’s logout without clearin
   expect(editor().value).toBe("New session");
 });
 
+it.each(["home", "conversation"] as const)("retires the cached %s editor on same-account login after a storage-blocked logout", async page => {
+  user = "account-one";
+  vi.stubGlobal("localStorage", { getItem: () => null });
+  await visit(page);
+  await write("Saved before logout");
+  const storage = Object.getPrototypeOf(window.sessionStorage);
+  vi.spyOn(storage, "setItem").mockImplementation(() => { throw new Error("quota"); });
+  vi.spyOn(storage, "removeItem").mockImplementation(() => { throw new Error("disabled"); });
+  await write("Memory only before logout");
+  await transition("pagehide");
+  document.cookie = `${chatLogoutCookie}=${crypto.randomUUID()}; Path=/`;
+  await transition("pageshow");
+  expect(container.querySelector("textarea")).toBeNull();
+  expect(transport.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
+  // Even if the old value cannot be removed, a fresh page must not read it.
+  expect(Object.keys(window.sessionStorage)).toHaveLength(1);
+  await visit(page);
+  expect(editor().value).toBe("");
+});
+
+it("keeps a newer document's post-login draft when the signed-out page comes back", async () => {
+  user = "account-one";
+  await visit("home");
+  await write("Old session");
+  await transition("pagehide");
+  const next = crypto.randomUUID();
+  document.cookie = `${chatLogoutCookie}=${next}; Path=/`;
+  const key = questionDraftKey(user, null, undefined, next)!;
+  window.sessionStorage.setItem(key, JSON.stringify({ text: "New session" }));
+  await transition("pageshow");
+  expect(container.querySelector("textarea")).toBeNull();
+  await visit("home");
+  expect(editor().value).toBe("New session");
+});
+
+it("keeps post-login edits when a previous logout callback resumes late", async () => {
+  user = "account-one";
+  await visit("home");
+  await write("Before logout");
+  const result = Promise.withResolvers<Response>();
+  transport.mockReturnValueOnce(result.promise);
+  await act(async () => button("Sign out")!.click());
+  await transition("pagehide");
+  const next = crypto.randomUUID();
+  document.cookie = `${chatLogoutCookie}=${next}; Path=/`;
+  const key = questionDraftKey(user, null, undefined, next)!;
+  window.sessionStorage.setItem(key, JSON.stringify({ text: "After login" }));
+  await transition("pageshow");
+  await act(async () => result.resolve(Response.json({ success: true })));
+  expect(window.localStorage.getItem(chatLogoutKey)).toBe(next);
+  await visit("home");
+  expect(editor().value).toBe("After login");
+});
+
 it("keeps a cached guest draft hidden until this mount verifies the guest scope", async () => {
   const client = newClient();
   await visit("home", client);
@@ -382,7 +442,11 @@ it("keeps a cached guest draft hidden until this mount verifies the guest scope"
   await visit("home", client);
   expect(editor().value).toBe("");
   expect(editor().disabled).toBe(true);
-  await act(async () => { fail(); await new Promise(resolve => setTimeout(resolve, 5)); });
+  await act(async () => fail());
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(button("Check again")).toBeDefined();
+  });
   expect(editor().value).toBe("");
   expect(editor().disabled).toBe(true);
   await recheckSession();
@@ -804,8 +868,13 @@ it.each([true, false])("checks a lost logout response before clearing tab drafts
   if (!signedIn) user = null;
   await act(async () => button("Sign out")!.click());
   expect(transport).toHaveBeenLastCalledWith("/api/auth/me", expect.objectContaining({ cache: "no-store" }));
-  if (signedIn) expect(broadcast).not.toHaveBeenCalled();
-  else expect(broadcast).toHaveBeenCalledWith(chatLogoutKey, expect.any(String));
+  if (signedIn) {
+    expect(broadcast).not.toHaveBeenCalled();
+    expect(document.cookie).not.toContain(chatLogoutCookie);
+  } else {
+    expect(broadcast).toHaveBeenCalledWith(chatLogoutKey, expect.any(String));
+    expect(document.cookie).toContain(`${chatLogoutCookie}=${broadcast.mock.calls[0][1]}`);
+  }
   expect(Object.keys(window.sessionStorage)).toHaveLength(signedIn ? 1 : 0);
 });
 
