@@ -2,7 +2,7 @@
 // Personal Journal - Main page with entry list, composer, and dashboard
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useEffectEvent, useRef, useState, useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { z } from "zod";
@@ -133,13 +133,23 @@ async function readApiError(response: Response, fallback: string) {
 }
 
 type ReflectionPatch = Pick<JournalEntry, "generationStatus"> & Partial<Pick<JournalEntry, "aiOutput" | "tags">>;
-type StreamedSections = { call1: Partial<Call1Output>; call2?: Call2Output; confirmed?: ReflectionPatch };
-type ActiveEntry = JournalEntry & { streamed?: StreamedSections; statusUnknown?: boolean };
+type ReflectionAttempt = {
+  id: string;
+  saved: JournalEntry["aiOutput"];
+  call1: Partial<Call1Output>;
+  confirmed?: ReflectionPatch;
+};
+type ActiveEntry = JournalEntry & {
+  progress?: string;
+  error?: string;
+  preview?: Call2Output;
+  unseen?: boolean;
+  statusUnknown?: boolean;
+};
 const reflectionPollMs = 3000;
 
 async function consumeJournalStream(
   response: Response,
-  streamed: StreamedSections,
   onEvent: (event: StreamEvent) => void
 ) {
   verifyJournalResponse(response);
@@ -155,13 +165,6 @@ async function consumeJournalStream(
   const processLine = (line: string) => {
     if (receivedTerminalEvent || !line.trim()) return;
     const event = JSON.parse(line) as StreamEvent;
-    // A partial database row includes empty placeholders for unsaved
-    // sections. Only the stages this request actually delivered take
-    // precedence over the recovered row.
-    if (event.type === "call1a_complete") Object.assign(streamed.call1, event.call1a);
-    if (event.type === "call1b_complete") Object.assign(streamed.call1, event.call1b);
-    if (event.type === "call1c_complete") Object.assign(streamed.call1, event.call1c);
-    if (event.type === "call2_complete") streamed.call2 = event.call2;
     onEvent(event);
     if (event.type === "done" || event.type === "error" || (event.type === "entry_created" && event.replayed)) {
       receivedTerminalEvent = true;
@@ -256,35 +259,48 @@ function JournalContent() {
     maxViewportRatio: 0.42,
     enabled: draft.editing,
   });
-  const [activeEntry, setActiveEntry] = useState<ActiveEntry | null>(null);
-  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
-
-  // Streaming state - supports progressive loading with partial Call1
+  // A stream can finish after another entry was selected, even after that
+  // entry started a retry of its own. Only user actions change selection.
+  const [view, setView] = useState<{
+    selected: JournalEntry | null;
+    reflections: Map<string, ActiveEntry>;
+  }>({ selected: null, reflections: new Map() });
+  const attempts = useRef(new Map<string, ReflectionAttempt>());
+  const activeEntry: ActiveEntry | null = view.selected && (view.reflections.get(view.selected.id) ?? view.selected);
+  const streamProgress = activeEntry?.progress;
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [progress, setStreamProgress] = useState<{ entryId: string; message: string } | null>(null);
-  const streamProgress = progress?.entryId === activeEntry?.id ? progress : null;
   const [submissionError, setSubmissionError] = useState<string | null>(null);
-  const [generationError, setGenerationError] = useState<{
-    entryId: string;
-    message: string;
-  } | null>(null);
-  const [reprocessingEntryId, setReprocessingEntryId] = useState<string | null>(null);
   const [pendingDeleteEntry, setPendingDeleteEntry] = useState<JournalEntry | null>(null);
   const [deletingEntryId, setDeletingEntryId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const pendingId = !isSubmitting && activeEntry?.generationStatus === "pending" ? activeEntry.id : null;
+  const pending = Array.from(view.reflections.values()).filter(entry =>
+    entry.generationStatus === "pending" && !entry.progress);
+  const polling = pending.length > 0;
 
-  // Queries
+  const entriesKey = ["journal", "entries", user?.$id];
   const { data, isLoading, error } = useQuery({
-    queryKey: ["journal", "entries", user?.$id, page, search, selectedTags],
-    queryFn: async ({ signal }) => fetchEntries(
-      { headers: await journalHeaders(user!.$id), signal }, page, search || undefined, selectedTags,
-    ),
+    queryKey: [...entriesKey, page, search, selectedTags],
+    queryFn: async ({ signal }) => {
+      const knownReceipts = new Set(Array.from(attempts.current.values(), attempt => attempt.confirmed));
+      const result = await fetchEntries(
+        { headers: await journalHeaders(user!.$id), signal }, page, search || undefined, selectedTags,
+      );
+      // A read that started before a partial receipt can still report
+      // pending. Only a later read can identify a retry in another tab.
+      for (const row of result.entries) {
+        const confirmed = attempts.current.get(row.id)?.confirmed;
+        if (confirmed && row.generationStatus !== "complete" &&
+          (confirmed.generationStatus === "complete" || !knownReceipts.has(confirmed))) {
+          Object.assign(row, confirmed);
+        }
+      }
+      return result;
+    },
     enabled: !!user?.$id,
     staleTime: 1000 * 60 * 5, // 5 minutes
-    // The selected entry refreshes the list too, including while filtered out.
-    refetchInterval: query => !isSubmitting && !pendingId &&
-      query.state.data?.entries.some(entry => entry.generationStatus === "pending") ? reflectionPollMs : false,
+    // Entries the reader never opened need only the list's own refresh.
+    refetchInterval: query => !polling && query.state.data?.entries.some(entry =>
+      entry.generationStatus === "pending" && !view.reflections.has(entry.id)) ? reflectionPollMs : false,
   });
 
   // Household status query
@@ -302,46 +318,185 @@ function JournalContent() {
 
   // The same immutable entry may appear on several filtered pages. Keep
   // their reflection state in sync even when a list refetch fails.
-  const cacheReflection = useCallback((id: string, patch: ReflectionPatch) => {
+  const cacheReflection = (id: string, patch: ReflectionPatch) => {
     if (!user?.$id) return;
     queryClient.setQueriesData<JournalEntriesResponse>(
-      { queryKey: ["journal", "entries", user.$id] },
+      { queryKey: entriesKey },
       list => {
         const target = list?.entries.find(row => row.id === id && row.generationStatus !== "complete");
         if (!list || !target) return undefined;
         return { ...list, entries: list.entries.map(row => row === target ? { ...row, ...patch } : row) };
       },
     );
-  }, [queryClient, user?.$id]);
+  };
 
-  const finishReflection = useCallback((
-    id: string, event: Extract<StreamEvent, { type: "done" }>, streamed: StreamedSections,
-  ) => {
-    const patch: ReflectionPatch = {
-      aiOutput: { call1: event.call1, call2: event.call2 },
-      ...(event.call2?.tags && { tags: Object.values(event.call2.tags).flat() }),
-      generationStatus: event.partial ? "partial" : "complete",
-    };
-    setActiveEntry(prev => prev?.id === id ? { ...prev, ...patch } : prev);
-    if (!event.partial) {
-      streamed.confirmed = patch;
-      cacheReflection(id, patch);
+  // The same entry can have multiple attempts. A late read, stream event or
+  // cleanup from an earlier one must not replace the new attempt’s state.
+  const startReflection = (entry: JournalEntry, progress?: string, select = true) => {
+    const previous = attempts.current.get(entry.id);
+    // A retry can retain saved sections, never another attempt’s preview.
+    const saved = progress && previous ? previous.saved : entry.aiOutput;
+    const attempt: ReflectionAttempt = { id: entry.id, saved, call1: {} };
+    attempts.current.set(entry.id, attempt);
+    const initial: ActiveEntry = progress ? {
+      ...entry, aiOutput: saved, generationStatus: "pending", progress,
+      error: undefined, unseen: false, statusUnknown: false, preview: undefined,
+    } : entry;
+    setView(current => ({
+      selected: select ? entry : current.selected,
+      reflections: new Map(current.reflections).set(entry.id, initial),
+    }));
+    return attempt;
+  };
+
+  const updateReflection = (attempt: ReflectionAttempt, update: (entry: ActiveEntry) => ActiveEntry) => {
+    const { id } = attempt;
+    if (attempts.current.get(id) !== attempt) return;
+    setView(current => {
+      const previous = current.reflections.get(id);
+      if (!previous) return current;
+      const entry = update(previous);
+      if (entry === previous) return current;
+      const unseen = current.selected?.id !== id && entry.generationStatus !== "pending" &&
+        (previous.unseen || previous.generationStatus !== entry.generationStatus);
+      return { ...current, reflections: new Map(current.reflections).set(id, { ...entry, unseen }) };
+    });
+  };
+
+  const forgetEntry = (id: string) => {
+    attempts.current.delete(id);
+    setView(current => {
+      const reflections = new Map(current.reflections);
+      reflections.delete(id);
+      return { selected: current.selected?.id === id ? null : current.selected, reflections };
+    });
+  };
+
+  const handleEntryClick = (entry: JournalEntry) => {
+    if (entry.generationStatus === "pending" && !attempts.current.has(entry.id)) {
+      startReflection(entry);
+      return;
     }
-    setGenerationError(event.partial ? { entryId: id, message: failedStagesMessage(event.failedStages) } : null);
-  }, [cacheReflection]);
+    setView(current => {
+      const reflection = current.reflections.get(entry.id);
+      const reflections = reflection?.unseen
+        ? new Map(current.reflections).set(entry.id, { ...reflection, unseen: false })
+        : current.reflections;
+      return { selected: entry, reflections };
+    });
+  };
 
-  const refreshEntries = useCallback(async (
-    id: string, interrupted: boolean, streamed?: StreamedSections, signal?: AbortSignal,
+  const confirmReflection = (attempt: ReflectionAttempt, patch: ReflectionPatch) => {
+    if (attempts.current.get(attempt.id) !== attempt) return;
+    attempt.confirmed = patch;
+    cacheReflection(attempt.id, patch);
+  };
+
+  // A later retry in another tab can improve a previously failed result.
+  // Only follow entries that the reader opened or started here.
+  const reconcileSaved = useEffectEvent((entries: JournalEntry[]) => {
+    for (const entry of entries) {
+      const previous = view.reflections.get(entry.id);
+      if (!previous || !hasGenerationFailure(previous)) continue;
+      if (entry.generationStatus === "pending") {
+        startReflection(entry, undefined, false);
+      } else if (entry.generationStatus === "complete" ||
+        (entry.generationStatus === "partial" &&
+          (previous.generationStatus === "failed" || entry.updatedAt > previous.updatedAt))) {
+        const attempt = attempts.current.get(entry.id);
+        if (!attempt) continue;
+        attempt.saved = entry.aiOutput;
+        confirmReflection(attempt, { generationStatus: entry.generationStatus, aiOutput: entry.aiOutput, tags: entry.tags });
+        updateReflection(attempt, () => entry);
+      }
+    }
+  });
+  useEffect(() => {
+    if (data) reconcileSaved(data.entries);
+  }, [data]);
+
+  const receiveSection = (attempt: ReflectionAttempt, event: StreamEvent) => {
+    if (attempts.current.get(attempt.id) !== attempt || attempt.confirmed) return;
+    switch (event.type) {
+      case "progress":
+        updateReflection(attempt, entry => ({ ...entry, progress: event.message }));
+        break;
+      case "call1a_complete":
+      case "call1b_complete":
+      case "call1c_complete": {
+        const section = event.type === "call1a_complete" ? event.call1a
+          : event.type === "call1b_complete" ? event.call1b : event.call1c;
+        Object.assign(attempt.call1, section);
+        updateReflection(attempt, entry => ({
+          ...entry,
+          aiOutput: {
+            call1: { ...entry.aiOutput?.call1, ...section } as Call1Output,
+            call2: entry.aiOutput?.call2 ?? null,
+          },
+        }));
+        break;
+      }
+      case "call2_complete":
+        // Suggestions arrive before the final database write. Only a receipt
+        // or readback can make them available to the household.
+        updateReflection(attempt, entry => ({ ...entry, preview: event.call2 }));
+        break;
+      case "done": {
+        const patch: ReflectionPatch = {
+          aiOutput: { call1: event.call1, call2: event.call2 },
+          ...(event.call2?.tags && { tags: Object.values(event.call2.tags).flat() }),
+          generationStatus: event.partial ? "partial" : "complete",
+        };
+        attempt.saved = patch.aiOutput ?? null;
+        confirmReflection(attempt, patch);
+        updateReflection(attempt, entry => ({
+          ...entry, ...patch, progress: undefined, preview: undefined,
+          error: event.partial ? failedStagesMessage(event.failedStages) : undefined,
+        }));
+        break;
+      }
+      case "error":
+        updateReflection(attempt, entry => ({
+          ...entry, progress: undefined, preview: undefined, error: event.message,
+          generationStatus: attempt.saved?.call1 ? "partial" : "failed",
+        }));
+        break;
+    }
+  };
+
+  const interruptedReflection = (attempt: ReflectionAttempt, message: string) => {
+    if (attempt.confirmed) return;
+    // A disconnected reader cannot tell whether the server is still working.
+    // Do not enable a retry until the saved status confirms a failure.
+    updateReflection(attempt, entry => ({
+      ...entry, preview: undefined, error: message, progress: "Checking reflection status…",
+    }));
+  };
+
+  // A newly opened filter may still be loading its first page. TanStack
+  // otherwise reuses that older read after a generation or deletion.
+  const cancelEarlierReads = () => queryClient.cancelQueries({
+    queryKey: entriesKey, type: "active", fetchStatus: "fetching",
+  });
+
+  const refreshEntries = async (
+    attempt: ReflectionAttempt, interrupted: boolean, signal?: AbortSignal,
   ) => {
     if (!user?.$id) return;
-    const queryKey = ["journal", "entries", user.$id];
-    await queryClient.invalidateQueries({ queryKey });
-    if (signal?.aborted) return;
+    const { id } = attempt;
+    const stale = () => signal?.aborted || attempts.current.get(id) !== attempt;
+    if (stale()) return;
+    if (!signal) {
+      await cancelEarlierReads();
+      if (stale()) return;
+    }
+    await queryClient.invalidateQueries({ queryKey: entriesKey }, { cancelRefetch: !signal });
+    if (stale()) return;
 
     // A failed refetch leaves old data in the cache. Only current responses
     // can say whether a disconnected request still owns the reflection.
     const lists = queryClient.getQueriesData<JournalEntriesResponse>({
-      queryKey, type: "active",
+      queryKey: entriesKey, type: "active",
       predicate: query => !query.state.isInvalidated && query.state.status === "success",
     });
     let saved = lists.flatMap(([, list]) => list?.entries ?? []).find(entry => entry.id === id);
@@ -350,51 +505,64 @@ function JournalContent() {
         const response = verifyJournalResponse(await fetch(`/api/journal/entries/${id}`, {
           cache: "no-store", signal, headers: await journalHeaders(user.$id),
         }));
-        if (response.status === 404 && !signal?.aborted) {
-          setActiveEntry(prev => prev?.id === id ? null : prev);
+        if (stale()) return;
+        if (response.status === 404) {
+          forgetEntry(id);
           return;
         }
         if (response.ok) saved = await response.json();
       } catch { /* Keep the visible entry and any partial results while offline. */ }
     }
-    if (signal?.aborted) return;
+    if (stale()) return;
     const recovered = saved;
     if (recovered?.id === id && recovered.generationStatus === "complete") {
-      cacheReflection(id, { generationStatus: "complete", aiOutput: recovered.aiOutput, tags: recovered.tags });
-    } else if (streamed?.confirmed) {
-      // A list read begun before completion can still return a partial row.
-      cacheReflection(id, streamed.confirmed);
-    } else if (recovered?.id === id && recovered.generationStatus === "pending") {
-      setGenerationError(prev => prev?.entryId === id ? null : prev);
+      confirmReflection(attempt, { generationStatus: "complete", aiOutput: recovered.aiOutput, tags: recovered.tags });
+      updateReflection(attempt, () => recovered);
+      return;
     }
-    setActiveEntry(prev => {
-      if (prev?.id !== id || prev.generationStatus === "complete") return prev;
-      const delivered = streamed ?? prev.streamed;
-      if (recovered?.id !== id || !recovered.generationStatus) {
-        return interrupted ? { ...prev, generationStatus: "pending", statusUnknown: true, streamed: delivered } : prev;
+    if (attempt.confirmed) {
+      // A fresh list can already contain another tab’s next attempt.
+      // Let reconcileSaved follow that pending or newer partial result.
+      if (attempt.confirmed.generationStatus === "complete" || !recovered || recovered.generationStatus === "failed") {
+        cacheReflection(id, attempt.confirmed);
       }
-      if (recovered.generationStatus === "complete") return recovered;
+      return;
+    }
+    if (recovered?.id === id) attempt.saved = recovered.aiOutput;
+    updateReflection(attempt, prev => {
+      if (recovered?.id !== id || !recovered.generationStatus) {
+        return interrupted ? { ...prev, generationStatus: "pending", progress: undefined, statusUnknown: true } : prev;
+      }
       const stored = recovered.aiOutput;
       return {
         ...recovered,
-        streamed: delivered,
+        error: hasGenerationFailure(recovered) ? prev.error : undefined,
         aiOutput: {
-          call1: stored?.call1 ? { ...stored.call1, ...delivered?.call1 } : prev.aiOutput?.call1 ?? null,
-          call2: delivered?.call2 ?? stored?.call2 ?? prev.aiOutput?.call2 ?? null,
+          // Partial rows include placeholders. Preserve only fields delivered
+          // by this attempt, and always take suggestions from the saved row.
+          call1: stored?.call1 ? { ...stored.call1, ...attempt.call1 } : prev.aiOutput?.call1 ?? null,
+          call2: stored?.call2 ?? null,
         },
       };
     });
-  }, [queryClient, user?.$id, cacheReflection]);
+  };
+
+  const checkPending = useEffectEvent(async (signal: AbortSignal) => {
+    await Promise.all(pending.map(entry => {
+      const attempt = attempts.current.get(entry.id);
+      if (attempt) return refreshEntries(attempt, true, signal);
+    }));
+  });
 
   useEffect(() => {
-    if (!pendingId) return;
+    if (!polling) return;
     const controller = new AbortController();
     let checking = false;
     const timer = window.setInterval(async () => {
       if (checking) return;
       checking = true;
       try {
-        await refreshEntries(pendingId, true, undefined, controller.signal);
+        await checkPending(controller.signal);
       } finally {
         checking = false;
       }
@@ -403,19 +571,14 @@ function JournalContent() {
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [pendingId, refreshEntries]);
+  }, [polling]);
 
   const handleSubmitEntry = async () => {
     if (!newEntryText.trim() || !user?.$id || isSubmitting) return;
-
     setIsSubmitting(true);
-    setStreamProgress(null);
     setSubmissionError(null);
-    setGenerationError(null);
-    let createdEntryId: string | null = null;
+    let attempt: ReflectionAttempt | undefined;
     let interrupted = false;
-    const streamed: StreamedSections = { call1: {} };
-
     try {
       const { headers, draftId, confirm } = await draft.prepare();
       const response = await fetch("/api/journal/entries", {
@@ -423,118 +586,32 @@ function JournalContent() {
         headers,
         body: JSON.stringify({ entryText: newEntryText, draftId }),
       });
-
-      await consumeJournalStream(response, streamed, (event) => {
-        if (!createdEntryId && event.type !== "entry_created") {
+      await consumeJournalStream(response, event => {
+        if (attempt) {
+          receiveSection(attempt, event);
+          return;
+        }
+        if (event.type !== "entry_created" || typeof event.entry?.id !== "string" || !event.entry.id.trim()) {
           throw new Error(event.type === "error" ? event.message : "Please try saving again.");
         }
-        switch (event.type) {
-          case "entry_created":
-            if (typeof event.entry?.id !== "string" || !event.entry.id.trim()) {
-              throw new Error("Please try saving again.");
-            }
-            createdEntryId = event.entry.id;
-            confirm();
-            setActiveEntry(event.entry);
-            if (event.replayed && event.entry.generationStatus === "complete") {
-              streamed.confirmed = { generationStatus: "complete", aiOutput: event.entry.aiOutput, tags: event.entry.tags };
-              cacheReflection(event.entry.id, streamed.confirmed);
-            } else if (!event.replayed) {
-              setStreamProgress({ entryId: event.entry.id, message: "Preparing your reflection…" });
-            }
-            if (isMobile) setMobileDetailOpen(true);
-            break;
-
-          case "progress":
-            if (createdEntryId) setStreamProgress({ entryId: createdEntryId, message: event.message });
-            break;
-
-          case "call1a_complete":
-            setActiveEntry(prev => prev?.id === createdEntryId ? {
-              ...prev,
-              aiOutput: {
-                call1: { ...event.call1a } as Call1Output,
-                call2: null
-              }
-            } : prev);
-            break;
-
-          case "call1b_complete":
-            setActiveEntry(prev => prev?.id === createdEntryId ? {
-              ...prev,
-              aiOutput: {
-                call1: {
-                  ...prev.aiOutput?.call1,
-                  ...event.call1b
-                } as Call1Output,
-                call2: prev.aiOutput?.call2 || null
-              }
-            } : prev);
-            break;
-
-          case "call1c_complete":
-            setActiveEntry(prev => prev?.id === createdEntryId ? {
-              ...prev,
-              aiOutput: {
-                call1: {
-                  ...prev.aiOutput?.call1,
-                  ...event.call1c
-                } as Call1Output,
-                call2: prev.aiOutput?.call2 || null
-              }
-            } : prev);
-            break;
-
-          case "call2_complete":
-            setActiveEntry(prev => prev?.id === createdEntryId ? {
-              ...prev,
-              aiOutput: {
-                call1: prev.aiOutput?.call1 || null,
-                call2: event.call2
-              }
-            } : prev);
-            break;
-
-          case "call1b_error":
-          case "call1c_error":
-          case "call2_error":
-            break;
-
-          case "done":
-            if (createdEntryId) finishReflection(createdEntryId, event, streamed);
-            break;
-
-          case "error":
-            setActiveEntry(prev => prev?.id === createdEntryId ? {
-              ...prev,
-              generationStatus: "failed",
-            } : prev);
-            if (createdEntryId) {
-              setGenerationError({
-                entryId: createdEntryId,
-                message: event.message,
-              });
-            }
-            break;
+        confirm();
+        setIsSubmitting(false);
+        attempt = startReflection(event.entry, event.replayed ? undefined : "Preparing your reflection…");
+        if (event.replayed && event.entry.generationStatus === "complete") {
+          confirmReflection(attempt, { generationStatus: "complete", aiOutput: event.entry.aiOutput, tags: event.entry.tags });
         }
       });
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Failed to create journal entry";
-      if (createdEntryId) {
+      const message = err instanceof Error ? err.message : "Failed to create journal entry";
+      if (attempt) {
         interrupted = true;
-        setActiveEntry(prev => prev?.id === createdEntryId ? {
-          ...prev,
-          generationStatus: "failed",
-        } : prev);
-        setGenerationError({ entryId: createdEntryId, message });
+        interruptedReflection(attempt, message);
       } else {
         setSubmissionError(message);
       }
     } finally {
-      if (createdEntryId) await refreshEntries(createdEntryId, interrupted, streamed);
-      setIsSubmitting(false);
-      setStreamProgress(null);
+      if (attempt) await refreshEntries(attempt, interrupted);
+      else setIsSubmitting(false);
     }
   };
 
@@ -550,131 +627,37 @@ function JournalContent() {
     }
   }, [user?.$id, queryClient, router]);
 
-  // Reprocess entry handler with streaming
-  const handleReprocessEntry = useCallback(async (entry: JournalEntry) => {
+  const handleReprocessEntry = async (entry: JournalEntry) => {
     if (!user?.$id || !hasGenerationFailure(entry)) return;
-
-    setIsSubmitting(true);
-    setReprocessingEntryId(entry.id);
-    setStreamProgress({ entryId: entry.id, message: "Reprocessing entry..." });
-    setGenerationError(null);
-    setActiveEntry({ ...entry, generationStatus: "pending" });
-    if (isMobile) setMobileDetailOpen(true);
-    const previousStatus = entry.generationStatus;
+    const attempt = startReflection(entry, "Preparing your reflection…");
     let interrupted = false;
-    const streamed: StreamedSections = { call1: {} };
-
     try {
       const response = await requestReprocessEntry(entry.id, await journalHeaders(user.$id));
       if (response.status === 409) {
         const conflict = await response.clone().json().catch(() => null);
+        if (attempts.current.get(entry.id) !== attempt || attempt.confirmed) return;
         if (conflict?.generationStatus === "pending") {
           cacheReflection(entry.id, { generationStatus: "pending" });
+          updateReflection(attempt, current => ({ ...current, progress: undefined }));
           return;
         }
         const saved: JournalEntry | undefined = conflict?.entry;
         if (conflict?.generationStatus === "complete" && saved?.id === entry.id && saved.generationStatus === "complete") {
-          streamed.confirmed = { generationStatus: "complete", aiOutput: saved.aiOutput, tags: saved.tags };
-          cacheReflection(entry.id, streamed.confirmed);
-          setActiveEntry(prev => prev?.id === entry.id ? saved : prev);
+          confirmReflection(attempt, { generationStatus: "complete", aiOutput: saved.aiOutput, tags: saved.tags });
+          updateReflection(attempt, () => saved);
           return;
         }
       }
-      await consumeJournalStream(response, streamed, (event) => {
-        switch (event.type) {
-          case "entry_created":
-            break;
-
-          case "progress":
-            setStreamProgress({ entryId: entry.id, message: event.message });
-            break;
-
-          case "call1a_complete":
-            setActiveEntry(prev => prev?.id === entry.id ? {
-              ...prev,
-              aiOutput: {
-                call1: { ...prev.aiOutput?.call1, ...event.call1a } as Call1Output,
-                call2: prev.aiOutput?.call2 ?? null
-              }
-            } : prev);
-            break;
-
-          case "call1b_complete":
-            setActiveEntry(prev => prev?.id === entry.id ? {
-              ...prev,
-              aiOutput: {
-                call1: {
-                  ...prev.aiOutput?.call1,
-                  ...event.call1b
-                } as Call1Output,
-                call2: prev.aiOutput?.call2 || null
-              }
-            } : prev);
-            break;
-
-          case "call1c_complete":
-            setActiveEntry(prev => prev?.id === entry.id ? {
-              ...prev,
-              aiOutput: {
-                call1: {
-                  ...prev.aiOutput?.call1,
-                  ...event.call1c
-                } as Call1Output,
-                call2: prev.aiOutput?.call2 || null
-              }
-            } : prev);
-            break;
-
-          case "call2_complete":
-            setActiveEntry(prev => prev?.id === entry.id ? {
-              ...prev,
-              aiOutput: {
-                call1: prev.aiOutput?.call1 || null,
-                call2: event.call2
-              }
-            } : prev);
-            break;
-
-          case "call1b_error":
-          case "call1c_error":
-          case "call2_error":
-            break;
-
-          case "done":
-            finishReflection(entry.id, event, streamed);
-            break;
-
-          case "error":
-            setActiveEntry(prev => prev?.id === entry.id ? {
-              ...prev,
-              generationStatus: previousStatus,
-            } : prev);
-            setGenerationError({ entryId: entry.id, message: event.message });
-            break;
-        }
-      });
+      await consumeJournalStream(response, event => receiveSection(attempt, event));
     } catch (err) {
       interrupted = true;
-      setActiveEntry(prev => prev?.id === entry.id ? {
-        ...prev,
-        generationStatus: previousStatus,
-      } : prev);
-      setGenerationError({
-        entryId: entry.id,
-        message:
-          err instanceof Error
-            ? err.message
-            : "AI processing failed. Please try again.",
-      });
+      interruptedReflection(attempt, err instanceof Error ? err.message : "AI processing failed. Please try again.");
     } finally {
-      await refreshEntries(entry.id, interrupted, streamed);
-      setIsSubmitting(false);
-      setReprocessingEntryId(null);
-      setStreamProgress(null);
+      await refreshEntries(attempt, interrupted);
     }
-  }, [user?.$id, cacheReflection, finishReflection, refreshEntries, isMobile]);
+  };
 
-  const handleDeleteEntry = useCallback(async () => {
+  const handleDeleteEntry = async () => {
     if (!pendingDeleteEntry || deletingEntryId) return;
 
     const entryId = pendingDeleteEntry.id;
@@ -683,8 +666,9 @@ function JournalContent() {
 
     try {
       await deleteEntry(entryId);
+      await cancelEarlierReads();
       queryClient.setQueriesData<JournalEntriesResponse>(
-        { queryKey: ["journal", "entries"] },
+        { queryKey: entriesKey },
         (current) => {
           if (!current) return current;
           const entries = current.entries.filter((entry) => entry.id !== entryId);
@@ -698,11 +682,9 @@ function JournalContent() {
           };
         }
       );
-      setActiveEntry((current) => current?.id === entryId ? null : current);
-      setGenerationError((current) => current?.entryId === entryId ? null : current);
+      forgetEntry(entryId);
       setPendingDeleteEntry(null);
-      setMobileDetailOpen(false);
-      await queryClient.invalidateQueries({ queryKey: ["journal", "entries"] });
+      await queryClient.invalidateQueries({ queryKey: entriesKey });
     } catch (err) {
       console.error("Failed to delete journal entry:", err);
       setDeleteError(
@@ -711,23 +693,24 @@ function JournalContent() {
     } finally {
       setDeletingEntryId(null);
     }
-  }, [deletingEntryId, pendingDeleteEntry, queryClient]);
+  };
 
-  const handleEntryClick = useCallback((entry: JournalEntry) => {
-    setActiveEntry(entry);
-    // Clear streaming state when selecting a different entry
-    setStreamProgress(null);
-    setGenerationError(null);
-    if (isMobile) setMobileDetailOpen(true);
-  }, [isMobile]);
-
-
-
-  useEffect(() => {
-    if (!isMobile) {
-      setMobileDetailOpen(false);
-    }
-  }, [isMobile]);
+  const notices = Array.from(view.reflections.values()).map(entry => {
+    if (activeEntry?.id === entry.id || (!entry.unseen && entry.generationStatus !== "pending")) return null;
+    const when = new Date(entry.entryDate).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
+    const title = entry.aiOutput?.call1?.title || when;
+    const status = entry.generationStatus === "pending" ? `Preparing your reflection for ${when}…`
+      : hasGenerationFailure(entry) ? `Reflection incomplete for ${title}` : `Reflection ready for ${title}`;
+    return (
+      <div key={entry.id} className="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3">
+        <p id={`reflection-${entry.id}`} role="status" className="min-w-36 flex-1 break-words text-sm">{status}</p>
+        <Button variant="outline" className="min-h-11" aria-describedby={`reflection-${entry.id}`}
+          onClick={() => handleEntryClick(entry)}>
+          View entry
+        </Button>
+      </div>
+    );
+  }).filter(Boolean);
 
   const renderDetailContent = () => {
     if (!activeEntry) {
@@ -742,10 +725,11 @@ function JournalContent() {
     }
 
     const activeGenerationFailed = hasGenerationFailure(activeEntry);
+    const suggestions = activeEntry.preview ?? activeEntry.aiOutput?.call2;
 
     return (
       <>
-        {pendingId && (
+        {activeEntry.generationStatus === "pending" && !streamProgress && (
           <p className="rounded-xl border bg-card p-4 text-sm" role="status">
             {activeEntry.statusUnknown
               ? "Your entry was saved. We couldn’t check the reflection yet. We’ll keep checking."
@@ -760,8 +744,8 @@ function JournalContent() {
                   <p className="font-medium text-sm" role="alert">
                     Your entry was saved. We couldn’t finish the reflection.
                   </p>
-                  {generationError?.entryId === activeEntry.id && (
-                    <p className="mt-1 text-xs opacity-90">{generationError.message}</p>
+                  {activeEntry.error && (
+                    <p className="mt-1 text-xs opacity-90">{activeEntry.error}</p>
                   )}
                 </div>
                 <Button
@@ -769,19 +753,9 @@ function JournalContent() {
                   size="sm"
                   className="gap-2 shrink-0"
                   onClick={() => handleReprocessEntry(activeEntry)}
-                  disabled={isSubmitting}
                 >
-                  {reprocessingEntryId === activeEntry.id ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Processing...
-                    </>
-                  ) : (
-                    <>
-                      <RefreshCw className="h-4 w-4" />
-                      Retry reflection
-                    </>
-                  )}
+                  <RefreshCw className="h-4 w-4" />
+                  Retry reflection
                 </Button>
               </div>
             </CardContent>
@@ -806,7 +780,7 @@ function JournalContent() {
                 size="sm"
                 className="gap-2"
                 onClick={() => handleContinueInChat(activeEntry.id)}
-                disabled={isSubmitting}
+                disabled={!!streamProgress}
               >
                 <MessageSquare className="h-4 w-4" />
                 Continue in Chat
@@ -818,9 +792,8 @@ function JournalContent() {
                 onClick={() => {
                   setPendingDeleteEntry(activeEntry);
                   setDeleteError(null);
-                  if (isMobile) setMobileDetailOpen(false);
                 }}
-                disabled={isSubmitting || deletingEntryId === activeEntry.id}
+                disabled={!!streamProgress || deletingEntryId === activeEntry.id}
               >
                 {deletingEntryId === activeEntry.id ? (
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -849,13 +822,15 @@ function JournalContent() {
           <ReflectionCard
             call1={activeEntry.aiOutput?.call1 || null}
             isStreaming={!!streamProgress}
-            streamMessage={streamProgress?.message}
+            streamMessage={streamProgress}
           />
         ) : null}
 
-        {activeEntry.aiOutput?.call2 ? (
+        {suggestions ? (
           <SuggestedRequestsPanel
-            call2={activeEntry.aiOutput.call2}
+            key={activeEntry.id}
+            call2={suggestions}
+            preview={!!activeEntry.preview}
             hasHousehold={householdStatus?.hasHousehold ?? false}
             entryId={activeEntry.id}
           />
@@ -892,7 +867,7 @@ function JournalContent() {
     return <ProtectedView fallback={authFallback} />;
   }
 
-  const showMobileDetail = isMobile && !!activeEntry && mobileDetailOpen;
+  const showMobileDetail = isMobile && !!activeEntry && !pendingDeleteEntry;
   return (
     <div className="flex flex-col min-h-[calc(100vh-var(--app-header-height))] bg-background">
       {!showMobileDetail && <JournalRemovalWarning />}
@@ -981,6 +956,8 @@ function JournalContent() {
           )}
         </div>
 
+        {!showMobileDetail && notices.length > 0 && <div className="mb-4 space-y-2">{notices}</div>}
+
         {/* Main Content Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Entry List */}
@@ -1015,7 +992,8 @@ function JournalContent() {
             ) : (
               <>
                 {data?.entries.map(row => {
-                  const entry = activeEntry?.id === row.id && activeEntry.generationStatus === "pending" ? activeEntry : row;
+                  const reflection = view.reflections.get(row.id);
+                  const entry = reflection?.progress ? { ...row, generationStatus: "pending" as const } : reflection ?? row;
                   return (
                     <JournalEntryCard
                       key={entry.id}
@@ -1023,7 +1001,7 @@ function JournalContent() {
                       isActive={activeEntry?.id === entry.id}
                       onClick={() => handleEntryClick(entry)}
                       onReprocess={hasGenerationFailure(entry) ? () => handleReprocessEntry(entry) : undefined}
-                      isReprocessing={reprocessingEntryId === entry.id}
+                      isReprocessing={!!reflection?.progress}
                     />
                   );
                 })}
@@ -1058,13 +1036,15 @@ function JournalContent() {
 
           {/* Detail View */}
           <div className="hidden lg:col-span-2 lg:block space-y-4">
-            {renderDetailContent()}
+            {!isMobile && renderDetailContent()}
           </div>
         </div>
 
         {/* Mobile detail dialog */}
         {isMobile && (
-          <Dialog open={showMobileDetail} onOpenChange={setMobileDetailOpen}>
+          <Dialog open={showMobileDetail} onOpenChange={open => {
+            if (!open) setView(current => ({ ...current, selected: null }));
+          }}>
             <DialogContent className="max-w-3xl w-[95vw] max-h-[90vh] overflow-y-auto rounded-2xl">
               <DialogHeader className="flex flex-row items-center justify-between space-y-0">
                 <DialogTitle className="font-serif text-xl">
@@ -1075,7 +1055,7 @@ function JournalContent() {
                 </DialogDescription>
               </DialogHeader>
               {showMobileDetail && <JournalRemovalWarning inline />}
-              <div className="space-y-4">{renderDetailContent()}</div>
+              <div className="space-y-4">{notices}{renderDetailContent()}</div>
             </DialogContent>
           </Dialog>
         )}

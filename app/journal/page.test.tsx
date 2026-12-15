@@ -534,6 +534,290 @@ describe("Personal Journal draft recovery", () => {
     expect(container.textContent).not.toContain(progress);
   });
 
+  const failedEntry = (id: string) => ({ ...pending, id, entryText: `Entry about ${id}`, generationStatus: "failed" });
+  function reflection(title: string) {
+    return {
+      call1: { ...journalResponses.title, title },
+      call2: {
+        ...journalResponses.suggestedPrayerRequests,
+        suggestedPrayerRequests: [{ title: `Pray for ${title}`, notes: `Remember ${title}.`, linkedScripture: null }],
+      },
+    };
+  }
+  const seed = async (...entries: object[]) => act(async () => {
+    saved = entries;
+    client.setQueryData(["journal", "entries", "reader", 1, "", []], { entries, total: entries.length });
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  function startStream() {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    submit.mockResolvedValueOnce(new Response(new ReadableStream({ start(c) { controller = c; } })));
+    return {
+      send: (event: object) => act(async () => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n"))),
+      end: () => act(async () => controller.close()),
+    };
+  }
+  const open = (index: number) => act(async () => container.querySelectorAll<HTMLElement>("h3")[index].click());
+
+  it.each([true, false])("separates simultaneous reflections and opens the completed one on request (first ends first %s)", async first => {
+    const a = failedEntry("friend");
+    const b = failedEntry("trip");
+    await seed(a, b);
+    await open(0);
+    const one = startStream();
+    await click("Retry reflection", { expectRefresh: false });
+    await one.send({ type: "call1a_complete", call1a: reflection("Friend").call1 });
+    await open(1);
+    const two = startStream();
+    await click("Retry reflection", { expectRefresh: false });
+    await two.send({ type: "progress", message: "Preparing trip reflection" });
+    await open(0);
+    expect(container.textContent).toContain("Friend");
+    await open(1);
+    const finishFriend = async () => {
+      saved = [{ ...a, aiOutput: reflection("Friend"), generationStatus: "complete" }, saved[1]];
+      await one.send({ type: "done", ...reflection("Friend") });
+      await one.end();
+    };
+    const finishTrip = async () => {
+      saved = [saved[0], { ...b, aiOutput: reflection("Trip"), generationStatus: "complete" }];
+      await two.send({ type: "done", ...reflection("Trip") });
+      await two.end();
+    };
+    if (first) {
+      await finishFriend();
+      expect(container.textContent).toContain("Preparing trip reflection");
+      await finishTrip();
+    } else {
+      await finishTrip();
+      await finishFriend();
+    }
+    expect(container.textContent).toContain("Reflection ready for Friend");
+    expect(container.textContent).toContain("Pray for Trip");
+    expect(container.textContent).not.toContain("Pray for Friend");
+    await click("View entry");
+    expect(container.textContent).toContain("Pray for Friend");
+    expect(container.textContent).not.toContain("Pray for Trip");
+    expect(container.textContent).not.toContain("Reflection ready for");
+  });
+
+  it("lets a reader return to a new pending entry before it appears in a list", async () => {
+    const other = { ...failedEntry("trip"), generationStatus: "complete", aiOutput: reflection("Trip") };
+    await seed(other);
+    await click("Write Today's Entry");
+    await write();
+    const one = startStream();
+    await click("Save Entry", { expectRefresh: false });
+    await one.send({ type: "entry_created", entry: pending });
+    await open(0);
+    expect(container.textContent).toContain("Pray for Trip");
+    await click("View entry");
+    expect(container.textContent).toContain(text);
+    expect(container.textContent).toContain("Preparing your reflection");
+    await one.send({ type: "done", ...reflection("Friend") });
+    await one.end();
+    expect(container.textContent).toContain("Pray for Friend");
+    expect(container.textContent).not.toContain("Reflection ready for");
+  });
+
+  it("keeps a background error off the selected entry and ignores its stream after retry", async () => {
+    const other = { ...failedEntry("trip"), generationStatus: "complete", aiOutput: reflection("Trip") };
+    await seed(other);
+    await click("Write Today's Entry");
+    await write();
+    const one = startStream();
+    await click("Save Entry", { expectRefresh: false });
+    await one.send({ type: "entry_created", entry: pending });
+    await one.send({ type: "call1b_complete", call1b: journalResponses.heartReflection });
+    await open(0);
+    await one.send({ type: "error", message: "Save failed for Friend" });
+    expect(container.textContent).toContain("Pray for Trip");
+    expect(container.textContent).not.toContain("Save failed for Friend");
+    await click("View entry");
+    expect(container.textContent).toContain("Save failed for Friend");
+    const retry = startStream();
+    await click("Retry reflection", { expectRefresh: false });
+    await retry.send({ type: "progress", message: "Retrying this reflection" });
+    await one.send({ type: "done", ...reflection("Expired") });
+    await one.end();
+    expect(container.textContent).not.toContain(journalResponses.heartReflection.heartReflection[0]);
+    expect(container.textContent).not.toContain("Expired");
+    expect(container.textContent).toContain("Retrying this reflection");
+    await retry.send({ type: "done", ...reflection("Friend") });
+    await retry.end();
+    expect(container.textContent).toContain("Pray for Friend");
+  });
+
+  it.each(["partial", "complete"])("uses a newer %s reflection from another tab after a local failure", async generationStatus => {
+    const a = { ...failedEntry("friend"), updatedAt: "2026-12-14T10:00:00Z" };
+    const b = failedEntry("trip");
+    await seed(a, b);
+    await open(0);
+    submit.mockResolvedValueOnce(stream({ type: "error", message: "Try again" }));
+    await click("Retry reflection");
+    await open(1);
+    saved = [{ ...a, generationStatus, aiOutput: reflection("Friend"), updatedAt: "2026-12-15T10:00:00Z" }, b];
+    submit.mockResolvedValueOnce(stream({ type: "error", message: "Try again" }));
+    await click("Retry reflection");
+    await open(0);
+    expect(container.textContent).toContain("Pray for Friend");
+    expect(container.textContent?.includes("Retry reflection")).toBe(generationStatus === "partial");
+  });
+
+  it.each(["first", "later"])("keeps a partial receipt through an old read but follows a retry on the %s refresh", async timing => {
+    const entry = failedEntry("friend");
+    await seed(entry);
+    await open(0);
+    const one = startStream();
+    await click("Retry reflection", { expectRefresh: false });
+    const transport = fetch;
+    const delayed = Promise.withResolvers<Response>();
+    let requests = 0;
+    vi.stubGlobal("fetch", (url: string, options?: RequestInit) => {
+      if (url.includes("search=friend") && ++requests === 1) return delayed.promise;
+      return transport(url, options);
+    });
+    await act(async () => {
+      const input = container.querySelector("input")!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "friend");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await vi.waitFor(() => expect(requests).toBe(1));
+    const aiOutput = reflection("Friend");
+    await one.send({ type: "done", ...aiOutput, partial: true });
+    expect(container.textContent).toContain("Pray for Friend");
+    // The server has committed the suggestions but has not closed the stream.
+    const working = { ...entry, generationStatus: "pending" };
+    await act(async () => {
+      delayed.resolve(Response.json({ entries: [working] }));
+      await new Promise(resolve => setTimeout(resolve, 10));
+    });
+    expect(container.textContent).toContain("Pray for Friend");
+    expect(container.textContent).toContain("Retry reflection");
+    saved = [{ ...entry, aiOutput, generationStatus: timing === "first" ? "pending" : "partial" }];
+    await one.end();
+    await act(async () => {
+      await vi.waitFor(() => expect(requests).toBe(2), { interval: 10 });
+      if (timing === "later") {
+        saved = [{ ...working, aiOutput }];
+        await client.invalidateQueries({ queryKey: ["journal", "entries"] });
+      }
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(container.textContent).toContain(progress);
+    expect(container.textContent).toContain("Pray for Friend");
+    expect(container.textContent).not.toContain("Retry reflection");
+  });
+
+  it.each(["delete", "partial", "disconnect"])("ignores an earlier first search result after %s", async outcome => {
+    const a = failedEntry("friend");
+    await seed(a);
+    await open(0);
+    const transport = fetch;
+    const delayed = Promise.withResolvers<Response>();
+    let first: AbortSignal | null | undefined;
+    let requests = 0;
+    vi.stubGlobal("fetch", (url: string, options?: RequestInit) => {
+      if (url.includes("search=friend") && ++requests === 1) {
+        first = options?.signal;
+        return delayed.promise;
+      }
+      return transport(url, options);
+    });
+    await act(async () => {
+      const input = container.querySelector("input")!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "friend");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await vi.waitFor(() => expect(first).toBeDefined());
+    const aiOutput = reflection("Friend");
+    if (outcome === "delete") {
+      saved = [];
+      submit.mockResolvedValueOnce(Response.json({ success: true }));
+      await click("Delete Entry");
+      await click("Delete Entry");
+    } else {
+      const partial = outcome === "partial";
+      saved = [{ ...a, aiOutput, generationStatus: partial ? "partial" : "complete" }];
+      submit.mockResolvedValueOnce(partial
+        ? stream({ type: "done", ...aiOutput, partial })
+        : stream({ type: "call1a_complete", call1a: aiOutput.call1 }));
+      await click("Retry reflection", { expectRefresh: false });
+    }
+    await act(async () => {
+      delayed.resolve(Response.json({ entries: [a] }));
+      await new Promise(resolve => setTimeout(resolve, 15));
+    });
+    expect(first?.aborted).toBe(true);
+    if (outcome === "delete") expect(container.textContent).not.toContain(a.entryText);
+    else expect(container.textContent).toContain("Pray for Friend");
+  });
+
+  it("keeps a dismissed mobile reflection closed and offers View entry after completion", async () => {
+    viewport.mobile = true;
+    await seed(failedEntry("friend"));
+    const one = startStream();
+    await click("Retry");
+    await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    await escape();
+    await one.send({ type: "done", ...reflection("Friend") });
+    await one.end();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.textContent).not.toContain("Pray for Friend");
+    await click("View entry");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Pray for Friend");
+  });
+
+  it("keeps checking an interrupted off-list reflection when another entry is open", async () => {
+    const b = { ...failedEntry("trip"), generationStatus: "complete", aiOutput: reflection("Trip") };
+    await seed(b);
+    await click("Write Today's Entry");
+    await write();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: pending, replayed: true }));
+    await click("Save Entry");
+    await open(0);
+    detail = { ...pending, generationStatus: "complete", aiOutput: reflection("Friend") };
+    await poll();
+    expect(container.textContent).toContain("Pray for Trip");
+    await click("View entry");
+    expect(container.textContent).toContain("Pray for Friend");
+  });
+
+  it("shares only the confirmed suggestion after a disconnected preview and retry", async () => {
+    const entry = { ...pending, generationStatus: "partial", aiOutput: { call1: journalResponses.title, call2: null } };
+    const prayer = vi.fn(async (_url: string, options?: RequestInit) => options?.method === "POST"
+      ? Response.json({ id: "saved" }) : Response.json([]));
+    const transport = fetch;
+    vi.stubGlobal("fetch", (url: string, options?: RequestInit) =>
+      url.startsWith("/api/prayer-tracker/requests") ? prayer(url, options) : transport(url, options));
+    client.setQueryData(["household", "status", "reader"], { hasHousehold: true });
+    await seed(entry);
+    await open(0);
+    const one = startStream();
+    await click("Retry reflection", { expectRefresh: false });
+    await one.send({ type: "call2_complete", call2: reflection("Preview").call2 });
+    const add = () => Array.from(container.querySelectorAll("button")).find(b => b.textContent === "Add to household");
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    expect(add()?.disabled ?? true).toBe(true);
+    const reads = scopes.length;
+    await one.end();
+    await act(async () => waitForRefresh(reads));
+    expect(container.textContent).not.toContain("Pray for Preview");
+    saved = [{ ...entry, generationStatus: "complete", aiOutput: reflection("Friend") }];
+    submit.mockResolvedValueOnce(stream({ type: "done", ...reflection("Friend") }));
+    await click("Retry reflection");
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(add()?.disabled).toBe(false);
+    await click("Add to household");
+    const posts = prayer.mock.calls.filter(([, options]) => options?.method === "POST");
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0][1]?.body))).toEqual({
+      requestText: "Pray for Friend", notes: "Remember Friend.", linkedScripture: null,
+      linkedToFamily: "household", linkedJournalEntryId: entry.id,
+    });
+  });
+
   it("reuses the receipt after editing, reloading and undoing an accidental change", async () => {
     await click("Write Today's Entry");
     await write();
