@@ -99,6 +99,65 @@ it("distinguishes a tag called none, requires a replacement when it disappears a
   }
 });
 
+function Directory({ families }: { families: Family[] }) {
+  const manager = useFamilyManager({ user: null, families, refreshLists: async () => true });
+  return <>
+    <button onClick={() => manager.setCategoryFilter("School")}>Filter School</button>
+    <FamilySection
+      {...manager}
+      onNewFamilyChange={manager.handleNewFamilyChange}
+      onCreateFamily={manager.createFamily}
+      onCategoryFilterChange={manager.setCategoryFilter}
+      onFamilySearchChange={manager.setFamilySearch}
+      onEditFamily={manager.openFamilySheet}
+      onViewFamilyDetail={() => {}}
+    />
+  </>;
+}
+
+it("keeps the new visible card on resize immediately after paging or filtering without a scroll event", async () => {
+  const families = Array.from({ length: 20 }, (_, i) => ({
+    id: String(i), familyName: `Family ${i + 10}`, parents: i < 10 ? "Alex" : "Bea", children: [],
+  }));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("innerWidth", 360);
+  const scrollBy = vi.fn();
+  vi.stubGlobal("scrollBy", scrollBy);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<Directory families={families} />));
+    const grid = container.querySelector("h4")!.closest(".grid")!;
+    // Scrolled 250px into 100px rows, so card 3 is at -50px in one column.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const index = Array.from(grid.children).indexOf(this);
+      const row = Math.floor(Math.max(0, index) / (window.innerWidth < 768 ? 1 : 2));
+      return new DOMRect(0, row * 100 - 250, 300, 100);
+    });
+    window.dispatchEvent(new Event("scroll"));
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Go to next page"]')!.click());
+    expect(grid.querySelector("h4")?.textContent).toBe("Family 20");
+    vi.stubGlobal("innerWidth", 768);
+    window.dispatchEvent(new Event("resize"));
+    expect(scrollBy).toHaveBeenLastCalledWith(expect.objectContaining({ top: -100 }));
+
+    const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "Alex");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(grid.querySelector("h4")?.textContent).toBe("Family 10");
+    vi.stubGlobal("innerWidth", 360);
+    window.dispatchEvent(new Event("resize"));
+    expect(scrollBy).toHaveBeenLastCalledWith(expect.objectContaining({ top: 200 }));
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("searches all directory pages and returns to page one when the query changes", async () => {
   const families: Family[] = Array.from({ length: 26 }, (_, i) => ({
     id: String(i),
@@ -108,21 +167,6 @@ it("searches all directory pages and returns to page one when the query changes"
     categoryTag: "Neighbors",
   }));
   families.push({ ...families[20], id: "archived", familyName: "Family 21 archived", archivedAt: "2026-01-01" });
-  function Directory() {
-    const manager = useFamilyManager({ user: null, families, refreshLists: async () => true });
-    return <>
-      <button onClick={() => manager.setCategoryFilter("School")}>Filter School</button>
-      <FamilySection
-        {...manager}
-        onNewFamilyChange={manager.handleNewFamilyChange}
-        onCreateFamily={manager.createFamily}
-        onCategoryFilterChange={manager.setCategoryFilter}
-        onFamilySearchChange={manager.setFamilySearch}
-        onEditFamily={manager.openFamilySheet}
-        onViewFamilyDetail={() => {}}
-      />
-    </>;
-  }
 
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
@@ -130,7 +174,7 @@ it("searches all directory pages and returns to page one when the query changes"
   const root = createRoot(container);
   const displayedFamilies = () => Array.from(container.querySelectorAll("h4"), (heading) => heading.textContent);
   try {
-    await act(async () => root.render(<Directory />));
+    await act(async () => root.render(<Directory families={families} />));
     const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
     expect(search.labels?.[0].textContent).toBe("Search families, parents or children");
     expect(search.placeholder).toBe("Search by name");

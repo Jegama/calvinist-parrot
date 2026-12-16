@@ -42,11 +42,16 @@ function keepFamilyInView(grid: HTMLDivElement | null) {
     adjustedScroll = window.scrollY;
   };
   remember();
+  // Paging and filtering can replace cards without scrolling. Watch only
+  // direct children so opening details keeps the selected card as the anchor.
+  const observer = new MutationObserver(() => remember());
+  observer.observe(grid, { childList: true });
   grid.addEventListener("focusin", remember);
   grid.addEventListener("click", remember);
   window.addEventListener("scroll", remember);
   window.addEventListener("resize", reflow);
   return () => {
+    observer.disconnect();
     grid.removeEventListener("focusin", remember);
     grid.removeEventListener("click", remember);
     window.removeEventListener("scroll", remember);
