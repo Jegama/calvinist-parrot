@@ -104,6 +104,7 @@ export function ChatComposer({
   const { textareaRef, handleInput } = useAutoGrowingTextarea(value, {
     // The expanded box has a fixed height unrelated to the draft's line count.
     enabled: !expanded,
+    reserveFormHeight: inThread,
     minHeight: size === "hero" ? 144 : undefined,
     maxHeight: size === "hero" ? 560 : 200,
     maxViewportRatio: inThread ? 1 : size === "hero" ? 0.6 : 0.4,

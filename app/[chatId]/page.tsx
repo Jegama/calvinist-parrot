@@ -690,7 +690,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
   return (
     <>
       <ChatShell
-        writing={writing}
+        resizeThread={writing ? reading.resizeThread : undefined}
         chats={chats}
         history={history}
         currentChatId={params.chatId}

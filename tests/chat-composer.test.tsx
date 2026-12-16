@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ChatComposer } from "@/components/chat/chat-composer";
 import { ChatShell } from "@/components/chat/chat-shell";
+import { useTranscriptPosition } from "@/components/chat/use-transcript-position";
+import { groupChatMessagesIntoTurns } from "@/lib/chat-turns";
 
 vi.mock("@/components/chat-sidebar", () => ({ AppSidebar: () => null }));
 
@@ -33,12 +35,13 @@ afterEach(async () => {
 it("fits the thread to keyboard resize and pan, and stops tracking after leaving the chat", async () => {
   const viewport = Object.assign(new EventTarget(), { height: 390, offsetTop: 0 });
   vi.stubGlobal("visualViewport", viewport);
+  const resizeThread = vi.fn((resize: () => void) => resize());
   const history = {
     status: "ready" as const, ownerKey: "reader", searchOwner: null, transcriptOwner: null,
     refreshIfStale: vi.fn(), retry: vi.fn(), checkedAfterFailure: false,
   };
   await act(async () => root.render(
-    <ChatShell writing chats={[]} history={history} title="Test" onDelete={vi.fn()} onRename={vi.fn()} onDeleted={vi.fn()}>
+    <ChatShell resizeThread={resizeThread} chats={[]} history={history} title="Test" onDelete={vi.fn()} onRename={vi.fn()} onDeleted={vi.fn()}>
       <ChatComposer {...props} inThread />
     </ChatShell>,
   ));
@@ -52,13 +55,63 @@ it("fits the thread to keyboard resize and pan, and stops tracking after leaving
   viewport.dispatchEvent(new Event("scroll"));
   expect(size()).toEqual(["190px", "60px"]);
   Object.assign(viewport, { height: 844, offsetTop: 0 });
-  viewport.dispatchEvent(new Event("resize"));
+  window.dispatchEvent(new Event("resize"));
   expect(size()).toEqual(["844px", "0px"]);
+  viewport.dispatchEvent(new Event("resize"));
+  expect(resizeThread).toHaveBeenCalledTimes(4);
   await act(async () => root.render(<ChatComposer {...props} size="hero" layout="stacked" />));
   expect(action("Expand editor")).toBeNull();
   viewport.height = 400;
+  window.dispatchEvent(new Event("resize"));
   viewport.dispatchEvent(new Event("resize"));
   expect(size()).toEqual(["844px", "0px"]);
+});
+
+it("keeps the pin, a pending scroll, and a reading anchor through viewport clamps", async () => {
+  let reflow!: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { reflow = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  const reader = document.createElement("div");
+  const article = document.createElement("article");
+  article.getBoundingClientRect = () => new DOMRect(0, -reader.scrollTop, 390, 1000);
+  reader.append(document.createElement("div"));
+  reader.firstElementChild!.append(article);
+  const ref = { current: reader };
+  const turns = groupChatMessagesIntoTurns([{ id: "1", sender: "parrot", content: "The last line" }]);
+  let height = 220;
+  let top = 0;
+  Object.defineProperties(reader, {
+    clientHeight: { get: () => height },
+    scrollHeight: { value: 1000 },
+    scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, 1000 - height); } },
+  });
+  let resizeThread!: ReturnType<typeof useTranscriptPosition>["resizeThread"];
+  function Reader() {
+    const { resizeThread: resize } = useTranscriptPosition(ref, turns, true);
+    useEffect(() => { resizeThread = resize; }, [resize]);
+    return null;
+  }
+  await act(async () => root.render(<Reader />));
+  expect(reader.scrollTop).toBe(780);
+  resizeThread(() => {
+    // WebKit applies the larger viewport before restoring normal padding.
+    reader.scrollTop = 394;
+    height = 442;
+  });
+  expect(reader.scrollTop).toBe(558);
+  reader.scrollTop = 310;
+  resizeThread(() => { height = 220; });
+  expect(reader.scrollTop).toBe(310);
+  await act(async () => { reader.dispatchEvent(new Event("scroll")); });
+  resizeThread(() => {
+    reader.scrollTop = 240;
+    height = 442;
+  });
+  await act(async () => reflow());
+  expect(reader.scrollTop).toBe(310);
 });
 
 it("uses the same field, selection and submit path through Expand, Escape and Return", async () => {
@@ -88,6 +141,29 @@ it("uses the same field, selection and submit path through Expand, Escape and Re
   await key("Enter");
   expect(props.onSubmit).toHaveBeenCalledTimes(1);
   expect(action("Expand editor")).not.toBeNull();
+});
+
+it("keeps the transcript from growing during a temporary one-line measurement", async () => {
+  let measure!: FrameRequestCallback;
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => {
+    measure = callback;
+    return 1;
+  });
+  await act(async () => root.render(<ChatComposer {...props} inThread />));
+  const field = host.querySelector("textarea")!;
+  const form = field.form!;
+  form.style.minHeight = "44px";
+  Object.defineProperty(form, "offsetHeight", { value: 200 });
+  Object.defineProperty(field, "scrollHeight", {
+    get() {
+      expect(field.style.height).toBe("auto");
+      expect(form.style.minHeight).toBe("200px");
+      return 328;
+    },
+  });
+  measure(0);
+  expect(field.style.height).toBe("200px");
+  expect(form.style.minHeight).toBe("44px");
 });
 
 it.each(["Return to chat", "Escape"])("resizes to a shortened draft after %s", async control => {

@@ -24,7 +24,7 @@ type ChatShellProps = {
   onRename: (chatId: string, conversationName: string, version: string) => Promise<void>;
   onDeleted?: (chatId: string) => void;
   contentClassName?: string;
-  writing?: boolean;
+  resizeThread?: (resize: () => void) => void;
 };
 
 export function ChatShell({
@@ -38,26 +38,37 @@ export function ChatShell({
   onRename,
   onDeleted,
   contentClassName,
-  writing = false,
+  resizeThread,
 }: ChatShellProps) {
   const shell = useRef<HTMLDivElement>(null);
+  const writing = Boolean(resizeThread);
   useLayoutEffect(() => {
     const viewport = window.visualViewport;
     const element = shell.current;
-    if (!writing || !viewport || !element) return;
+    if (!resizeThread || !viewport || !element) return;
     // A phone can pan the visual viewport as well as shorten it for the keyboard.
+    let lastHeight: number | undefined;
+    let lastTop: number | undefined;
     const measure = () => {
-      element.style.setProperty("--visible-height", `${viewport.height}px`);
-      element.style.setProperty("--visible-top", `${viewport.offsetTop}px`);
+      const { height, offsetTop } = viewport;
+      if (height === lastHeight && offsetTop === lastTop) return;
+      lastHeight = height;
+      lastTop = offsetTop;
+      resizeThread(() => {
+        element.style.setProperty("--visible-height", `${height}px`);
+        element.style.setProperty("--visible-top", `${offsetTop}px`);
+      });
     };
     measure();
+    window.addEventListener("resize", measure);
     viewport.addEventListener("resize", measure);
     viewport.addEventListener("scroll", measure);
     return () => {
+      window.removeEventListener("resize", measure);
       viewport.removeEventListener("resize", measure);
       viewport.removeEventListener("scroll", measure);
     };
-  }, [writing]);
+  }, [resizeThread]);
 
   return (
     <SidebarProvider
