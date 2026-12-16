@@ -116,6 +116,7 @@ export async function updateFamily(
     expected?: Partial<Pick<Family, "familyName" | "parents" | "children" | "categoryTag" | "archivedAt" | "lastPrayedAt">>;
     archive?: boolean;
     unarchive?: boolean;
+    restoreCategory?: string | null;
   }
 ): Promise<Result<Family>> {
   try {

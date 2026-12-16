@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.7.0 — December 15, 2026
+
+- Prayer Tracker now finds a family by a parent’s or child’s name. Open Families to search before adding a card, or Overview to see tonight’s rotation. Archived families keep their category, and you can choose a replacement if it’s gone. [#211](https://github.com/Jegama/calvinist-parrot/pull/211)
+
 ## 4.6.1 — December 15, 2026
 
 - Prayer Tracker groups tonight’s families by who is praying and puts skipped families last. Family details now keep Close in reach on phones and separate active requests from answered ones. [#210](https://github.com/Jegama/calvinist-parrot/pull/210)

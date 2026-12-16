@@ -14,6 +14,8 @@ it("keeps an archived link until the user chooses an active match by ID", async 
     { id: "old", familyName: "Old Brown", categoryTag: "Friends", archivedAt: "2026-01-01" },
     { id: "tag", familyName: "Other Brown", categoryTag: "Archived" },
   ].map((family) => ({ ...family, parents: "", children: [] }));
+  families[0].children = ["Toby"];
+  families[4].parents = "Toby";
   const onChange = vi.fn();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -27,7 +29,7 @@ it("keeps an archived link until the user chooses an active match by ID", async 
     expect(trigger.textContent).toBe("Old Brown (archived)");
     await act(async () => trigger.click());
     const search = document.querySelector<HTMLInputElement>('input[role="combobox"]')!;
-    expect(search.labels?.[0].textContent).toBe("Search families");
+    expect(search.labels?.[0].textContent).toBe("Search families, parents or children");
     expect(options()).toEqual(["Our Family", "adams", "Brown", "Zeller", "Brown"]);
     const changeSearch = async (value: string) => {
       await act(async () => {
@@ -35,6 +37,8 @@ it("keeps an archived link until the user chooses an active match by ID", async 
         search.dispatchEvent(new Event("input", { bubbles: true }));
       });
     };
+    await changeSearch("tob");
+    expect(options()).toEqual(["Zeller"]);
     await changeSearch("old brown");
     expect(options()).toEqual([]);
     expect(document.querySelector('[role="status"]')?.textContent).toBe("No matching families");

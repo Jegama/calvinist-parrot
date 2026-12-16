@@ -1,11 +1,12 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import * as api from "../api";
-import { ARCHIVED_CATEGORY } from "../constants";
 import {
   buildFamilyPayload,
+  categoryOption,
   dateInputToIso,
   defaultCategories,
   filterFamiliesByName,
+  isFamilyArchived,
   isoToDateInput,
   normalizeChildren,
   resetFamilyForm,
@@ -20,8 +21,6 @@ type UseFamilyManagerOptions = {
   refreshLists: () => Promise<boolean>;
 };
 
-type CategoryFilter = string;
-
 const EMPTY_FAMILY_SHEET: FamilySheetState = {
   id: "",
   familyName: "",
@@ -34,15 +33,9 @@ const EMPTY_FAMILY_SHEET: FamilySheetState = {
 };
 
 export function useFamilyManager({ user, families, refreshLists }: UseFamilyManagerOptions) {
-  const [newFamily, setNewFamily] = useState<NewFamilyFormState>({
-    familyName: "",
-    parents: "",
-    children: "",
-    categorySelect: "none",
-    customCategory: "",
-  });
+  const [newFamily, setNewFamily] = useState<NewFamilyFormState>(() => resetFamilyForm());
   const [familyFormError, setFamilyFormError] = useState<string | null>(null);
-  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
+  const [categoryFilter, setCategoryFilter] = useState("");
   const [familySearch, setFamilySearch] = useState("");
 
   const original = useRef<Family | null>(null);
@@ -52,19 +45,14 @@ export function useFamilyManager({ user, families, refreshLists }: UseFamilyMana
   const [familySheetError, setFamilySheetError] = useState<string | null>(null);
 
   const categories = useMemo(() => {
-    const unique = new Set<string>();
-    defaultCategories.forEach((category) => unique.add(category));
+    const unique = new Set(defaultCategories);
     families.forEach((family) => {
-      if (family.categoryTag && family.categoryTag !== ARCHIVED_CATEGORY) {
+      if (family.categoryTag && !isFamilyArchived(family)) {
         unique.add(family.categoryTag);
       }
     });
-    if (newFamily.categorySelect === "__custom" && newFamily.customCategory.trim().length) {
-      unique.add(newFamily.customCategory.trim());
-    }
-    unique.add(ARCHIVED_CATEGORY);
     return Array.from(unique);
-  }, [families, newFamily.categorySelect, newFamily.customCategory]);
+  }, [families]);
 
   const filteredFamilies = useMemo(
     () => filterFamiliesByName(families, familySearch, categoryFilter),
@@ -119,17 +107,17 @@ export function useFamilyManager({ user, families, refreshLists }: UseFamilyMana
 
   const openFamilySheet = useCallback((family: Family) => {
     original.current = family;
-    const category = family.categoryTag ?? "none";
     const lastPrayedDate = isoToDateInput(family.lastPrayedAt);
     setFamilySheet({
       id: family.id,
       familyName: family.familyName,
-      parents: family.parents,
-      children: family.children.join(", "),
-      categorySelect: category,
+      parents: family.parents ?? "",
+      children: (family.children ?? []).join(", "),
+      categorySelect: family.categoryTag ? categoryOption(family.categoryTag) : "none",
       customCategory: "",
       lastPrayedAt: lastPrayedDate,
       archivedAt: family.archivedAt ?? null,
+      archived: isFamilyArchived(family),
     });
     setFamilySheetError(null);
     setIsFamilySheetOpen(true);
@@ -139,16 +127,12 @@ export function useFamilyManager({ user, families, refreshLists }: UseFamilyMana
     if (!user || !familySheet.id) return;
 
     const trimmedName = familySheet.familyName.trim();
-    if (!trimmedName) {
-      setFamilySheetError("Family name is required.");
+    const validationError = validateFamilyForm(familySheet);
+    if (validationError) {
+      setFamilySheetError(validationError);
       return;
     }
-
     const resolvedCategory = resolveCategoryTag(familySheet.categorySelect, familySheet.customCategory);
-    if (familySheet.categorySelect === "__custom" && !resolvedCategory) {
-      setFamilySheetError("Please provide a category name.");
-      return;
-    }
 
     const lastPrayedAtIso = dateInputToIso(familySheet.lastPrayedAt);
     if (familySheet.lastPrayedAt.trim() && !lastPrayedAtIso) {
@@ -164,12 +148,13 @@ export function useFamilyManager({ user, families, refreshLists }: UseFamilyMana
     const before = original.current!;
     const changes: Parameters<typeof api.updateFamily>[1] = {};
     if (trimmedName !== before.familyName) changes.familyName = trimmedName;
-    if (familySheet.parents.trim() !== before.parents) changes.parents = familySheet.parents.trim();
-    if (familySheet.children !== before.children.join(", ")) changes.children = normalizeChildren(familySheet.children);
-    if ((resolvedCategory || null) !== before.categoryTag) changes.categoryTag = resolvedCategory || null;
+    if (familySheet.parents.trim() !== (before.parents ?? "")) changes.parents = familySheet.parents.trim();
+    if (familySheet.children !== (before.children ?? []).join(", ")) changes.children = normalizeChildren(familySheet.children);
+    if (!familySheet.archived && resolvedCategory !== (before.categoryTag ?? "")) changes.categoryTag = resolvedCategory || null;
     if (familySheet.lastPrayedAt !== isoToDateInput(before.lastPrayedAt)) changes.lastPrayedAt = lastPrayedAtIso;
     if (!Object.keys(changes).length) return closeFamilySheet();
     const expected = Object.fromEntries(Object.keys(changes).map(field => [field, before[field as keyof Family]]));
+    if ("categoryTag" in changes) expected.archivedAt = before.archivedAt ?? null;
     const result = await api.updateFamily(familySheet.id, { ...changes, expected });
 
     if (!result.success) {
@@ -189,9 +174,8 @@ export function useFamilyManager({ user, families, refreshLists }: UseFamilyMana
     setFamilySheetError(null);
 
     const result = await api.updateFamily(familySheet.id, {
-      expected: { archivedAt: original.current?.archivedAt, categoryTag: original.current?.categoryTag },
+      expected: { archivedAt: original.current?.archivedAt ?? null, categoryTag: original.current?.categoryTag ?? null },
       archive: true,
-      categoryTag: ARCHIVED_CATEGORY,
     });
 
     if (!result.success) {
@@ -205,20 +189,21 @@ export function useFamilyManager({ user, families, refreshLists }: UseFamilyMana
     setFamilySheetLoading(false);
   }, [closeFamilySheet, familySheet.id, refreshLists, user]);
 
-  const restoreFamily = useCallback(async () => {
+  const restoreFamily = useCallback(async (restoreCategory: string | null) => {
     if (!user || !familySheet.id) return;
     setFamilySheetLoading(true);
     setFamilySheetError(null);
 
     const result = await api.updateFamily(familySheet.id, {
-      expected: { archivedAt: original.current?.archivedAt, categoryTag: original.current?.categoryTag },
+      expected: { archivedAt: original.current?.archivedAt ?? null, categoryTag: original.current?.categoryTag ?? null },
       unarchive: true,
-      categoryTag: null,
+      restoreCategory,
     });
 
     if (!result.success) {
       setFamilySheetError(result.error);
       setFamilySheetLoading(false);
+      await refreshLists();
       return;
     }
 

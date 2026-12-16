@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { ARCHIVED_CATEGORY } from "@/app/prayer-tracker/constants";
 import { requireAuthenticatedUser } from "@/lib/auth";
 import { bumpSpaceVersion, getHouseholdFirstNames, withPrayerAttribution } from "@/lib/householdService";
 
@@ -44,6 +45,9 @@ export async function POST(request: Request) {
     return errorResponse ?? NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   if (!familyName) return NextResponse.json({ error: "Missing familyName" }, { status: 400 });
+  if (categoryTag?.trim() === ARCHIVED_CATEGORY) {
+    return NextResponse.json({ error: "Choose a category other than Archived." }, { status: 400 });
+  }
   const membership = await prisma.prayerMember.findFirst({ where: { appwriteUserId: authenticatedUserId } });
   if (!membership) return NextResponse.json({ error: "No family space found" }, { status: 404 });
 

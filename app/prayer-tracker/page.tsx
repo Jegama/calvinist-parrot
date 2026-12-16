@@ -50,7 +50,8 @@ function PrayerTrackerContent() {
 
   const router = useRouter();
   const searchParams = useSearchParams();
-  const activeTab = searchParams.get("tab") || "overview";
+  const tab = searchParams.get("tab");
+  const activeTab = tab === "requests" || tab === "families" ? tab : "overview";
   const handleTabChange = useCallback((value: string) => {
     router.push(`/prayer-tracker?tab=${value}`, { scroll: false });
   }, [router]);
@@ -147,23 +148,6 @@ function PrayerTrackerContent() {
         </header>
 
         <div className="space-y-6">
-          <RotationCard
-            key={session?.rotation?.id ?? "idle"}
-            session={session}
-            onStart={rotationWorkflow.computeRotation}
-            error={rotationWorkflow.error}
-            rotation={rotationWorkflow.rotation}
-            members={members}
-            familyAssignments={rotationWorkflow.familyAssignments}
-            personalSelections={rotationWorkflow.personalSelections}
-            isConfirming={rotationWorkflow.busy}
-            hasSelections={rotationWorkflow.hasSelections}
-            onFamilyAssignmentChange={rotationWorkflow.handleFamilyAssignmentChange}
-            onPersonalSelectionChange={rotationWorkflow.handlePersonalSelectionChange}
-            onCancelRotation={rotationWorkflow.handleCancelRotation}
-            onConfirmRotation={rotationWorkflow.confirmRotation}
-          />
-
           <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full">
             <TabsList className="grid h-auto w-full grid-cols-3 bg-primary/5 p-1 dark:bg-muted/50 [&>button]:min-h-11 [&>button]:whitespace-normal [&>button]:px-1 [&>button]:[overflow-wrap:anywhere]">
               <TabsTrigger 
@@ -189,7 +173,23 @@ function PrayerTrackerContent() {
               </TabsTrigger>
             </TabsList>
 
-            <TabsContent value="overview" className="mt-6">
+            <TabsContent value="overview" className="mt-6 space-y-6">
+              <RotationCard
+                key={session?.rotation?.id ?? "idle"}
+                session={session}
+                onStart={rotationWorkflow.computeRotation}
+                error={rotationWorkflow.error}
+                rotation={rotationWorkflow.rotation}
+                members={members}
+                familyAssignments={rotationWorkflow.familyAssignments}
+                personalSelections={rotationWorkflow.personalSelections}
+                isConfirming={rotationWorkflow.busy}
+                hasSelections={rotationWorkflow.hasSelections}
+                onFamilyAssignmentChange={rotationWorkflow.handleFamilyAssignmentChange}
+                onPersonalSelectionChange={rotationWorkflow.handlePersonalSelectionChange}
+                onCancelRotation={rotationWorkflow.handleCancelRotation}
+                onConfirmRotation={rotationWorkflow.confirmRotation}
+              />
               <OverviewSection userId={user.$id} />
             </TabsContent>
 

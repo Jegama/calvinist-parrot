@@ -164,11 +164,26 @@ it("syncs a shared session, keeps edits on rename and shows a partner’s receip
     expect(container.textContent).toContain("Previous session");
     expect(container.textContent).toContain("Prayer recorded by Hélène");
     expect(container.textContent).toContain("1 family · 0 requests");
+
+    const showTab = async (tab: string) => {
+      window.history.replaceState(null, "", `?tab=${tab}`);
+      await act(async () => root.render(<QueryClientProvider client={client}><PrayerTrackerPage /></QueryClientProvider>));
+    };
+    await showTab("families");
+    expect(container.querySelector('input[type="search"]')).toBeTruthy();
+    expect(container.textContent).not.toContain("Family Intercession");
+    selected = false;
+    version = "partner edit while browsing families";
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await showTab("overview");
+    expect(selection()?.checked).toBe(false);
+    expect(container.textContent).toContain("Family Intercession");
   } finally {
     await act(async () => root.unmount());
     container.remove();
     client.clear();
     Reflect.deleteProperty(document, "visibilityState");
+    window.history.replaceState(null, "", "/");
     vi.unstubAllGlobals();
   }
 });

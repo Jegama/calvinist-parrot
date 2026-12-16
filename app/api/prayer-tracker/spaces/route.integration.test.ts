@@ -252,6 +252,67 @@ describe.skipIf(!databaseUrl)("household prayer tracking", () => {
     expect(await db.prayerFamilyRequest.findUnique({ where: { id: prayer.id } })).toBeNull();
   });
 
+  it("keeps a shared family's category, prayer history and request when a partner restores it", async () => {
+    const owner = account();
+    const partner = account();
+    userId = owner;
+    const { space } = await json(createSpace(request({})));
+    const family = await json(addFamily(request({ familyName: "Reed", categoryTag: "Church" })));
+    await json(addFamily(request({ familyName: "Banks", categoryTag: "Church" })));
+    const prayer = await json(addRequest(request({ linkedToFamily: family.id, requestText: "Moving" })));
+    const patch = (body: object) => updateFamily(request(body, "PATCH"), { params: Promise.resolve({ familyId: family.id }) });
+    const lastPrayedAt = "2026-01-01T12:00:00.000Z";
+    await json(patch({ lastPrayedAt, expected: { lastPrayedAt: null } }));
+    const active = { archivedAt: null, categoryTag: "Church" };
+    // The previous client supplied an archive marker with the operation.
+    const archived = await json(patch({ archive: true, categoryTag: "Archived", expected: active }));
+    expect(archived).toMatchObject({ archivedAt: expect.any(String), categoryTag: "Church" });
+
+    userId = partner;
+    await json(acceptInvite(request({ shareCode: space.shareCode })));
+    const changed = await trackRevision(space.id);
+    const expected = { archivedAt: archived.archivedAt, categoryTag: "Church" };
+    expect((await patch({ categoryTag: "New", expected: { categoryTag: "Church" } })).status).toBe(409);
+    expect((await patch({ unarchive: true, categoryTag: null, expected })).status).toBe(409);
+    expect((await patch({ unarchive: true, restoreCategory: "Archived", expected })).ok).toBe(false);
+    await changed(0);
+    const restore = { unarchive: true, restoreCategory: "Church", expected };
+    await json(patch(restore));
+    expect((await patch(restore)).status).toBe(409);
+    await changed();
+    for (const viewer of [owner, partner]) {
+      userId = viewer;
+      expect(await json(getFamilies(request()))).toContainEqual(expect.objectContaining({ ...active, id: family.id, lastPrayedAt }));
+      expect(await json(listRequests())).toContainEqual(expect.objectContaining({ id: prayer.id, familyId: family.id }));
+    }
+  });
+
+  it("rechecks custom restore categories in this household and requires a choice for old archives", async () => {
+    userId = account();
+    await json(createSpace(request({})));
+    await json(addFamily(request({ familyName: "Another household", categoryTag: "Church" })));
+    userId = account();
+    const { space } = await json(createSpace(request({})));
+    const family = await json(addFamily(request({ familyName: "Reed", categoryTag: "Church" })));
+    const other = await json(addFamily(request({ familyName: "Banks", categoryTag: "Church" })));
+    const patch = (id: string, body: object) => updateFamily(request(body, "PATCH"), { params: Promise.resolve({ familyId: id }) });
+    const archive = { archive: true, expected: { archivedAt: null, categoryTag: "Church" } };
+    const { archivedAt } = await json(patch(family.id, archive));
+    const restore = { unarchive: true, expected: { archivedAt, categoryTag: "Church" } };
+    await json(patch(other.id, archive));
+    expect((await patch(family.id, { ...restore, restoreCategory: "Church" })).status).toBe(409);
+    expect(await json(patch(family.id, { ...restore, restoreCategory: "Neighbors" })))
+      .toMatchObject({ archivedAt: null, categoryTag: "Neighbors" });
+
+    const legacy = await db.prayerFamily.create({ data: {
+      spaceId: space.id, familyName: "Gray", parents: "", children: [], categoryTag: "Archived",
+    } });
+    const legacyRestore = { unarchive: true, expected: { archivedAt: null, categoryTag: "Archived" } };
+    expect((await patch(legacy.id, legacyRestore)).status).toBe(409);
+    expect(await json(patch(legacy.id, { ...legacyRestore, restoreCategory: null })))
+      .toMatchObject({ archivedAt: null, categoryTag: null });
+  });
+
   it("keeps a partner’s personal journal source private when editing, moving and retrying a suggestion", async () => {
     userId = account();
     const owner = userId;

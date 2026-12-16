@@ -1,6 +1,5 @@
 "use client";
 
-import { useMemo } from "react";
 import { ConfirmAction } from "./ConfirmAction";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,9 +13,8 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { ARCHIVED_CATEGORY } from "../constants";
 import { FamilySheetState } from "../types";
-import { formatRelative, isFamilyArchived } from "../utils";
+import { categoryOption, formatRelative, resolveCategoryTag, withSelectedCategory } from "../utils";
 
 type FamilySheetProps = {
   version?: string;
@@ -31,7 +29,7 @@ type FamilySheetProps = {
   onUpdate: (changes: Partial<FamilySheetState>) => void;
   onSave: () => void;
   onArchive: () => void;
-  onRestore: () => void;
+  onRestore: (category: string | null) => void;
   onDelete: () => void;
 };
 
@@ -57,12 +55,12 @@ export function FamilySheet({
     });
   };
 
-  const categoryOptions = useMemo(() => {
-    if (sheetState.categorySelect === ARCHIVED_CATEGORY) return categories;
-    return categories.filter((category) => category !== ARCHIVED_CATEGORY);
-  }, [categories, sheetState.categorySelect]);
-
-  const showRestore = isFamilyArchived({ archivedAt: sheetState.archivedAt, categoryTag: sheetState.categorySelect });
+  const showRestore = sheetState.archived;
+  const previous = resolveCategoryTag(sheetState.categorySelect, "");
+  const selected = sheetState.restoreCategory;
+  const available = selected === undefined && categories.includes(previous);
+  const target = available ? previous
+    : selected === null || (selected && categories.includes(selected)) ? selected : undefined;
 
   return (
     <Sheet open={isOpen} onOpenChange={onOpenChange}>
@@ -91,15 +89,15 @@ export function FamilySheet({
             value={sheetState.children}
             onChange={(event) => onUpdate({ children: event.target.value })}
           />
-          <div className="space-y-2">
+          {!showRestore && <div className="space-y-2">
             <Select value={sheetState.categorySelect} onValueChange={handleCategoryChange}>
               <SelectTrigger aria-label="Family category">
                 <SelectValue placeholder="Select category" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="none">No category</SelectItem>
-                {categoryOptions.map((category) => (
-                  <SelectItem key={category} value={category}>
+                {withSelectedCategory(categories, previous).map((category) => (
+                  <SelectItem key={category} value={categoryOption(category)}>
                     {category}
                   </SelectItem>
                 ))}
@@ -113,7 +111,7 @@ export function FamilySheet({
                 onChange={(event) => onUpdate({ customCategory: event.target.value })}
               />
             )}
-          </div>
+          </div>}
           <div className="following-child:mt-2">
             <label className="text-xs font-medium text-muted-foreground" htmlFor="family-last-prayed">
               Last prayed on
@@ -141,16 +139,40 @@ export function FamilySheet({
           {sheetState.archivedAt && (
             <p className="text-xs text-muted-foreground">Archived on {formatRelative(sheetState.archivedAt)}</p>
           )}
+          {showRestore && (
+            <section className="space-y-3 rounded-xl border p-4 [overflow-wrap:anywhere]">
+              <h3 className="font-semibold">
+                {available ? `Restore ${name} to ${previous}?` : `Choose a category for ${name}`}
+              </h3>
+              {!available && (
+                <Select
+                  value={target === undefined ? "" : target === null ? "none" : categoryOption(target)}
+                  onValueChange={value => onUpdate({ restoreCategory: resolveCategoryTag(value, "") || null })}
+                >
+                  <SelectTrigger aria-label="Restore category" className="h-11">
+                    <SelectValue placeholder="Select category" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No category</SelectItem>
+                    {categories.map(category => (
+                      <SelectItem key={category} value={categoryOption(category)}>{category}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+              <Button type="button" className="min-h-11" disabled={isLoading || !name || target === undefined}
+                onClick={() => target !== undefined && onRestore(target)}>
+                Restore family
+              </Button>
+            </section>
+          )}
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         </div>
         <SheetFooter className="mt-6 gap-2">
           <div className="flex flex-1 flex-wrap gap-2">
-            <Button type="button" variant="secondary" onClick={onArchive} disabled={isLoading || showRestore}>
-              Archive
-            </Button>
-            {showRestore && (
-              <Button type="button" variant="outline" onClick={onRestore} disabled={isLoading}>
-                Restore
+            {!showRestore && (
+              <Button type="button" variant="secondary" onClick={onArchive} disabled={isLoading}>
+                Archive
               </Button>
             )}
             <ConfirmAction key={version} label="Delete" title={`Delete ${name} permanently?`}
