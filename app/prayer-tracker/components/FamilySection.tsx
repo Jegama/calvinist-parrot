@@ -24,6 +24,9 @@ function keepFamilyInView(grid: HTMLDivElement | null) {
   let anchor: { card: Element; top: number } | undefined;
   const remember = (event?: Event) => {
     if (width !== window.innerWidth || (event?.type === "scroll" && adjustedScroll === window.scrollY)) return;
+    // The header can keep shrinking after focus moves into the dialog.
+    // Background scrolling must not replace the family that opened it.
+    if (anchor?.card.isConnected && document.activeElement?.closest('[role="dialog"]')) return;
     adjustedScroll = -1;
     const cards = Array.from(grid.children);
     const header = document.querySelector(".app-header")?.getBoundingClientRect().bottom ?? 0;

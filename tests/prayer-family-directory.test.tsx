@@ -150,6 +150,21 @@ it("keeps the new visible card on resize immediately after paging or filtering w
     vi.stubGlobal("innerWidth", 360);
     window.dispatchEvent(new Event("resize"));
     expect(scrollBy).toHaveBeenLastCalledWith(expect.objectContaining({ top: 200 }));
+
+    // The shrinking header can still scroll the background after dialog focus
+    // has moved away from the second-column card the user just opened.
+    vi.stubGlobal("innerWidth", 768);
+    window.dispatchEvent(new Event("resize"));
+    grid.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]')[7].click();
+    const dialog = container.appendChild(document.createElement("div"));
+    dialog.setAttribute("role", "dialog");
+    const heading = dialog.appendChild(document.createElement("h2"));
+    heading.tabIndex = -1;
+    heading.focus();
+    window.dispatchEvent(new Event("scroll"));
+    vi.stubGlobal("innerWidth", 360);
+    window.dispatchEvent(new Event("resize"));
+    expect(scrollBy).toHaveBeenLastCalledWith(expect.objectContaining({ top: 400 }));
   } finally {
     await act(async () => root.unmount());
     container.remove();
