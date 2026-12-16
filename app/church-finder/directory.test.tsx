@@ -7,7 +7,11 @@ import ChurchFinderPage from "./page";
 
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
 vi.mock("@/lib/analytics/engagement-client", () => ({ getViewFlowId: () => "test", trackEngagement: vi.fn() }));
-vi.mock("./components/church-discovery-panel", () => ({ ChurchDiscoveryPanel: () => null }));
+vi.mock("./components/church-discovery-panel", () => ({
+  ChurchDiscoveryPanel: ({ onChurchCreated }: { onChurchCreated: () => void }) => (
+    <button onClick={() => onChurchCreated()}>Recover saved church</button>
+  ),
+}));
 vi.mock("./components/church-detail-dialog", () => ({ ChurchDetailDialog: () => null }));
 vi.mock("./components/church-map", () => ({
   ChurchMap: ({ churches }: { churches: { name: string }[] }) => <p>Map of {churches[0]?.name}</p>,
@@ -97,6 +101,59 @@ it("keeps loading and a failed lookup distinct from a successful empty directory
   noPagers();
 });
 
+it.each(["initial", "refresh"])("keeps Retry focused through a second %s failure and focuses results on success", async kind => {
+  const pending = Promise.withResolvers<Response>();
+  const message = kind === "initial" ? "We couldn’t load churches." : "We couldn’t refresh these results.";
+  if (kind === "refresh") directory.mockResolvedValueOnce(result(1));
+  directory.mockResolvedValueOnce(outage()).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(result(1, "Updated"));
+  await render();
+  if (kind === "refresh") {
+    await shows("Chapel 1");
+    await refresh();
+  }
+  await shows(message);
+  const retry = button("Retry")!;
+  retry.focus();
+  await act(async () => { retry.click(); retry.click(); });
+  await shows(kind === "initial" ? "Loading churches…" : "Refreshing churches…");
+  expect(button("Retry")).toBe(retry);
+  expect(document.activeElement).toBe(retry);
+  expect(retry.disabled).toBe(false);
+  expect(retry.getAttribute("aria-disabled")).toBe("true");
+  expect(retry.getAttribute("aria-busy")).toBe("true");
+  await click("Retry");
+  expect(directory).toHaveBeenCalledTimes(kind === "initial" ? 2 : 3);
+  await act(async () => pending.resolve(outage()));
+  await shows(message);
+  expect(document.activeElement).toBe(retry);
+  expect(retry.getAttribute("aria-disabled")).toBe("false");
+  expect(retry.getAttribute("aria-busy")).toBe("false");
+  await click("Retry");
+  await shows("Updated 1");
+  expect(button("Retry")).toBeUndefined();
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("Church directory results");
+});
+
+it("does not transfer retry state or focus to a new filter", async () => {
+  const previous = Promise.withResolvers<Response>();
+  const current = Promise.withResolvers<Response>();
+  directory.mockResolvedValueOnce(outage()).mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise);
+  await render();
+  await shows("We couldn’t load churches.");
+  button("Retry")!.focus();
+  await click("Retry");
+  await shows("Loading churches…");
+  city().focus();
+  await filter("Meadow");
+  expect(button("Retry")).toBeUndefined();
+  await act(async () => previous.resolve(result(1)));
+  await shows("Loading churches…");
+  expect(document.activeElement).toBe(city());
+  await act(async () => current.resolve(result(1, "Current")));
+  await shows("Current 1");
+  expect(document.activeElement).toBe(city());
+});
+
 it("labels a stale page and retries only the same filter without changing the requested page", async () => {
   const retry = Promise.withResolvers<Response>();
   directory.mockResolvedValueOnce(result(12)).mockResolvedValueOnce(result(12))
@@ -151,19 +208,45 @@ it("ignores a late failure for a different filter", async () => {
   expect(button("Retry")).toBeUndefined();
 });
 
+it.each(["initial", "refresh"])("supersedes an inactive %s read when a saved church is recovered under other filters", async kind => {
+  const previous = Promise.withResolvers<Response>();
+  if (kind === "refresh") directory.mockResolvedValueOnce(result(1));
+  directory.mockReturnValueOnce(previous.promise).mockResolvedValueOnce(result(0))
+    .mockResolvedValueOnce(result(0)).mockResolvedValueOnce(result(1, "Recovered"));
+  await render();
+  if (kind === "refresh") {
+    await shows("Chapel 1");
+    await act(async () => { void client.invalidateQueries({ queryKey: ["churches"] }); });
+    await shows("Refreshing churches…");
+  }
+  await filter("Harbor");
+  await shows("No churches match your filters.");
+  await click("Recover saved church");
+  await shows("No churches match your filters.");
+  await act(async () => previous.resolve(result(0)));
+  await click("Reset filters");
+  await shows("Recovered 1");
+  expect(directory.mock.calls.at(-1)).toEqual(directory.mock.calls[0]);
+});
+
 it("surfaces offline failures on the first read and retry, then recovers on reconnect", async () => {
   onlineManager.setOnline(false);
   directory.mockRejectedValueOnce(new TypeError("Offline")).mockRejectedValueOnce(new TypeError("Offline"))
     .mockResolvedValueOnce(result(1));
   await render();
   await shows("We couldn’t load churches.");
+  const retry = button("Retry")!;
+  retry.focus();
   await click("Retry");
   await shows("We couldn’t load churches.");
   expect(directory).toHaveBeenCalledTimes(2);
+  expect(document.activeElement).toBe(retry);
   noPagers();
+  city().focus();
   await act(async () => onlineManager.setOnline(true));
   await shows("Chapel 1");
   expect(button("Retry")).toBeUndefined();
+  expect(document.activeElement).toBe(city());
 });
 
 it("distinguishes a zero under the default status filter from a directory with no entries", async () => {

@@ -27,6 +27,7 @@ const submit = vi.fn(async () => Response.json(listing));
 const progress = vi.fn<typeof fetch>();
 const search = vi.fn(async () => Response.json([candidate]));
 const directory = vi.fn(async () => Response.json({ items: [], total: 0, page: 1, pageSize: 50 }));
+const metadata = vi.fn(async () => Response.json({ states: [], denominations: [] }));
 const field = (name = "Church website") => document.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!;
 const button = (label: string) => [...document.querySelectorAll("button")].find(b => b.textContent === label);
 const click = (label: string) => act(async () => button(label)!.click());
@@ -55,7 +56,7 @@ beforeEach(async () => {
     if (path.startsWith("/api/churches/check?")) return check();
     if (path === "/api/web/churches" && init?.method === "POST") return submit();
     if (path.startsWith("/api/web/churches/status?")) return progress(path, init);
-    if (path === "/api/churches/meta") return Response.json({ states: [], denominations: [] });
+    if (path === "/api/churches/meta") return metadata();
     if (path === "/api/churches/listed") return Response.json(listing);
     if (path === "/api/churches/gone") return new Response(null, { status: 404 });
     if (path.startsWith("/api/churches?")) return directory();
@@ -412,7 +413,73 @@ it("clears only an exact failed website when a refreshed city result confirms it
   expect(submit).toHaveBeenCalledTimes(2);
 });
 
+it.each(["unchanged", "retyped"])("refreshes the directory once for two recovered saves when the draft is %s", async draft => {
+  submit.mockRejectedValue(new Error("Lost reply"));
+  await type(site);
+  await click("Evaluate & add");
+  await type(next);
+  await click("Evaluate & add");
+  if (draft === "retyped") {
+    await type("newer.example");
+    await type(next);
+  }
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  const sites = [candidate, { ...candidate, id: "second", website: next }];
+  search.mockImplementation(async () => Response.json(sites));
+  await type("Harbor", "City name");
+  for (let i = 0; i < 2; i++) {
+    check.mockResolvedValueOnce(Response.json(found))
+      .mockResolvedValueOnce(Response.json({ exists: true, churchId: "meadow" }));
+    await click("Search");
+    await vi.waitFor(() => expect(button("Search")).toBeDefined());
+    expect(invalidate).toHaveBeenCalledExactlyOnceWith({ queryKey: ["churches"], refetchType: "active" });
+    expect(directory).toHaveBeenCalledTimes(2);
+    expect(metadata).toHaveBeenCalledTimes(2);
+    expect(field().value).toBe(draft === "unchanged" ? "" : next);
+    expect(button("Try again")).toBeUndefined();
+  }
+  expect(submit).toHaveBeenCalledTimes(2);
+});
+
+it("replaces both pending first reads when a city refresh recovers a saved church", async () => {
+  await act(async () => root.render(null));
+  client.clear();
+  const oldList = Promise.withResolvers<Response>();
+  const oldMeta = Promise.withResolvers<Response>();
+  directory.mockClear().mockReturnValueOnce(oldList.promise).mockResolvedValueOnce(Response.json({
+    page: 1, pageSize: 50, total: 1,
+    items: [{
+      ...listing, city: "Harbor", state: "North", latitude: null, longitude: null, confessionAdopted: false,
+      denomination: { label: null, confidence: null, signals: [] }, status: "recommended",
+      coverageRatio: null, badges: [], serviceTimes: [],
+    }],
+  }));
+  const refreshed = { states: ["North"], denominations: [], totals: { overall: 1 } };
+  metadata.mockClear().mockReturnValueOnce(oldMeta.promise).mockResolvedValueOnce(Response.json(refreshed));
+  await render();
+  submit.mockRejectedValueOnce(new Error("Lost reply"));
+  await type(site);
+  await click("Evaluate & add");
+  await type(next);
+  await type("Harbor", "City name");
+  check.mockResolvedValueOnce(Response.json(found));
+  await click("Search");
+  await vi.waitFor(() => expect(button("View existing church")).toBeDefined());
+  expect(directory).toHaveBeenCalledTimes(2);
+  expect(metadata).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(host.querySelector("[data-church-list]")?.textContent).toContain(listing.name));
+  await act(async () => {
+    oldList.resolve(Response.json({ page: 1, pageSize: 50, total: 0, items: [] }));
+    oldMeta.resolve(Response.json({ states: [], denominations: [], totals: { overall: 0 } }));
+  });
+  expect(host.querySelector("[data-church-list]")?.textContent).toContain(listing.name);
+  expect(client.getQueryData(["churches", "meta"])).toEqual(refreshed);
+  expect(field().value).toBe(next);
+  expect(submit).toHaveBeenCalledOnce();
+});
+
 it("does not let an older city refresh replace a newer evaluation failure", async () => {
+  const invalidate = vi.spyOn(client, "invalidateQueries");
   await type("Harbor", "City name");
   await click("Search");
   await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
@@ -427,6 +494,29 @@ it("does not let an older city refresh replace a newer evaluation failure", asyn
   await vi.waitFor(() => expect(button("Search")).toBeDefined());
   expect(document.getElementById("church-retry-grace.example")).not.toBeNull();
   expect(button("View existing church")).toBeUndefined();
+  expect(invalidate).not.toHaveBeenCalled();
+});
+
+it("leaves the directory alone for unrelated listings and checks started after a city search", async () => {
+  const delayed = Promise.withResolvers<Response>();
+  const pending = Promise.withResolvers<Response>();
+  search.mockReturnValueOnce(delayed.promise);
+  submit.mockReturnValueOnce(pending.promise);
+  await type("Harbor", "City name");
+  await click("Search");
+  await type(site);
+  await click("Evaluate & add");
+  check.mockResolvedValueOnce(Response.json(found))
+    .mockResolvedValueOnce(Response.json({ exists: true, churchId: "meadow" }));
+  await act(async () => delayed.resolve(Response.json([candidate, { ...candidate, id: "other", website: next }])));
+  await vi.waitFor(() => expect(button("View")).toBeDefined());
+  expect(button("View existing church")).toBeUndefined();
+  expect(button("View progress")).toBeDefined();
+  expect(field().value).toBe(site);
+  expect(directory).toHaveBeenCalledOnce();
+  await act(async () => pending.resolve(Response.json(listing)));
+  expect(directory).toHaveBeenCalledTimes(2);
+  expect(button("View church")).toBeDefined();
 });
 
 it.each(["city", "website"])("keeps one server-reported check and a separate clock from the %s form", async path => {

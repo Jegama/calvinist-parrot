@@ -53,11 +53,20 @@ function ChurchFinderClient() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
   const filtersContainerRef = useRef<HTMLDivElement | null>(null);
+  const directoryRef = useRef<HTMLElement | null>(null);
   const discoveryRef = useRef<HTMLDivElement | null>(null);
   const discoveryTrigger = useRef<HTMLButtonElement | null>(null);
   const [mapHeight, setMapHeight] = useState<number | null>(null);
   const selectedChurchId = useSearchParams().get("church");
   const detailOpen = !!selectedChurchId;
+
+  // Ref cleanup runs before React removes Retry and the browser loses focus.
+  const keepDirectoryFocus = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return () => {
+      if (document.activeElement === button) directoryRef.current?.focus({ preventScroll: true });
+    };
+  }, []);
 
   const handleScrollToDiscovery = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -190,8 +199,11 @@ function ChurchFinderClient() {
 
   // An evaluation can finish while someone is typing the next website.
   // Refresh the directory without changing the filters, page or open detail.
-  const handleChurchCreated = (church?: ChurchDetail) => {
+  const handleChurchCreated = async (church?: ChurchDetail) => {
     if (church) queryClient.setQueryData(["church-detail", church.id], church);
+    // Supersede reads started before the save, including earlier filters.
+    // Otherwise a late response can mark an outdated list fresh on Reset.
+    await queryClient.cancelQueries({ queryKey: ["churches"], fetchStatus: "fetching" });
     void queryClient.invalidateQueries({ queryKey: ["churches"], refetchType: "active" });
   };
 
@@ -232,6 +244,8 @@ function ChurchFinderClient() {
   const hasFilters = Boolean(filters.city || filters.state || filters.denomination || filters.confessional ||
     filters.status !== DEFAULT_FILTERS.status);
   const empty = churchQuery.isSuccess && !churchQuery.isFetching && !hasResults;
+  // Retrying without cached data returns this query to pending until it settles.
+  const showRetry = churchQuery.isError || (churchQuery.isPending && churchQuery.errorUpdateCount > 0);
   let notice = "";
   if (churchQuery.isFetching) {
     notice = hasResults ? "Refreshing churches…" : viewMode === "map" ? "Loading map data…" : "Loading churches…";
@@ -325,41 +339,47 @@ function ChurchFinderClient() {
             </Collapsible>
           </div>
 
-          <div className={notice ? "flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card p-4 text-sm text-card-foreground" : "sr-only"}>
-            <p id="church-directory-notice" aria-live="polite" aria-atomic="true">{notice}</p>
-            {churchQuery.isError && (
-              <Button
-                type="button"
-                className="min-h-11"
-                aria-describedby="church-directory-notice"
-                disabled={churchQuery.isFetching}
-                onClick={() => void churchQuery.refetch()}
-              >
-                Retry
-              </Button>
+          <section ref={directoryRef} aria-label="Church directory results" tabIndex={-1} className="space-y-4 rounded-lg">
+            <div className={notice ? "flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card p-4 text-sm text-card-foreground" : "sr-only"}>
+              <p id="church-directory-notice" aria-live="polite" aria-atomic="true">{notice}</p>
+              {showRetry && (
+                <Button
+                  ref={keepDirectoryFocus}
+                  type="button"
+                  className="min-h-11 aria-disabled:cursor-wait"
+                  aria-describedby="church-directory-notice"
+                  aria-disabled={churchQuery.isFetching}
+                  aria-busy={churchQuery.isFetching}
+                  onClick={() => {
+                    if (!churchQuery.isFetching) void churchQuery.refetch({ cancelRefetch: false });
+                  }}
+                >
+                  Retry
+                </Button>
+              )}
+              {empty && hasFilters && (
+                <Button type="button" className="min-h-11" variant="outline" onClick={handleResetFilters}>
+                  Reset filters
+                </Button>
+              )}
+            </div>
+            {hasResults && (
+              viewMode === "list" ? (
+                <ChurchList
+                  showingResults={!detailOpen}
+                  items={paginatedChurches}
+                  page={listPage}
+                  pageSize={CLIENT_PAGE_SIZE}
+                  total={churches.length}
+                  loading={churchQuery.isFetching}
+                  onPageChange={handlePageChange}
+                  onSelect={handleSelect}
+                />
+              ) : (
+                <ChurchMap showingResults={!detailOpen} churches={churches} onSelect={handleSelect} height={mapHeight} />
+              )
             )}
-            {empty && hasFilters && (
-              <Button type="button" className="min-h-11" variant="outline" onClick={handleResetFilters}>
-                Reset filters
-              </Button>
-            )}
-          </div>
-          {hasResults && (
-            viewMode === "list" ? (
-              <ChurchList
-                showingResults={!detailOpen}
-                items={paginatedChurches}
-                page={listPage}
-                pageSize={CLIENT_PAGE_SIZE}
-                total={churches.length}
-                loading={churchQuery.isFetching}
-                onPageChange={handlePageChange}
-                onSelect={handleSelect}
-              />
-            ) : (
-              <ChurchMap showingResults={!detailOpen} churches={churches} onSelect={handleSelect} height={mapHeight} />
-            )
-          )}
+          </section>
         </div>
 
         {/* Filters sidebar - Desktop only */}

@@ -127,6 +127,7 @@ export function useChurchDiscovery(storageKey: string, missingId: string | null,
   function showResults(matches: Snapshot["results"]) {
     const current = latest.current;
     const submissions = [...current.submissions];
+    const recovered: Submission[] = [];
     const results = matches.map(result => {
       if (!result.churchId) return result;
       const index = submissions.findIndex(item => item.website === result.website);
@@ -135,6 +136,7 @@ export function useChurchDiscovery(storageKey: string, missingId: string | null,
       // The callback captures the submissions at search time. A newer check wins.
       if (!data.submissions.includes(item)) return { ...result, churchId: item.churchId };
       if (item.status === "failed" || item.status === "retry" || item.status === "offline") {
+        recovered.push(item);
         submissions[index] = { ...item, status: "existing", churchId: result.churchId, receipt: undefined };
       }
       return result;
@@ -142,7 +144,9 @@ export function useChurchDiscovery(storageKey: string, missingId: string | null,
     save({
       results, submissions, searchOutcome: results.length ? undefined : "empty",
       selectedId: results.some(result => result.id === current.selectedId) ? current.selectedId : undefined,
+      ...(recovered.some(item => item.websiteVersion === current.websiteVersion) ? { website: "" } : {}),
     });
+    if (recovered.length) onCreated();
   }
 
   // A fresh submit is the only path that can POST. Returning to the finder,
