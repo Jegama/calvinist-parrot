@@ -32,6 +32,22 @@ function buildQuery(params: ChurchFilters): string {
   return query ? `?${query}` : "";
 }
 
+const directoryPage = z.object({
+  page: z.int().positive(),
+  pageSize: z.int().positive(),
+  total: z.int().nonnegative(),
+  items: z.array(z.object({
+    id: z.string().min(1), name: z.string(), website: z.string(),
+    city: z.string().nullable(), state: z.string().nullable(),
+    latitude: z.number().nullable(), longitude: z.number().nullable(),
+    confessionAdopted: z.boolean(), coverageRatio: z.number().nullable(),
+    status: z.enum(["recommended", "biblically_sound_with_differences", "limited_information", "not_endorsed"]).nullable(),
+    denomination: z.object({ label: z.string().nullable(), confidence: z.number().nullable(), signals: z.array(z.string()) }),
+    badges: z.array(z.string()),
+    serviceTimes: z.array(z.object({ id: z.string(), label: z.string() })),
+  })),
+});
+
 async function fetchChurchPage(filters: ChurchFilters, page: number): Promise<ChurchListResponse> {
   const response = await fetch(`/api/churches${buildQuery({ ...filters, page })}`, { cache: "no-store" });
 
@@ -39,7 +55,12 @@ async function fetchChurchPage(filters: ChurchFilters, page: number): Promise<Ch
     throw new Error("Failed to load churches");
   }
 
-  return (await response.json()) as ChurchListResponse;
+  const result = directoryPage.parse(await response.json());
+  const remaining = Math.max(0, result.total - (page - 1) * result.pageSize);
+  if (result.page !== page || result.items.length !== Math.min(result.pageSize, remaining)) {
+    throw new Error("Incomplete church directory page");
+  }
+  return result;
 }
 
 export async function fetchChurches(
@@ -66,6 +87,9 @@ export async function fetchChurches(
       fetchChurchPage(baseFilters, firstPageNumber + index + 1)
     )
   );
+  if (remaining.some(page => page.total !== first.total || page.pageSize !== first.pageSize)) {
+    throw new Error("Church directory changed while loading");
+  }
 
   const combinedItems = remaining.reduce<ChurchListResponse["items"]>(
     (acc, pageResult) => acc.concat(pageResult.items),

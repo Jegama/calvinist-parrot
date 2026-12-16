@@ -1,14 +1,15 @@
 import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { z } from "zod";
-import { normalizeChurchWebsite, type ChurchCheck } from "@/lib/church-evaluation/website";
+import { discoveryWebsite, type ChurchCheck } from "@/lib/church-evaluation/website";
 import type { ChurchDetail } from "@/types/church";
 import { checkChurchExists, ChurchConflict, createChurch, fetchChurchProgress, pendingProgress, searchChurches } from "./api";
 
 // Store only the fields displayed in the city results.
 const candidate = z.object({
   id: z.string(), name: z.string(), displayName: z.string().nullish(),
-  city: z.string().optional(), state: z.string().optional(), website: z.string(),
+  city: z.string().optional(), state: z.string().optional(),
+  website: z.string().nullish().transform(value => value ? discoveryWebsite(value)?.url ?? null : null),
   churchId: z.string().optional(),
 });
 
@@ -16,6 +17,7 @@ const submission = z.object({
   website: z.string(),
   domain: z.string(),
   websiteVersion: z.number().optional(),
+  candidateId: z.string().optional(),
   operationId: z.string().optional(),
   receipt: z.uuidv4().optional(),
   stage: pendingProgress.shape.stage.optional(),
@@ -27,12 +29,16 @@ const submission = z.object({
 const snapshot = z.object({
   website: z.string(), websiteVersion: z.number(), city: z.string(), state: z.string(),
   results: z.array(candidate), selectedId: z.string().optional(),
+  searchOutcome: z.enum(["empty", "failed"]).optional(),
   submissions: z.array(submission),
 });
 
 export type Submission = z.infer<typeof submission>;
 type Snapshot = z.infer<typeof snapshot>;
-const empty: Snapshot = { website: "", websiteVersion: 0, city: "", state: "", results: [], submissions: [] };
+const empty: Snapshot = {
+  website: "", websiteVersion: 0, city: "", state: "", results: [], submissions: [],
+  selectedId: undefined, searchOutcome: undefined,
+};
 
 function hasDraft(data: Snapshot) {
   return Boolean(data.website || data.city || data.state || data.results.length);
@@ -95,18 +101,17 @@ export function useChurchDiscovery(storageKey: string, missingId: string | null,
   }
 
   const search = useMutation({
+    networkMode: "always",
     mutationFn: async ({ city, state }: { city: string; state: string }) => {
       if (!city.trim()) throw new Error("City is required for search");
       const matches = await searchChurches({ city: city.trim(), state: state.trim() || undefined });
-      const results = matches.flatMap(item => {
-        const site = item.website && normalizeChurchWebsite(item.website);
-        if (!site) return [];
-        return [{
-          id: item.id, name: item.name, displayName: item.displayName, website: site.url,
-          city: item.address.city, state: item.address.state,
-        }];
-      });
-      return Promise.all(results.map(async result => {
+      return Promise.all(matches.map(async item => {
+        const result = candidate.parse({
+          id: item.id, name: item.name, displayName: item.displayName,
+          website: typeof item.website === "string" ? item.website : null,
+          city: item.address?.city, state: item.address?.state,
+        });
+        if (!result.website) return result;
         const check = await checkChurchExists(result.website).catch(() => null);
         return { ...result, churchId: check?.exists ? check.churchId : undefined };
       }));
@@ -116,7 +121,32 @@ export function useChurchDiscovery(storageKey: string, missingId: string | null,
   function editLocation(changes: { city: string } | { state: string }) {
     // Detach the earlier search's completion callback as soon as its input changes.
     search.reset();
-    save({ ...changes, results: [], selectedId: undefined });
+    save({ ...changes, results: [], selectedId: undefined, searchOutcome: undefined });
+  }
+
+  function showResults(matches: Snapshot["results"]) {
+    const current = latest.current;
+    const submissions = [...current.submissions];
+    const recovered: Submission[] = [];
+    const results = matches.map(result => {
+      if (!result.churchId) return result;
+      const index = submissions.findIndex(item => item.website === result.website);
+      if (index < 0) return result;
+      const item = submissions[index];
+      // The callback captures the submissions at search time. A newer check wins.
+      if (!data.submissions.includes(item)) return { ...result, churchId: item.churchId };
+      if (item.status === "failed" || item.status === "retry" || item.status === "offline") {
+        recovered.push(item);
+        submissions[index] = { ...item, status: "existing", churchId: result.churchId, receipt: undefined };
+      }
+      return result;
+    });
+    save({
+      results, submissions, searchOutcome: results.length ? undefined : "empty",
+      selectedId: results.some(result => result.id === current.selectedId) ? current.selectedId : undefined,
+      ...(recovered.some(item => item.websiteVersion === current.websiteVersion) ? { website: "" } : {}),
+    });
+    if (recovered.length) onCreated();
   }
 
   // A fresh submit is the only path that can POST. Returning to the finder,
@@ -232,13 +262,13 @@ export function useChurchDiscovery(storageKey: string, missingId: string | null,
   }, []);
 
   function evaluate(website: string, selectedId?: string) {
-    const site = normalizeChurchWebsite(website);
+    const site = discoveryWebsite(website);
     if (!site) return;
     const current = latest.current;
     const previous = current.submissions.find(entry => entry.domain === site.domain);
     if (previous && !previous.churchId && previous.status !== "retry" && previous.status !== "failed") return;
     const item: Submission = {
-      website: site.url, domain: site.domain, status: "sending",
+      website: site.url, domain: site.domain, status: "sending", candidateId: selectedId,
       websiteVersion: selectedId ? undefined : current.websiteVersion,
     };
     save({
@@ -251,7 +281,7 @@ export function useChurchDiscovery(storageKey: string, missingId: string | null,
   function retry(item: Submission) {
     const submit = item.status === "retry" || item.status === "failed";
     const replacement: Submission = submit
-      ? { website: item.website, domain: item.domain, websiteVersion: item.websiteVersion, status: "sending" }
+      ? { website: item.website, domain: item.domain, websiteVersion: item.websiteVersion, candidateId: item.candidateId, status: "sending" }
       : { ...item, status: "checking" };
     const current = latest.current;
     if (!current.submissions.includes(item)) return;
@@ -265,9 +295,9 @@ export function useChurchDiscovery(storageKey: string, missingId: string | null,
     editLocation,
     select: (selectedId: string) => save({ selectedId }),
     searching: search.isPending,
-    searchError: search.error?.message,
     search: () => search.mutate({ city: data.city, state: data.state }, {
-      onSuccess: results => save({ results, selectedId: undefined }),
+      onSuccess: showResults,
+      onError: () => save({ searchOutcome: "failed" }),
     }),
     evaluate, retry,
     dismiss: (item: Submission) => save({ submissions: latest.current.submissions.filter(entry => entry !== item) }),

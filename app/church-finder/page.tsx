@@ -32,15 +32,6 @@ const DEFAULT_FILTERS: ChurchFilters = {
   status: "exclude_red_flag_and_limited", // Exclude non-endorsed and limited info churches by default
 };
 
-// Reset filters maintains the default exclusion of red_flag and limited info churches
-const RESET_FILTERS: ChurchFilters = {
-  state: null,
-  city: null,
-  denomination: null,
-  confessional: null,
-  status: "exclude_red_flag_and_limited",
-};
-
 // Dialog navigation stays in this history entry, including its anonymous view ID.
 function setChurchInUrl(id: string | null) {
   const url = new URL(window.location.href);
@@ -62,11 +53,20 @@ function ChurchFinderClient() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
   const filtersContainerRef = useRef<HTMLDivElement | null>(null);
+  const directoryRef = useRef<HTMLElement | null>(null);
   const discoveryRef = useRef<HTMLDivElement | null>(null);
   const discoveryTrigger = useRef<HTMLButtonElement | null>(null);
   const [mapHeight, setMapHeight] = useState<number | null>(null);
   const selectedChurchId = useSearchParams().get("church");
   const detailOpen = !!selectedChurchId;
+
+  // Ref cleanup runs before React removes Retry or Reset filters and focus is lost.
+  const keepDirectoryFocus = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return () => {
+      if (document.activeElement === button) directoryRef.current?.focus({ preventScroll: true });
+    };
+  }, []);
 
   const handleScrollToDiscovery = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -137,6 +137,10 @@ function ChurchFinderClient() {
   const churchQuery = useQuery({
     queryKey: churchQueryKey,
     queryFn: () => fetchChurches({ ...filters, pageSize: SERVER_PAGE_SIZE }, { fetchAll: true }),
+    // Surface offline reads instead of leaving the directory paused on loading.
+    networkMode: "always",
+    refetchOnReconnect: true,
+    retry: false,
   });
 
   const metaQuery = useQuery({
@@ -182,20 +186,9 @@ function ChurchFinderClient() {
   );
 
   const handleResetFilters = useCallback(() => {
-    setFilters((prev) => {
-      if (
-        prev.state === RESET_FILTERS.state &&
-        prev.city === RESET_FILTERS.city &&
-        prev.denomination === RESET_FILTERS.denomination &&
-        prev.confessional === RESET_FILTERS.confessional &&
-        prev.status === RESET_FILTERS.status
-      ) {
-        return prev;
-      }
-      return { ...RESET_FILTERS };
-    });
+    setFilters(DEFAULT_FILTERS);
     setListPage(1);
-  }, [setListPage]);
+  }, []);
 
   const handlePageChange = useCallback(
     (page: number) => {
@@ -206,8 +199,11 @@ function ChurchFinderClient() {
 
   // An evaluation can finish while someone is typing the next website.
   // Refresh the directory without changing the filters, page or open detail.
-  const handleChurchCreated = (church?: ChurchDetail) => {
+  const handleChurchCreated = async (church?: ChurchDetail) => {
     if (church) queryClient.setQueryData(["church-detail", church.id], church);
+    // Supersede reads started before the save, including earlier filters.
+    // Otherwise a late response can mark an outdated list fresh on Reset.
+    await queryClient.cancelQueries({ queryKey: ["churches"], fetchStatus: "fetching" });
     void queryClient.invalidateQueries({ queryKey: ["churches"], refetchType: "active" });
   };
 
@@ -244,9 +240,32 @@ function ChurchFinderClient() {
   }, [selectedChurchId, detailQuery.isError]);
 
   const churches = churchQuery.data?.items ?? EMPTY_CHURCHES;
-  const total = churchQuery.data?.total ?? churches.length;
+  const hasResults = churches.length > 0;
+  const hasFilters = Boolean(filters.city || filters.state || filters.denomination || filters.confessional ||
+    filters.status !== DEFAULT_FILTERS.status);
+  const empty = churchQuery.isSuccess && !churchQuery.isFetching && !hasResults;
+  // Retrying without cached data returns this query to pending until it settles.
+  const showRetry = churchQuery.isError || (churchQuery.isPending && churchQuery.errorUpdateCount > 0);
+  let notice = "";
+  if (churchQuery.isFetching) {
+    notice = hasResults ? "Refreshing churches…" : viewMode === "map" ? "Loading map data…" : "Loading churches…";
+  } else if (churchQuery.isLoadingError) {
+    notice = "We couldn’t load churches.";
+  } else if (churchQuery.isRefetchError) {
+    notice = "We couldn’t refresh these results.";
+    if (hasResults) notice += viewMode === "map" ? " Showing the previous map." : " Showing the previous list.";
+  } else if (empty) {
+    // Even the default status excludes some listings. A filtered zero alone
+    // cannot tell us that the entire directory is empty.
+    if (!hasFilters && metaQuery.isSuccess && metaQuery.data.totals?.overall === 0) {
+      notice = "There are no churches in the directory yet.";
+    } else {
+      notice = "No churches match your filters.";
+      if (!hasFilters) notice += " Try a different church status.";
+    }
+  }
 
-  const totalPages = Math.max(1, Math.ceil(Math.max(total, churches.length) / CLIENT_PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(churches.length / CLIENT_PAGE_SIZE));
   const listPage = Math.min(requestedPage, totalPages);
   const paginatedChurches = useMemo(() => {
     if (!churches.length) return [];
@@ -320,30 +339,47 @@ function ChurchFinderClient() {
             </Collapsible>
           </div>
 
-          {viewMode === "list" ? (
-            churchQuery.isPending ? (
-              <div className="rounded-lg border border-border bg-card shadow-xs p-6 text-center text-sm text-muted-foreground">
-                Loading churches…
-              </div>
-            ) : (
-              <ChurchList
-                showingResults={!detailOpen}
-                items={paginatedChurches}
-                page={listPage}
-                pageSize={CLIENT_PAGE_SIZE}
-                total={total}
-                loading={churchQuery.isFetching}
-                onPageChange={handlePageChange}
-                onSelect={handleSelect}
-              />
-            )
-          ) : churchQuery.isPending ? (
-            <div className="rounded-lg border border-border bg-card shadow-xs p-6 text-center text-sm text-muted-foreground">
-              Loading map data…
+          <section ref={directoryRef} aria-label="Church directory results" tabIndex={-1} className="space-y-4 rounded-lg">
+            <div className={notice ? "flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card p-4 text-sm text-card-foreground" : "sr-only"}>
+              <p id="church-directory-notice" aria-live="polite" aria-atomic="true">{notice}</p>
+              {showRetry && (
+                <Button
+                  ref={keepDirectoryFocus}
+                  type="button"
+                  className="min-h-11 aria-disabled:cursor-wait"
+                  aria-describedby="church-directory-notice"
+                  aria-disabled={churchQuery.isFetching}
+                  aria-busy={churchQuery.isFetching}
+                  onClick={() => {
+                    if (!churchQuery.isFetching) void churchQuery.refetch({ cancelRefetch: false });
+                  }}
+                >
+                  Retry
+                </Button>
+              )}
+              {empty && hasFilters && (
+                <Button ref={keepDirectoryFocus} type="button" className="min-h-11" variant="outline" onClick={handleResetFilters}>
+                  Reset filters
+                </Button>
+              )}
             </div>
-          ) : (
-            <ChurchMap showingResults={!detailOpen} churches={churches} onSelect={handleSelect} height={mapHeight} />
-          )}
+            {hasResults && (
+              viewMode === "list" ? (
+                <ChurchList
+                  showingResults={!detailOpen}
+                  items={paginatedChurches}
+                  page={listPage}
+                  pageSize={CLIENT_PAGE_SIZE}
+                  total={churches.length}
+                  loading={churchQuery.isFetching}
+                  onPageChange={handlePageChange}
+                  onSelect={handleSelect}
+                />
+              ) : (
+                <ChurchMap showingResults={!detailOpen} churches={churches} onSelect={handleSelect} height={mapHeight} />
+              )
+            )}
+          </section>
         </div>
 
         {/* Filters sidebar - Desktop only */}
