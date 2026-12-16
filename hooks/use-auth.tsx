@@ -41,6 +41,7 @@ const unavailableIdentity: SessionIdentity = {
 type AuthContextValue = SessionIdentity & {
   displayName: string;
   loading: boolean;
+  initializing: boolean;
   draftGeneration: string | null;
   refresh: (options?: { requireConfirmation?: boolean }) => Promise<boolean>;
   setUser: (nextUser: AppwriteUser | null, profile?: ProfileSnapshot | null, verificationEmailSent?: boolean) => void;
@@ -99,6 +100,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [retired, setRetired] = useState(false);
   const [identity, setIdentity] = useState<SessionIdentity>(unavailableIdentity);
   const [loading, setLoading] = useState(true);
+  const [initializing, setInitializing] = useState(true);
   const queryClient = useQueryClient();
   const activeUserId = useRef<string | undefined>(undefined);
   const authRevision = useRef(0);
@@ -157,12 +159,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refresh = useCallback(async (options?: { requireConfirmation?: boolean }) => {
+    // An interrupted sign-out owns the only identity lookup until resolved.
+    if (activeCheck.current || pendingOwner(draftGeneration) !== null) return false;
     const revision = ++authRevision.current;
     setLoading(true);
     try {
-      const payload = await readSession(options?.requireConfirmation ? AbortSignal.timeout(15_000) : undefined);
+      const payload = await readSession(AbortSignal.timeout(15_000));
       if (revision !== authRevision.current) return false;
-      if (payload.authenticated !== false && !(payload.authenticated === true && payload.user?.$id)) {
+      if (!(payload.authenticated === false && payload.user == null) &&
+          !(payload.authenticated === true && typeof payload.user?.$id === "string" && payload.user.$id.trim())) {
         throw new Error("Could not confirm the current account.");
       }
       setUser(payload.authenticated ? payload.user ?? null : null, payload.profile, payload.verificationEmailSent);
@@ -174,7 +179,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (revision === authRevision.current && !options?.requireConfirmation) applyIdentity(unavailableIdentity);
       return false;
     }
-  }, [applyIdentity, setUser]);
+  }, [applyIdentity, draftGeneration, setUser]);
 
   const verifyAccount = useCallback(async (check: { posting: boolean }) => {
     const revision = authRevision.current;
@@ -197,6 +202,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const checkAccount = useCallback(async (action: AccountAction) => {
     if (activeCheck.current) return;
+    // An earlier page's read must not replace the owner being verified here.
+    authRevision.current++;
+    setLoading(false);
     const check = { posting: false };
     activeCheck.current = check;
     const submit = action === "start" || action === "retry";
@@ -371,6 +379,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let mounted = true;
     queueMicrotask(() => {
       if (!mounted) return;
+      setInitializing(false);
       // A Profile link opened in a background tab never received blur.
       // Start its first lookup when the tab becomes visible.
       if (document.hidden && window.location.pathname === "/profile") {
@@ -388,9 +397,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo(
     () => ({
       ...identity, displayName: identity.profile?.displayName || identity.user?.name || "",
-      loading, draftGeneration, refresh, setUser, updateProfile, updateCredentials, logout,
+      loading, initializing, draftGeneration, refresh, setUser, updateProfile, updateCredentials, logout,
     }),
-    [identity, loading, draftGeneration, refresh, setUser, updateProfile, updateCredentials, logout],
+    [identity, loading, initializing, draftGeneration, refresh, setUser, updateProfile, updateCredentials, logout],
   );
 
   if (retired) return null;

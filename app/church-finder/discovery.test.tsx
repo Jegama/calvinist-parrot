@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ChurchFinderPage from "./page";
 
 const auth = vi.hoisted(() => ({
-  identityUnavailable: false, refresh: vi.fn(), user: { $id: "robin" } as { $id: string } | null, loading: false, draftGeneration: "one",
+  identityUnavailable: false, refresh: vi.fn(async () => true), user: { $id: "robin" } as { $id: string } | null, loading: false, draftGeneration: "one",
 }));
 vi.mock("@/hooks/use-auth", () => ({ useAuth: () => auth }));
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(window.location.search) }));
@@ -193,7 +193,7 @@ it("isolates drafts, late results and search replies across accounts, guests and
   await click("Evaluate & add");
   auth.loading = true;
   await render();
-  expect(field()).toBeNull();
+  expect(field().closest("[hidden]")).not.toBeNull();
   auth.loading = false;
   auth.user = null;
   await render();
@@ -301,9 +301,10 @@ it("requires a successful identity check before offering a guest draft", async (
   await type(site);
   auth.identityUnavailable = true;
   await render();
-  expect(field()).toBeNull();
+  expect(field().closest("[hidden]")).not.toBeNull();
   expect(button("Resume draft")).toBeUndefined();
   expect(host.textContent).toContain("We couldn’t check who is using this tab");
+  auth.refresh.mockClear();
   await click("Try again");
   expect(auth.refresh).toHaveBeenCalledOnce();
   auth.identityUnavailable = false;

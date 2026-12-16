@@ -279,6 +279,9 @@ it("distinguishes a failed identity lookup from a confirmed guest before restori
   transport.mockResolvedValueOnce(Response.json({}));
   await act(async () => button.click());
   expect(button.textContent).toBe("Unavailable");
+  transport.mockResolvedValueOnce(Response.json({ authenticated: false, user: providerUser }));
+  await act(async () => button.click());
+  expect(button.textContent).toBe("Unavailable");
   transport.mockResolvedValueOnce(Response.json(signedIn));
   await act(async () => button.click());
   expect(button.textContent).toBe(providerUser.$id);

@@ -1,6 +1,7 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { CollapsibleContent } from "@/components/ui/collapsible";
 import { Button } from "@/components/ui/button";
@@ -52,18 +53,90 @@ function actionLabel(item?: Submission) {
 }
 
 export function ChurchDiscoveryPanel(props: ChurchDiscoveryPanelProps) {
-  const { user, loading, draftGeneration, identityUnavailable, refresh } = useAuth();
-  if (loading) return null;
-  if (identityUnavailable) {
-    return (
-      <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-card p-4 text-sm">
-        <p role="alert">We couldn’t check who is using this tab. Try again to open church submissions.</p>
-        <Button type="button" className="min-h-11" onClick={() => void refresh()}>Try again</Button>
-      </div>
-    );
-  }
-  const storageKey = "parrot:church-finder:" + JSON.stringify([draftGeneration, user?.$id ?? null]);
-  return <DiscoveryForm key={storageKey} storageKey={storageKey} {...props} />;
+  const { user, initializing, loading, draftGeneration, identityUnavailable, refresh } = useAuth();
+  const [confirmation, setConfirmation] = useState<"checking" | "ready" | "failed">("checking");
+  const [owner, setOwner] = useState<string | null>(null);
+  const revision = useRef(0);
+  const editor = useRef<HTMLDivElement>(null);
+  const previousField = useRef<HTMLInputElement>(null);
+  const confirm = useCallback(async () => {
+    const current = ++revision.current;
+    setConfirmation("checking");
+    const confirmed = await refresh();
+    if (revision.current === current) setConfirmation(confirmed ? "ready" : "failed");
+  }, [refresh]);
+  const enter = useEffectEvent(() => {
+    // The provider owns the cold lookup, including interrupted sign-out.
+    if (initializing) setConfirmation("ready");
+    else void confirm();
+  });
+  const mask = useEffectEvent(() => {
+    revision.current++;
+    setConfirmation("checking");
+  });
+
+  // Login in another tab changes the session without changing the logout
+  // generation. Check on every visit, including a guest's return from the guide.
+  useLayoutEffect(() => {
+    let away = document.hidden;
+    const visit = revision.current;
+    const hide = () => {
+      if (away) return;
+      away = true;
+      const active = document.activeElement;
+      previousField.current = active instanceof HTMLInputElement && editor.current?.contains(active) ? active : null;
+      flushSync(() => mask());
+    };
+    const resume = () => {
+      if (!away || document.hidden) return;
+      away = false;
+      void confirm();
+    };
+    const visibility = () => document.hidden ? hide() : resume();
+    const show = (event: PageTransitionEvent) => { if (event.persisted) resume(); };
+    window.addEventListener("blur", hide);
+    window.addEventListener("focus", resume);
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", show);
+    document.addEventListener("visibilitychange", visibility);
+    queueMicrotask(() => { if (!away && revision.current === visit) enter(); });
+    return () => {
+      mask();
+      window.removeEventListener("blur", hide);
+      window.removeEventListener("focus", resume);
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", show);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [confirm]);
+
+  // Keep the confirmed owner's editor mounted but hidden during the check.
+  // In-memory edits and pending work can be the only copy if storage is blocked.
+  const ready = confirmation === "ready" && !loading && !identityUnavailable;
+  const storageKey = ready ? "parrot:church-finder:" + JSON.stringify([draftGeneration, user?.$id ?? null]) : owner;
+  if (storageKey !== owner) setOwner(storageKey);
+  useLayoutEffect(() => {
+    if (!ready) return;
+    const field = previousField.current;
+    previousField.current = null;
+    // A different owner mounts a new form. Never transfer focus to its fields.
+    if (field?.isConnected && document.activeElement === document.body) field.focus();
+  }, [ready]);
+  return (
+    <>
+      {((confirmation === "ready" && !loading && identityUnavailable) || confirmation === "failed") && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-card p-4 text-sm">
+          <p role="alert">We couldn’t check who is using this tab. Try again to open church submissions.</p>
+          <Button type="button" className="min-h-11" onClick={() => void confirm()}>Try again</Button>
+        </div>
+      )}
+      {storageKey && (
+        <div ref={editor} hidden={!ready}>
+          <DiscoveryForm key={storageKey} storageKey={storageKey} {...props} />
+        </div>
+      )}
+    </>
+  );
 }
 
 function DiscoveryForm({
