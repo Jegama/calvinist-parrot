@@ -70,10 +70,17 @@ describe("header scroll source", () => {
     ["/church-finder/guide", "/church-finder", "location"],
   ])("keeps navigation usable on %s and marks the current destination", async (path, href, current) => {
     page.path = path;
-    vi.stubGlobal("scrollY", 700);
     await act(async () => { root.render(<Harness chat={false} />); });
     const header = container.querySelector("header")!;
-    expect((header.firstElementChild as HTMLElement).style.height).toBe("2.5rem");
+    const row = header.firstElementChild as HTMLElement;
+    const height = () => [header.style.paddingTop, row.style.height, header.style.paddingBottom];
+    const initial = height();
+    expect(header.textContent).toContain("Theme");
+    vi.stubGlobal("scrollY", 700);
+    await act(async () => { window.dispatchEvent(new Event("scroll")); });
+    expect(height()).toEqual(["0.25rem", "2.5rem", "0.25rem"]);
+    if (path === "/devotional") expect(height()).toEqual(initial);
+    else expect(initial).toEqual(["0.5rem", "3.5rem", "0.5rem"]);
     const more = [...header.querySelectorAll("button")].find(button => button.textContent === "More")!;
     expect(more.closest('[inert], [aria-hidden="true"]')).toBeNull();
     if (href !== "/llm-evaluation-dashboard") {

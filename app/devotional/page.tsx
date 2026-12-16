@@ -162,9 +162,8 @@ export default function DevotionalPage() {
 
     const { bible_verse, title, devotional } = data;
 
-    // Avoid a second adjustment as the sticky header shrinks on return.
     return (
-        <Card className="max-w-2xl mx-auto mt-8 mb-8 [overflow-anchor:none]">
+        <Card className="max-w-2xl mx-auto mt-8 mb-8">
             <CardHeader>
                 <CardTitle className="text-2xl font-bold">{title}</CardTitle>
             </CardHeader>

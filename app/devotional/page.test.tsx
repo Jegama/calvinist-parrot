@@ -57,6 +57,14 @@ function leave(persisted: boolean) {
   expect(history.state).toMatchObject(entry);
 }
 
+it("leaves native scroll anchoring enabled when a verse arrives during a fresh reading", async () => {
+  const verse = document.querySelector("span")!;
+  expect(verse.closest('[class*="overflow-anchor:none"], [style*="overflow-anchor: none"]')).toBeNull();
+  verseHeight += 96;
+  await act(async () => { verse.textContent = "The rest of the verse has arrived."; });
+  expect(scroll).not.toHaveBeenCalled();
+});
+
 it("restores a cached reading after the account mask lifts without interfering with canceled clicks", async () => {
   const link = document.querySelector("a")!;
   link.addEventListener("click", event => event.preventDefault());
@@ -71,7 +79,7 @@ it("restores a cached reading after the account mask lifts without interfering w
   expect(fetch).toHaveBeenCalledOnce();
 });
 
-it.each(["same", "scrolled", "changed", "reload", "moved during verse", "failed verse", "slow first verse"])(
+it.each(["same", "scrolled", "changed", "reload", "moved during verse", "failed verse", "slow first verse", "native adjustment"])(
   "handles a delayed devotional and verse on return (%s)", async scenario => {
     if (scenario === "slow first verse") verseHeight = 24;
     leave(false);
@@ -93,6 +101,7 @@ it.each(["same", "scrolled", "changed", "reload", "moved during verse", "failed 
     }
     expect(y).toBe(scenario === "slow first verse" ? 1700 : 1604);
     if (scenario === "moved during verse") y = 1400;
+    if (scenario === "native adjustment") y += 96;
     const failed = scenario === "failed verse";
     verseHeight = failed ? 24 : 120;
     await act(async () => {
@@ -101,5 +110,6 @@ it.each(["same", "scrolled", "changed", "reload", "moved during verse", "failed 
     if (scenario === "moved during verse") expect(y).toBe(1400);
     else if (scenario === "slow first verse") expect(y).toBe(1796);
     else expect(y).toBe(failed ? 1604 : 1700);
+    if (scenario === "native adjustment") expect(scroll).toHaveBeenCalledOnce();
   },
 );

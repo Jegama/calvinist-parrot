@@ -48,7 +48,8 @@ export function Header() {
   const pathname = usePathname();
   // The devotional restores its asynchronously loaded text on pagehide and
   // return. Use document navigation for its header as well as its article.
-  const Link = pathname === "/devotional" ? "a" : NextLink;
+  const devotional = pathname === "/devotional";
+  const Link = devotional ? "a" : NextLink;
   const prefetch = Link === "a" ? undefined : false;
   const { user, displayName, loading } = useAuth();
   const { config } = useHeaderConfig();
@@ -56,7 +57,10 @@ export function Header() {
   const lastScrolledRef = useRef<boolean>(false);
   const headerRef = useRef<HTMLElement>(null);
   const reading = readingPages.includes(pathname) || pathname.startsWith("/sermon-evaluation/");
-  const compact = isScrolled && (config.scrollContainer !== null || reading);
+  // Keep the devotional header at one height so restoring a reading doesn't
+  // shrink the header and trigger another browser scroll adjustment.
+  const compact = devotional || (isScrolled && (config.scrollContainer !== null || reading));
+  const logoSize = isScrolled ? "1.5rem" : devotional ? "2rem" : "3rem";
   const hideNavigation = isScrolled && !compact;
 
   function current(href: string) {
@@ -127,8 +131,8 @@ export function Header() {
         isScrolled && !reading ? "liquid-glass-header" : ""
       }`}
       style={{
-        paddingTop: isScrolled ? "0.25rem" : "0.5rem",
-        paddingBottom: isScrolled ? "0.25rem" : "0.5rem",
+        paddingTop: devotional || isScrolled ? "0.25rem" : "0.5rem",
+        paddingBottom: devotional || isScrolled ? "0.25rem" : "0.5rem",
       }}
     >
       <div
@@ -145,8 +149,8 @@ export function Header() {
               alt="Calvinist Parrot"
               className="transition-all duration-700 ease-in-out @max-[18rem]:max-h-[44px] @max-[18rem]:max-w-[44px]"
               style={{
-                width: isScrolled ? "1.5rem" : "3rem",
-                height: isScrolled ? "1.5rem" : "3rem",
+                width: logoSize,
+                height: logoSize,
               }}
               width={50}
               height={50}
