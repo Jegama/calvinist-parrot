@@ -450,7 +450,7 @@ describe("chat interaction rendering", () => {
     expect(reader.scrollTop).toBe(2468);
   });
 
-  it.each(["none", "code", "cross-block"])("anchors the visible paragraph after clipped code (selection %s)", async selection => {
+  it.each(["none", "code", "cross-block"])("preserves reading inside and after clipped code (selection %s)", async selection => {
     let resize!: () => void;
     vi.stubGlobal("ResizeObserver", class {
       constructor(callback: () => void) { resize = callback; }
@@ -464,20 +464,23 @@ describe("chat interaction rendering", () => {
     await act(async () => { root.render(<ChatPageWithHeader />); });
     const reader = container.querySelector<HTMLElement>('[aria-label="Conversation messages"]')!;
     const code = reader.querySelector("pre code")!.firstChild!;
+    const block = code.parentElement!.closest("pre")!;
     const paragraph = reader.querySelector("[data-message-text] p")!.firstChild!;
+    let blockTop = 0;
     let paragraphTop = 1010;
     Object.defineProperties(reader, { clientHeight: { value: 300 }, scrollHeight: { value: 3000 } });
     reader.nextElementSibling!.getBoundingClientRect = () => new DOMRect(0, 244, 200, 44);
-    code.parentElement!.closest("pre")!.getBoundingClientRect = () => new DOMRect(0, -reader.scrollTop, 400, 500);
+    block.getBoundingClientRect = () => new DOMRect(0, blockTop - reader.scrollTop, 400, 500);
     const createRange = document.createRange.bind(document);
     const ranges = vi.spyOn(document, "createRange").mockImplementation(() => {
       const range = createRange();
       const rect = () => {
         if (range.startContainer === paragraph) return new DOMRect(0, paragraphTop - reader.scrollTop, 200, 20);
         if (range.startContainer !== code) return new DOMRect(0, -100, 100, 20);
-        if (range.endContainer === paragraph) return new DOMRect(0, 1020 - reader.scrollTop, 200, 1200);
         const row = Math.floor(range.startOffset / 2);
-        return new DOMRect(0, row * 20 - reader.scrollTop, 200, (Math.ceil(range.endOffset / 2) - row) * 20);
+        const y = blockTop + row * 20 - block.scrollTop - reader.scrollTop;
+        if (range.endContainer === paragraph) return new DOMRect(0, y, 200, 1200);
+        return new DOMRect(0, y, 200, (Math.ceil(range.endOffset / 2) - row) * 20);
       };
       range.getBoundingClientRect = rect;
       range.getClientRects = () => [rect()] as unknown as DOMRectList;
@@ -503,6 +506,22 @@ describe("chat interaction rendering", () => {
       await act(async () => resize());
       expect(reader.scrollTop).toBe(770);
       expect(window.getSelection()!.toString()).toBe(retained);
+      // Bring the selected row into view at +95px, then scroll only the
+      // nested block. Neither a new token below it nor reflow above it
+      // should move the block or change which code rows are visible.
+      await act(async () => {
+        reader.scrollTop = 85;
+        block.scrollTop = 840;
+        reader.dispatchEvent(new Event("scroll"));
+      });
+      block.scrollTop += 760;
+      for (const top of [0, 220, 0]) {
+        blockTop = top;
+        await act(async () => resize());
+        expect(block.getBoundingClientRect().top).toBe(-85);
+        expect(block.scrollTop).toBe(1600);
+        expect(window.getSelection()!.toString()).toBe(retained);
+      }
     } finally {
       window.getSelection()!.removeAllRanges();
       ranges.mockRestore();

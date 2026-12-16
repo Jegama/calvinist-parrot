@@ -59,11 +59,13 @@ function passageAt(turn: HTMLElement, line: number) {
 // live Range. Keep source panels and other messages outside this count.
 function textAnchor(range: Range, turn: HTMLElement, top: number) {
   const body = range.startContainer.parentElement?.closest("[data-message-text]") ?? turn;
+  const block = range.startContainer.parentElement?.closest("pre");
   const prefix = document.createRange();
   prefix.selectNodeContents(body);
   prefix.setEnd(range.startContainer, range.startOffset);
   return {
     body,
+    code: block && { block, offset: block.getBoundingClientRect().top - top, scrollTop: block.scrollTop },
     character: prefix.toString().length,
     offset: range.getBoundingClientRect().top - top,
   };
@@ -101,6 +103,13 @@ function restore(container: HTMLElement, anchor: Anchor) {
   if (!anchor || !container.contains(anchor.turn)) return;
   const { line, turn, turnOffset } = anchor;
   const top = container.getBoundingClientRect().top;
+  // Scrolling code changes its visible rows independently of the transcript.
+  // Keep the block in place unless a selection still identifies a visible row.
+  const code = line?.code;
+  if (code && container.contains(code.block) && (!anchor.selected || code.block.scrollTop !== code.scrollTop)) {
+    container.scrollTop += code.block.getBoundingClientRect().top - top - code.offset;
+    return;
+  }
   if (line && container.contains(line.body)) {
     let character = line.character;
     const walker = document.createTreeWalker(line.body, NodeFilter.SHOW_TEXT);
