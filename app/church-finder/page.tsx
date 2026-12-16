@@ -60,7 +60,7 @@ function ChurchFinderClient() {
   const selectedChurchId = useSearchParams().get("church");
   const detailOpen = !!selectedChurchId;
 
-  // Ref cleanup runs before React removes Retry and the browser loses focus.
+  // Ref cleanup runs before React removes Retry or Reset filters and focus is lost.
   const keepDirectoryFocus = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return;
     return () => {
@@ -358,7 +358,7 @@ function ChurchFinderClient() {
                 </Button>
               )}
               {empty && hasFilters && (
-                <Button type="button" className="min-h-11" variant="outline" onClick={handleResetFilters}>
+                <Button ref={keepDirectoryFocus} type="button" className="min-h-11" variant="outline" onClick={handleResetFilters}>
                   Reset filters
                 </Button>
               )}

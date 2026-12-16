@@ -73,6 +73,22 @@ function actionLabel(item?: Submission) {
   return item.status === "offline" ? "View status" : "View progress";
 }
 
+// A city refresh or reconnect can remove a link or recovery button while
+// someone is still on it. Keep focus local to the surviving row or card.
+function keepActionFocus(control: HTMLElement | null) {
+  if (!control) return;
+  return () => {
+    if (document.activeElement !== control) return;
+    const target = control.closest("li")?.querySelector("button") ?? control.closest<HTMLElement>('[role="group"]');
+    target?.focus({ preventScroll: true });
+  };
+}
+
+function rowInView(row: HTMLLIElement) {
+  const bounds = row.getBoundingClientRect();
+  return bounds.bottom > 0 && bounds.top < window.innerHeight;
+}
+
 function CandidateError({ item }: { item: Submission }) {
   useLayoutEffect(() => {
     const action = document.getElementById("church-retry-" + item.domain);
@@ -81,8 +97,7 @@ function CandidateError({ item }: { item: Submission }) {
     if (!row) return;
     // Inserting the message can push Retry past the edge. Leave the reader
     // alone if they already scrolled away while the check was running.
-    const bounds = row.getBoundingClientRect();
-    if (bounds.bottom > 0 && bounds.top < window.innerHeight) {
+    if (rowInView(row)) {
       row.scrollIntoView({ block: "nearest" });
     }
   }, [item.domain]);
@@ -191,6 +206,16 @@ function DiscoveryForm({
   const [viewedChecks, setViewedChecks] = useState<string[]>([]);
   const websiteInput = useRef<HTMLInputElement>(null);
   const cityInput = useRef<HTMLInputElement>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const keepSearchFocus = useCallback((row: HTMLLIElement | null) => {
+    if (!row) return;
+    return () => {
+      if (!row.contains(document.activeElement)) return;
+      // Search may be several screens above a removed result. Reveal it
+      // unless the reader has already scrolled away from that result.
+      searchButton.current?.focus({ preventScroll: !rowInView(row) });
+    };
+  }, []);
   const resumeButton = useRef<HTMLButtonElement>(null);
   const focusForm = useRef(false);
   const focusDomain = useRef<string | null>(null);
@@ -425,6 +450,7 @@ function DiscoveryForm({
               aria-label="State name"
             />
             <Button
+              ref={searchButton}
               type="button"
               onClick={() => { if (!discovery.searching) discovery.search(); }}
               className="min-h-11"
@@ -492,6 +518,7 @@ function DiscoveryForm({
                   return (
                     <li
                       key={result.id}
+                      ref={keepSearchFocus}
                       className="flex scroll-mt-[calc(var(--app-header-height)+0.5rem)] scroll-mb-2 flex-col items-start justify-between gap-3 rounded-md border border-border bg-card p-3 shadow-xs sm:flex-row"
                     >
                       <div className="w-full min-w-0 flex-1 [overflow-wrap:anywhere]">
@@ -505,6 +532,7 @@ function DiscoveryForm({
                         )}
                         {result.website ? (
                           <a
+                            ref={keepActionFocus}
                             href={result.website}
                             target="_blank"
                             rel="noopener noreferrer"
@@ -529,7 +557,7 @@ function DiscoveryForm({
                           {label}
                         </Button>
                         {error && !shared && error.status !== "offline" && (
-                          <Button type="button" className="min-h-11" variant="ghost" onClick={() => {
+                          <Button ref={keepActionFocus} type="button" className="min-h-11" variant="ghost" onClick={() => {
                             document.getElementById("church-retry-" + error.domain)?.focus();
                             discovery.dismiss(error);
                           }}>
@@ -714,7 +742,7 @@ function DiscoveryForm({
               </Button>
             )}
             {(item.status === "offline" || item.status === "retry" || item.status === "failed") && (
-              <Button type="button" className="min-h-11" aria-describedby={"church-status-" + item.domain} onClick={() => {
+              <Button ref={keepActionFocus} type="button" className="min-h-11" aria-describedby={"church-status-" + item.domain} onClick={() => {
                 focusDomain.current = item.domain;
                 discovery.retry(item);
               }}>

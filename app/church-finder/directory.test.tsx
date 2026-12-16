@@ -197,6 +197,25 @@ it("offers reset on successful zero matches and does not present a failed refres
   expect(city().value).toBe("");
 });
 
+it.each(["reset", "refresh"])("keeps focus in the directory when %s removes the inline Reset filters action", async action => {
+  directory.mockResolvedValueOnce(result(1)).mockResolvedValueOnce(result(0)).mockResolvedValueOnce(result(1));
+  await render();
+  await shows("Chapel 1");
+  await filter("Harbor");
+  await shows("No churches match your filters.");
+  const results = host.querySelector<HTMLElement>('section[aria-label="Church directory results"]')!;
+  const reset = results.querySelector("button")!;
+  expect(reset.textContent).toBe("Reset filters");
+  reset.focus();
+  expect(document.activeElement).toBe(reset);
+  if (action === "reset") await act(async () => reset.click());
+  else await refresh();
+  await shows("Chapel 1");
+  expect(reset.isConnected).toBe(false);
+  expect(document.activeElement).toBe(results);
+  expect(city().value).toBe(action === "reset" ? "" : "Harbor");
+});
+
 it("ignores a late failure for a different filter", async () => {
   const previous = Promise.withResolvers<Response>();
   directory.mockReturnValueOnce(previous.promise).mockResolvedValueOnce(result(2));

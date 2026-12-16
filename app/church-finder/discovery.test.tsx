@@ -335,6 +335,31 @@ it.each(["failed", "offline"])("keeps View progress focused and its first action
   expect(field().value).toBe("https://");
 });
 
+it.each(["pending", "saved", "moved"])("keeps focus when automatic recovery removes Check again (%s)", async outcome => {
+  await click("Add a church to our directory");
+  await type("Harbor", "City name");
+  await click("Search");
+  await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
+  const delayed = Promise.withResolvers<Response>();
+  submit.mockResolvedValueOnce(acceptance());
+  progress.mockReturnValueOnce(delayed.promise);
+  await click("Evaluate");
+  await click("View progress");
+  const card = document.getElementById("church-check-grace.example")!;
+  await act(async () => delayed.reject(new Error("Offline")));
+  const reconnect = button("Check again")!;
+  expect(card.contains(reconnect)).toBe(true);
+  await act(async () => reconnect.focus());
+  if (outcome === "moved") field().focus();
+  progress.mockResolvedValueOnce(outcome === "pending" ? stage("reading")
+    : Response.json({ ...operation, status: "saved", churchId: listing.id }));
+  await act(async () => { window.dispatchEvent(new Event("online")); });
+  expect(reconnect.isConnected).toBe(false);
+  expect(card.textContent).toContain(outcome === "pending" ? "Reading the church website" : "View church");
+  expect(document.activeElement).toBe(outcome === "moved" ? field() : card);
+  expect(submit).toHaveBeenCalledOnce();
+});
+
 it("retains separately visited cards across folding and drops only the replaced or dismissed check", async () => {
   search.mockResolvedValueOnce(Response.json([
     candidate, { ...candidate, website: next, id: "second" }, { ...candidate, website: site + "other", id: "third" },
@@ -392,6 +417,41 @@ it("does not pull a reader back after scrolling away from a still-focused candid
   expect(action.textContent).toBe("Try again");
   expect(row.scrollIntoView).not.toHaveBeenCalled();
   expect(document.activeElement).toBe(action);
+});
+
+it.each(["dismiss", "website", "row", "scrolled", "moved"])("keeps focus when a city refresh removes a candidate control (%s)", async target => {
+  await click("Add a church to our directory");
+  await type("Harbor", "City name");
+  await click("Search");
+  await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
+  const action = button("Evaluate")!;
+  const row = action.closest("li")!;
+  if (target === "dismiss") {
+    submit.mockRejectedValueOnce(new Error("Lost reply"));
+    await click("Evaluate");
+    check.mockResolvedValueOnce(Response.json(found));
+  }
+  const delayed = Promise.withResolvers<Response>();
+  search.mockReturnValueOnce(delayed.promise);
+  const focusSearch = vi.spyOn(button("Search")!, "focus");
+  await click("Search");
+  const control = target === "dismiss" ? row.querySelectorAll("button")[1] :
+    target === "website" ? row.querySelector("a")! : action;
+  control.focus();
+  expect(document.activeElement).toBe(control);
+  if (target === "moved") field().focus();
+  const scrolled = target === "scrolled";
+  vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, scrolled ? 1850 : 200, 300, 150));
+  const results = target === "dismiss" ? [candidate] : target === "website" ? [{ ...candidate, website: null }] : [];
+  await act(async () => delayed.resolve(Response.json(results)));
+  await vi.waitFor(() => expect(control.isConnected).toBe(false));
+  if (target === "row" || scrolled) {
+    expect(document.activeElement).toBe(button("Search"));
+    expect(focusSearch).toHaveBeenCalledExactlyOnceWith({ preventScroll: scrolled });
+  } else {
+    expect(document.activeElement).toBe(target === "moved" ? field() : action);
+    expect(focusSearch).not.toHaveBeenCalled();
+  }
 });
 
 it("clears only an exact failed website when a refreshed city result confirms its listing", async () => {
