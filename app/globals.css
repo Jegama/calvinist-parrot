@@ -456,42 +456,40 @@
 
   /*
    * Status utilities
-   * Centralized, brand-aligned color treatments for status chips and alerts
+   * Keep the status tint on fills and borders. Use foreground ink for small
+   * labels so they stay readable on the tinted surface in both themes.
    */
   .status--confessional {
     background-color: hsl(var(--primary) / 0.15) !important;
     border: 1px solid hsl(var(--primary) / 0.30) !important;
-    color: hsl(var(--primary)) !important;
+    color: hsl(var(--foreground)) !important;
   }
 
   .dark .status--confessional {
     background-color: hsl(var(--primary) / 0.10) !important;
     border: 1px solid hsl(var(--primary) / 0.20) !important;
-    color: hsl(var(--primary)) !important;
   }
 
   .status--recommended {
     background-color: hsl(var(--success) / 0.15) !important;
     border: 1px solid hsl(var(--success) / 0.30) !important;
-    color: hsl(var(--success)) !important;
+    color: hsl(var(--foreground)) !important;
   }
 
   .dark .status--recommended {
     background-color: hsl(var(--success) / 0.12) !important;
     border: 1px solid hsl(var(--success) / 0.25) !important;
-    color: hsl(var(--success)) !important;
   }
 
   .status--info {
     background-color: hsl(var(--info) / 0.15) !important;
     border: 1px solid hsl(var(--info) / 0.30) !important;
-    color: hsl(var(--info)) !important;
+    color: hsl(var(--foreground)) !important;
   }
 
   .dark .status--info {
     background-color: hsl(var(--info) / 0.12) !important;
     border: 1px solid hsl(var(--info) / 0.25) !important;
-    color: hsl(var(--info)) !important;
   }
 
   .status--warning {
@@ -510,13 +508,12 @@
   .status--danger {
     background-color: hsl(var(--destructive) / 0.12) !important;
     border: 1px solid hsl(var(--destructive) / 0.40) !important;
-    color: hsl(var(--destructive)) !important;
+    color: hsl(var(--foreground)) !important;
   }
 
   .dark .status--danger {
     background-color: hsl(var(--destructive) / 0.15) !important;
     border: 1px solid hsl(var(--destructive) / 0.45) !important;
-    color: hsl(var(--destructive)) !important;
   }
 
   /* Optional text-only helpers (for icons/titles in alerts) */
@@ -555,26 +552,24 @@
   .badge--red-flag {
     background-color: hsl(var(--destructive) / 0.1) !important;
     border: 1px solid hsl(var(--destructive) / 0.4) !important;
-    color: hsl(var(--destructive)) !important;
+    color: hsl(var(--foreground)) !important;
     border-radius: 9999px !important;
   }
 
   .dark .badge--red-flag {
     background-color: hsl(var(--destructive) / 0.15) !important;
     border: 1px solid hsl(var(--destructive) / 0.45) !important;
-    color: hsl(var(--destructive)) !important;
   }
 
   .badge--info {
     background-color: hsl(var(--info) / 0.1) !important;
     border: 1px solid hsl(var(--info) / 0.4) !important;
-    color: hsl(var(--info)) !important;
+    color: hsl(var(--foreground)) !important;
     border-radius: 9999px !important;
   }
 
   .dark .badge--info {
     background-color: hsl(var(--info) / 0.15) !important;
     border: 1px solid hsl(var(--info) / 0.45) !important;
-    color: hsl(var(--info)) !important;
   }
 }

@@ -20,7 +20,7 @@ it("counts the rendered church and explicit detail selection once across prefetc
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   window.history.replaceState({ existingState: 42 }, "", "/church-finder");
   const items = Array.from({ length: 11 }, (_, index) => ({
-    id: String(index), name: `Church ${index}`, serviceTimes: [], badges: [], denomination: {},
+    id: String(index), name: `Church ${index}`, website: `https://church${index}.example/`, serviceTimes: [], badges: [], denomination: {},
   }));
   const receipts = new Map<string, Set<string>>();
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -43,7 +43,7 @@ it("counts the rendered church and explicit detail selection once across prefetc
   document.body.append(host);
   const root = createRoot(host);
   const ui = <QueryClientProvider client={client}><ChurchFinderPage /></QueryClientProvider>;
-  const selectChurch = () => Array.from(host.querySelectorAll("div")).find(el => el.textContent === "Church 10")!.click();
+  const selectChurch = () => host.querySelector<HTMLAnchorElement>('a[href="/church-finder?church=10"]')!.click();
   const next = () => host.querySelector<HTMLButtonElement>('[aria-label="Go to next page"]')!.click();
   try {
     // Loading a record into the cache never emits a web engagement step.
@@ -59,7 +59,15 @@ it("counts the rendered church and explicit detail selection once across prefetc
     elapsed.mockRestore();
     expect(window.history.state.existingState).toBe(42);
     expect(receipts.get("detail_opened")).toEqual(flows);
-    await act(async () => Array.from(host.querySelectorAll("button")).find(b => b.textContent === "Close Church 10")!.click());
+    expect(window.location.search).toBe("?church=10");
+    await act(async () => {
+      const closed = new Promise(resolve => window.addEventListener("popstate", resolve, { once: true }));
+      Array.from(host.querySelectorAll("button")).find(b => b.textContent === "Close Church 10")!.click();
+      await closed;
+    });
+    expect(window.location.search).toBe("");
+    expect(window.history.state.existingState).toBe(42);
+    expect(host.querySelector("a[href='/church-finder?church=10']")).not.toBeNull();
     await act(async () => selectChurch());
     expect(receipts.get("detail_opened")?.size).toBe(1);
     // A refreshed/shared detail URL restores the dialog with no explicit click.
@@ -68,7 +76,10 @@ it("counts the rendered church and explicit detail selection once across prefetc
     await act(async () => root.render(ui));
     expect(host.textContent).toContain("Close Church 10");
     expect(receipts.size).toBe(0);
+    const back = vi.spyOn(window.history, "back");
     await act(async () => Array.from(host.querySelectorAll("button")).find(b => b.textContent === "Close Church 10")!.click());
+    expect(back).not.toHaveBeenCalled();
+    expect(window.location.search).toBe("");
     // Next normally re-renders useSearchParams on the URL change.
     await act(async () => root.render(<QueryClientProvider client={client}><ChurchFinderPage /></QueryClientProvider>));
     expect(receipts.get("results_viewed")).toEqual(flows);

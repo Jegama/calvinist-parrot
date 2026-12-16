@@ -1,14 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useChurchNavigation } from "./use-church-navigation";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ChurchDetail, ChurchListItem } from "@/types/church";
 import { Button } from "@/components/ui/button";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Input } from "@/components/ui/input";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { ChevronDown, Info } from "lucide-react";
+import { ChevronDown, Plus, Search, X } from "lucide-react";
+import { DEFAULT_STATUS, DirectorySummary } from "./components/directory-summary";
 import { ChurchDetailDialog } from "./components/church-detail-dialog";
 import { ChurchDiscoveryPanel } from "./components/church-discovery-panel";
 import { ChurchFiltersBar } from "./components/church-filters";
@@ -29,35 +30,24 @@ const DEFAULT_FILTERS: ChurchFilters = {
   city: null,
   denomination: null,
   confessional: null,
-  status: "exclude_red_flag_and_limited", // Exclude non-endorsed and limited info churches by default
+  status: DEFAULT_STATUS,
 };
-
-// Dialog navigation stays in this history entry, including its anonymous view ID.
-function setChurchInUrl(id: string | null) {
-  const url = new URL(window.location.href);
-  if (id) url.searchParams.set("church", id);
-  else url.searchParams.delete("church");
-  // Next restores its router metadata for native history changes. Passing its
-  // private marker here would label this as an internal update and skip useSearchParams.
-  const state = { ...window.history.state };
-  delete state.__NA;
-  window.history.replaceState(state, "", url);
-}
 
 function ChurchFinderClient() {
   const [filters, setFilters] = useState<ChurchFilters>(DEFAULT_FILTERS);
   const [requestedPage, setListPage] = useState(1);
   const [viewMode, setViewMode] = useState<ViewMode>("list");
-  const [explicitSelection, setExplicitSelection] = useState<string | null>(null);
   const [deletedChurch, setDeletedChurch] = useState<string | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
   const filtersContainerRef = useRef<HTMLDivElement | null>(null);
   const directoryRef = useRef<HTMLElement | null>(null);
-  const discoveryRef = useRef<HTMLDivElement | null>(null);
-  const discoveryTrigger = useRef<HTMLButtonElement | null>(null);
+  const addTrigger = useRef<HTMLButtonElement>(null);
+  const addHeading = useRef<HTMLHeadingElement>(null);
+  const focusHeading = useRef(false);
   const [mapHeight, setMapHeight] = useState<number | null>(null);
-  const selectedChurchId = useSearchParams().get("church");
+  const { selectedChurchId, explicitSelection, openListing, openDiscoveredChurch, closeDetail, restoreFocus } =
+    useChurchNavigation(directoryRef, addTrigger);
   const detailOpen = !!selectedChurchId;
 
   // Ref cleanup runs before React removes Retry or Reset filters and focus is lost.
@@ -68,14 +58,22 @@ function ChurchFinderClient() {
     };
   }, []);
 
-  const handleScrollToDiscovery = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    setDiscoveryOpen(true);
-    // Slight delay to ensure the collapsible has started opening before scrolling
-    setTimeout(() => {
-      discoveryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }, 100);
-  }, []);
+  const toggleDiscovery = (open: boolean) => {
+    focusHeading.current = open;
+    setDiscoveryOpen(open);
+    if (!open) addTrigger.current?.focus();
+  };
+
+  useLayoutEffect(() => {
+    if (!discoveryOpen || !focusHeading.current) return;
+    focusHeading.current = false;
+    const heading = addHeading.current;
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView?.({
+      behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+      block: "nearest",
+    });
+  }, [discoveryOpen]);
 
   const updateMapHeight = useCallback((next: number) => {
     if (!Number.isFinite(next) || next <= 0) {
@@ -129,7 +127,7 @@ function ChurchFinderClient() {
       filters.city ?? "",
       filters.denomination ?? "",
       filters.confessional ?? "all",
-      filters.status ?? "exclude_red_flag_and_limited",
+      filters.status ?? DEFAULT_STATUS,
     ],
     [filters.state, filters.city, filters.denomination, filters.confessional, filters.status]
   );
@@ -158,11 +156,6 @@ function ChurchFinderClient() {
     staleTime: 1000 * 60 * 60, // 1 hour - evaluations don't change often
     gcTime: 1000 * 60 * 60 * 24, // Keep in cache for 24 hours
   });
-
-  const handleSelect = (church: ChurchListItem) => {
-    setExplicitSelection(church.id);
-    setChurchInUrl(church.id);
-  };
 
   const handleFiltersChange = useCallback(
     (next: ChurchFilters | ((prev: ChurchFilters) => ChurchFilters)) => {
@@ -207,12 +200,6 @@ function ChurchFinderClient() {
     void queryClient.invalidateQueries({ queryKey: ["churches"], refetchType: "active" });
   };
 
-  const handleChurchView = (id: string, trigger: HTMLButtonElement) => {
-    discoveryTrigger.current = trigger;
-    setExplicitSelection(id);
-    setChurchInUrl(id);
-  };
-
   const handleChurchUpdated = useCallback(
     (church: ChurchDetail) => {
       // Update the cache with the re-evaluated church
@@ -236,8 +223,8 @@ function ChurchFinderClient() {
 
   // Shared links to missing churches return to the directory.
   useEffect(() => {
-    if (selectedChurchId && detailQuery.isError) setChurchInUrl(null);
-  }, [selectedChurchId, detailQuery.isError]);
+    if (selectedChurchId && detailQuery.isError) closeDetail();
+  }, [selectedChurchId, detailQuery.isError, closeDetail]);
 
   const churches = churchQuery.data?.items ?? EMPTY_CHURCHES;
   const hasResults = churches.length > 0;
@@ -275,52 +262,79 @@ function ChurchFinderClient() {
 
   return (
     <div className="container mx-auto px-4 py-8 max-w-7xl">
-      <header className="mb-8">
-        <h1 className="text-3xl font-serif font-bold text-foreground mb-2">Church Finder</h1>
-        <p className="text-muted-foreground mb-4">
-          We&apos;re building a community-maintained directory to help believers find churches anchored in the Gospel
-          and the essentials of the faith. Filter by location and denominational distinctives, and contribute by{" "}
-          <button
-            onClick={handleScrollToDiscovery}
-            className="text-primary font-medium underline underline-offset-4 hover:text-primary/80 focus:outline-hidden focus:ring-2 focus:ring-primary focus:ring-offset-2 rounded-sm"
-          >
-            adding churches
-          </button>{" "}
-          so others can benefit.
+      <header className="mb-6 space-y-2">
+        <h1 className="text-3xl font-serif font-bold text-foreground">Church Finder</h1>
+        <p className="max-w-prose text-foreground/80">
+          Find a church by city, state or denomination. We evaluate what churches publish about their beliefs.
+          {" "}If you spot a mistake,{" "}
+          <a className="underline underline-offset-4" href="mailto:contact@calvinistparrotministries.org">let us know</a>.
         </p>
-        <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 mb-4">
-          <Button variant="outline" asChild className="w-full sm:w-auto">
-            <Link href="/doctrinal-statement">View Our Doctrinal Statement</Link>
-          </Button>
-          <Button variant="outline" asChild className="w-full sm:w-auto">
-            <Link href="/church-finder/guide">How evaluations work</Link>
-          </Button>
+        <div className="flex flex-wrap gap-x-5 text-sm font-medium">
+          <Link className="inline-flex min-h-11 items-center underline underline-offset-4" href="/church-finder/guide">How evaluations work</Link>
+          <Link className="inline-flex min-h-11 items-center underline underline-offset-4" href="/doctrinal-statement">View our doctrinal statement</Link>
         </div>
-        <Alert className="bg-card border-border shadow-xs">
-          <Info className="h-4 w-4 text-primary" />
-          <AlertTitle className="text-foreground font-semibold">How these evaluations work</AlertTitle>
-          <AlertDescription className="text-foreground/80">
-            We summarize what a church states on its website—nothing more. If something isn&apos;t clearly written
-            online, we can&apos;t infer their position. If you see an error,{" "}
-            <a
-              href="mailto:contact@calvinistparrotministries.org"
-              className="text-primary underline underline-offset-2 hover:no-underline"
-            >
-              email us
-            </a>{" "}
-            with the page link and what needs correction.
-          </AlertDescription>
-        </Alert>
       </header>
 
+      <Collapsible open={discoveryOpen} onOpenChange={toggleDiscovery} className="mb-5">
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="min-w-36 flex-1 text-sm font-medium" htmlFor="city-filter">
+            Search by city
+            <span className="relative mt-1.5 block">
+              <Search aria-hidden="true" className="pointer-events-none absolute top-3.5 left-3 size-4 text-foreground/80" />
+              <Input
+                id="city-filter"
+                type="search"
+                className="h-11 pl-9"
+                placeholder="e.g., Houston"
+                value={filters.city ?? ""}
+                onChange={event => {
+                  const city = event.target.value || null;
+                  handleFiltersChange(prev => ({ ...prev, city }));
+                }}
+              />
+            </span>
+          </label>
+          <CollapsibleTrigger asChild>
+            <Button ref={addTrigger} type="button" className="min-h-11 scroll-mt-24">
+              <Plus aria-hidden="true" /> Add a church
+            </Button>
+          </CollapsibleTrigger>
+        </div>
+        <div
+          className="mt-3"
+          onKeyDown={event => {
+            if (discoveryOpen && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              toggleDiscovery(false);
+            }
+          }}
+        >
+          {discoveryOpen && (
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <Button type="button" variant="outline" className="order-last min-h-11" onClick={() => toggleDiscovery(false)}>
+                <X aria-hidden="true" /> Close
+              </Button>
+              <h2 ref={addHeading} tabIndex={-1} className="scroll-mt-24 scroll-mb-36 text-2xl font-serif font-semibold">Add a church</h2>
+            </div>
+          )}
+          <ChurchDiscoveryPanel
+            expanded={discoveryOpen}
+            missingId={detailQuery.error instanceof ChurchNotFound ? selectedChurchId : deletedChurch}
+            onChurchCreated={handleChurchCreated}
+            onChurchView={openDiscoveredChurch}
+            onExpand={() => setDiscoveryOpen(true)}
+          />
+        </div>
+      </Collapsible>
+
       {/* Main content grid: List on left, Filters on right (desktop) */}
-      <div className="grid gap-6 lg:grid-cols-[1fr_320px] lg:items-start">
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
         <div className="space-y-4">
           {/* Filters shown between discovery and list on mobile */}
           <div className="lg:hidden">
             <Collapsible open={filtersOpen} onOpenChange={setFiltersOpen}>
               <CollapsibleTrigger asChild>
-                <Button variant="outline" className="w-full flex items-center justify-between">
+                <Button variant="outline" className="flex min-h-11 w-full items-center justify-between">
                   <span className="font-semibold">Filter churches</span>
                   <ChevronDown className={`h-4 w-4 transition-transform ${filtersOpen ? "rotate-180" : ""}`} />
                 </Button>
@@ -339,6 +353,12 @@ function ChurchFinderClient() {
             </Collapsible>
           </div>
 
+          <DirectorySummary
+            count={empty || hasResults ? churches.length : undefined}
+            filters={filters}
+            onFiltersChange={handleFiltersChange}
+            onReset={handleResetFilters}
+          />
           <section ref={directoryRef} aria-label="Church directory results" tabIndex={-1} className="space-y-4 rounded-lg">
             <div className={notice ? "flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card p-4 text-sm text-card-foreground" : "sr-only"}>
               <p id="church-directory-notice" aria-live="polite" aria-atomic="true">{notice}</p>
@@ -373,10 +393,10 @@ function ChurchFinderClient() {
                   total={churches.length}
                   loading={churchQuery.isFetching}
                   onPageChange={handlePageChange}
-                  onSelect={handleSelect}
+                  onSelect={openListing}
                 />
               ) : (
-                <ChurchMap showingResults={!detailOpen} churches={churches} onSelect={handleSelect} height={mapHeight} />
+                <ChurchMap showingResults={!detailOpen} churches={churches} onSelect={openListing} height={mapHeight} />
               )
             )}
           </section>
@@ -396,48 +416,14 @@ function ChurchFinderClient() {
         </div>
       </div>
 
-      {/* Discovery Panel - moved to bottom for crowd-sourced contribution */}
-      <div className="mt-8" ref={discoveryRef}>
-        <Collapsible open={discoveryOpen} onOpenChange={setDiscoveryOpen} className="lg:open">
-          <CollapsibleTrigger asChild className="lg:hidden">
-            <Button variant="outline" className="w-full flex items-center justify-between mb-4">
-              <span className="font-semibold">Add a church to our directory</span>
-              <ChevronDown className={`h-4 w-4 transition-transform ${discoveryOpen ? "rotate-180" : ""}`} />
-            </Button>
-          </CollapsibleTrigger>
-          <ChurchDiscoveryPanel
-            missingId={detailQuery.error instanceof ChurchNotFound ? selectedChurchId : deletedChurch}
-            onChurchCreated={handleChurchCreated}
-            onChurchView={handleChurchView}
-            onExpand={() => setDiscoveryOpen(true)}
-          />
-        </Collapsible>
-      </div>
-
       {detailOpen && explicitSelection && detailQuery.data?.id === explicitSelection && (
         <ChurchObservation step="detail_opened" />
       )}
       <ChurchDetailDialog
         open={detailOpen}
-        onOpenChange={(open) => {
-          if (!open) {
-            setExplicitSelection(null);
-            setChurchInUrl(null);
-          }
-        }}
+        onOpenChange={open => { if (!open) closeDetail(); }}
         church={detailQuery.data ?? null}
-        onCloseAutoFocus={event => {
-          const trigger = discoveryTrigger.current;
-          discoveryTrigger.current = null;
-          if (!trigger) return;
-          event.preventDefault();
-          trigger.focus();
-          // A deletion or a narrower layout can remove or hide the trigger.
-          if (document.activeElement !== trigger) {
-            const fallback = discoveryRef.current?.querySelectorAll<HTMLElement>("button, input");
-            Array.from(fallback ?? []).find(el => el.getClientRects().length && !el.matches(":disabled"))?.focus();
-          }
-        }}
+        onCloseAutoFocus={restoreFocus}
         onChurchUpdated={handleChurchUpdated}
         onChurchDeleted={handleChurchDeleted}
       />
@@ -452,9 +438,9 @@ export default function ChurchFinderPage() {
         <div className="container mx-auto px-4 py-8 max-w-7xl">
           <header className="mb-8">
             <h1 className="text-3xl font-bold text-foreground mb-2">Church Finder</h1>
-            <p className="text-muted-foreground">Loading…</p>
+            <p className="text-foreground/80">Loading…</p>
           </header>
-          <div className="rounded-lg border border-border bg-card shadow-xs p-6 text-center text-sm text-muted-foreground">
+          <div className="rounded-lg border border-border bg-card shadow-xs p-6 text-center text-sm text-foreground/80">
             Preparing church data…
           </div>
         </div>

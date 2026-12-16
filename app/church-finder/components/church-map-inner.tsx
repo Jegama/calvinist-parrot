@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
@@ -8,7 +8,7 @@ import { Marker, Popup, TileLayer } from "react-leaflet";
 
 import { cn } from "@/lib/utils";
 import { ChurchObservation } from "./church-observation";
-import type { ChurchListItem } from "@/types/church";
+import type { ChurchMapProps } from "./church-map";
 
 import styles from "./church-map.module.css";
 import { SafeMapContainer } from "./safe-map-container";
@@ -32,19 +32,24 @@ const DefaultIcon = L.icon({
 
 L.Marker.prototype.options.icon = DefaultIcon;
 
-type ChurchMapInnerProps = {
-  churches: ChurchListItem[];
-  onSelect: (church: ChurchListItem) => void;
-  showingResults: boolean;
-  height?: number | null;
-};
+// Leaflet places popups after all markers in tab order. Wait for React's
+// popup content to mount, then follow keyboard focus only if it hasn't moved.
+function focusPopup({ target, popup }: L.PopupEvent) {
+  const marker = (target as L.Marker).getElement();
+  if (marker !== document.activeElement) return;
+  requestAnimationFrame(() => {
+    if (marker === document.activeElement && popup.isOpen()) {
+      popup.getElement()?.querySelector<HTMLAnchorElement>("a[data-church-id]")?.focus({ preventScroll: true });
+    }
+  });
+}
 
-export function ChurchMapInner({ churches, onSelect, height, showingResults }: ChurchMapInnerProps) {
-  const mapRef = useRef<L.Map | null>(null);
+export function ChurchMapInner({ churches, onSelect, height, showingResults }: ChurchMapProps) {
+  const [map, setMap] = useState<L.Map | null>(null);
 
-  const markers = churches.filter(
+  const markers = useMemo(() => churches.filter(
     (church) => typeof church.latitude === "number" && typeof church.longitude === "number"
-  );
+  ), [churches]);
 
   const center = useMemo(() => {
     if (!markers.length) return DEFAULT_CENTER;
@@ -56,16 +61,7 @@ export function ChurchMapInner({ churches, onSelect, height, showingResults }: C
   const resolvedHeight = height && height > 0 ? Math.max(height, 420) : 420;
 
   useEffect(() => {
-    const map = mapRef.current;
-
-    if (!map) {
-      return;
-    }
-
-    if (markers.length === 0) {
-      map.setView(DEFAULT_CENTER, DEFAULT_ZOOM);
-      return;
-    }
+    if (!map || !markers.length) return;
 
     if (markers.length === 1) {
       const onlyMarker = markers[0];
@@ -76,11 +72,11 @@ export function ChurchMapInner({ churches, onSelect, height, showingResults }: C
     const bounds = L.latLngBounds(markers.map((church) => [church.latitude as number, church.longitude as number]));
 
     map.fitBounds(bounds.pad(0.2), { maxZoom: 11 });
-  }, [markers]);
+  }, [map, markers]);
 
   useEffect(() => {
-    mapRef.current?.invalidateSize();
-  }, [resolvedHeight]);
+    map?.invalidateSize();
+  }, [map, resolvedHeight]);
 
   return (
     <div
@@ -88,12 +84,12 @@ export function ChurchMapInner({ churches, onSelect, height, showingResults }: C
       style={{ height: resolvedHeight }}
     >
       {markers.length === 0 ? (
-        <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+        <div className="flex h-full items-center justify-center text-sm text-foreground/80">
           No map data available for this set of churches.
         </div>
       ) : (
         <SafeMapContainer
-          ref={mapRef}
+          ref={setMap}
           center={center}
           zoom={DEFAULT_ZOOM}
           className="h-full w-full"
@@ -105,25 +101,32 @@ export function ChurchMapInner({ churches, onSelect, height, showingResults }: C
             url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
           />
           {markers.map((church) => (
-            <Marker key={church.id} position={[church.latitude as number, church.longitude as number]}>
-              <Popup className="text-foreground">
-                <div className="space-y-0.1 text-sm">
-                  <div>
-                    <p className="font-semibold leading-tight text-foreground">{church.name}</p>
-                    <p className="text-[0.8rem] text-muted-foreground">
-                      {church.city && church.state
-                        ? `${church.city}, ${church.state}`
-                        : church.city ?? church.state ?? "Location unknown"}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="rounded-md bg-primary px-2.5 py-1 text-[0.9rem] font-medium text-primary-foreground transition-colors hover:bg-primary/90"
-                    onClick={() => onSelect(church)}
-                  >
+            <Marker
+              key={church.id}
+              alt={church.name}
+              position={[church.latitude as number, church.longitude as number]}
+              eventHandlers={{ popupopen: focusPopup }}
+            >
+              <Popup maxWidth={240} maxHeight={260}>
+                <a
+                  data-church-id={church.id}
+                  href={`/church-finder?church=${encodeURIComponent(church.id)}`}
+                  aria-haspopup="dialog"
+                  className="flex min-h-11 flex-col items-start gap-1 rounded-sm pr-5 text-sm [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  onClick={event => {
+                    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                    event.preventDefault();
+                    onSelect(church, event.currentTarget);
+                  }}
+                >
+                  <span className="font-semibold leading-tight text-foreground underline underline-offset-2">{church.name}</span>
+                  <span className="text-foreground/80">
+                    {[church.city, church.state].filter(Boolean).join(", ") || "Location unknown"}
+                  </span>
+                  <span className="font-medium text-primary dark:text-sky-300 underline underline-offset-2">
                     View details
-                  </button>
-                </div>
+                  </span>
+                </a>
               </Popup>
             </Marker>
           ))}

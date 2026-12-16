@@ -5,7 +5,7 @@ import { flushSync } from "react-dom";
 
 import { CollapsibleContent } from "@/components/ui/collapsible";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
@@ -28,6 +28,7 @@ type BulkReEvaluationProgress = {
 };
 
 type ChurchDiscoveryPanelProps = {
+  expanded?: boolean;
   missingId: string | null;
   onChurchCreated: (church?: ChurchDetail) => void;
   onChurchView: (id: string, trigger: HTMLButtonElement) => void;
@@ -197,7 +198,7 @@ export function ChurchDiscoveryPanel(props: ChurchDiscoveryPanelProps) {
 }
 
 function DiscoveryForm({
-  storageKey, missingId, onChurchCreated, onChurchView, onExpand,
+  storageKey, expanded = true, missingId, onChurchCreated, onChurchView, onExpand,
 }: ChurchDiscoveryPanelProps & { storageKey: string }) {
   const { user } = useAuth();
   const discovery = useChurchDiscovery(storageKey, missingId, onChurchCreated);
@@ -375,19 +376,17 @@ function DiscoveryForm({
   };
 
   const form = (
-    <Card className="border border-border bg-card shadow-xs">
-      <CardHeader>
-        <CardTitle className="text-xl font-semibold text-foreground">Discover and add churches</CardTitle>
-        <CardDescription>
-          Help grow the directory. Search by city, then evaluate a church by entering its website so others can benefit.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-6">
+    <Card className="min-w-0 border border-border bg-card shadow-xs">
+      <CardContent className="space-y-5 p-4 sm:p-6">
+        <p className="text-sm text-foreground/80">
+          Both options check the church’s website for its beliefs and any confession of faith it adopts.
+        </p>
         <section className="space-y-3">
-          <h3 className="text-lg font-semibold text-foreground">Evaluate a church by website</h3>
+          <h3 className="text-lg font-semibold text-foreground">I have the website</h3>
           <div className="flex flex-col gap-3 md:flex-row">
             <Input
               ref={websiteInput}
+              className="min-h-11 min-w-0"
               value={data.website}
               inputMode="url"
               autoCapitalize="none"
@@ -414,36 +413,26 @@ function DiscoveryForm({
               Enter a valid website, such as grace.example.
             </p>
           )}
-          <p className="text-xs text-muted-foreground">
-            We read what the church publishes on its website and summarize it with our evaluation pipeline. If a belief
-            is not stated online, we cannot infer it.
-          </p>
         </section>
 
         <Separator />
 
         <section className="space-y-3">
-          <h3 className="text-lg font-semibold text-foreground">Search by city</h3>
-          <p className="text-xs text-muted-foreground">
-            Very basic search to find churches in a city. If you want to contribute with a better search system,
-            consider{" "}
-            <a
-              href="https://github.com/Jegama/calvinist-parrot"
-              className="underline underline-offset-2 hover:no-underline"
-            >
-              taking a look at our GitHub repo
-            </a>
-            .
+          <h3 className="text-lg font-semibold text-foreground">Find by city</h3>
+          <p className="text-sm text-foreground/80">
+            Check the address and website before choosing a church to evaluate.
           </p>
           <div className="grid gap-3 md:grid-cols-[2fr_1fr_auto]">
             <Input
               ref={cityInput}
+              className="min-h-11 min-w-0"
               value={data.city}
               onChange={(event) => discovery.editLocation({ city: event.target.value })}
               placeholder="City (e.g., Houston)"
               aria-label="City name"
             />
             <Input
+              className="min-h-11 min-w-0"
               value={data.state}
               onChange={(event) => discovery.editLocation({ state: event.target.value })}
               placeholder="State (optional)"
@@ -485,8 +474,11 @@ function DiscoveryForm({
                 Found {data.results.length} {data.results.length === 1 ? "result" : "results"}
               </p>
               <ul className="space-y-3">
-                {data.results.some(item => item.churchId) && <ChurchObservation step="results_viewed" />}
-                {data.results.map((result) => {
+                {expanded && data.results.some(item => item.churchId) && <ChurchObservation step="results_viewed" />}
+                {data.results.map((result, index) => {
+                  const selected = data.selectedId === result.id;
+                  const description = "church-candidate-" + index;
+                  const address = result.displayName?.trim() || [result.city, result.state].filter(Boolean).join(", ");
                   const error = inlineErrors.get(result.id);
                   const shared = error && viewedChecks.includes(error.domain);
                   const previous = result.website ? submissionFor(result.website, result.churchId) : undefined;
@@ -519,30 +511,35 @@ function DiscoveryForm({
                     <li
                       key={result.id}
                       ref={keepSearchFocus}
-                      className="flex scroll-mt-[calc(var(--app-header-height)+0.5rem)] scroll-mb-2 flex-col items-start justify-between gap-3 rounded-md border border-border bg-card p-3 shadow-xs sm:flex-row"
+                      aria-current={selected || undefined}
+                      className="flex scroll-mt-[calc(var(--app-header-height)+0.5rem)] scroll-mb-2 flex-col items-start justify-between gap-3 rounded-md border border-border bg-card p-3 shadow-xs aria-[current=true]:border-primary sm:flex-row"
                     >
                       <div className="w-full min-w-0 flex-1 [overflow-wrap:anywhere]">
-                        <p className="font-medium text-foreground">{result.name}</p>
-                        {data.selectedId === result.id && <p className="text-xs font-medium">Selected church</p>}
-                        <p className="text-sm text-muted-foreground">
-                          {result.city || "Unknown city"}, {result.state || "Unknown state"}
-                        </p>
-                        {result.displayName && (
-                          <p className="text-xs text-muted-foreground mt-1 truncate">{result.displayName}</p>
-                        )}
-                        {result.website ? (
-                          <a
-                            ref={keepActionFocus}
-                            href={result.website}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-xs underline underline-offset-2 mt-1 inline-block"
-                          >
-                            {result.website}
-                          </a>
-                        ) : (
-                          <p className="mt-1">No website listed. Add the website if you know it.</p>
-                        )}
+                        <div id={description}>
+                          <p className="relative pr-6 font-medium text-foreground">
+                            {result.name}
+                            {selected && (
+                              <>
+                                <CheckCircle2 aria-hidden="true" className="absolute top-0.5 right-0 size-4 text-primary" />
+                                <span className="sr-only">Selected church</span>
+                              </>
+                            )}
+                          </p>
+                          <p className="mt-1 text-foreground/80">{address || "Address unavailable"}</p>
+                          {result.website ? (
+                            <a
+                              ref={keepActionFocus}
+                              href={result.website}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="mt-1 inline-block max-w-full underline underline-offset-2"
+                            >
+                              {result.website}
+                            </a>
+                          ) : (
+                            <p className="mt-1">No website listed. Add the website if you know it.</p>
+                          )}
+                        </div>
                         {error && <CandidateError item={error} />}
                       </div>
                       <div className="flex w-full shrink-0 flex-wrap gap-2 sm:w-auto">
@@ -550,7 +547,7 @@ function DiscoveryForm({
                           type="button"
                           variant="outline"
                           id={error && !shared ? "church-retry-" + error.domain : undefined}
-                          aria-describedby={error ? "church-error-" + error.domain : undefined}
+                          aria-describedby={error ? `church-error-${error.domain} ${description}` : description}
                           className="min-h-11 flex-1"
                           onClick={event => activate(event.currentTarget)}
                         >
@@ -658,7 +655,7 @@ function DiscoveryForm({
                       )}
                     </Button>
                     {isBulkReEvaluating && (
-                      <p className="text-xs text-muted-foreground">
+                      <p className="text-xs text-foreground/80">
                         Please keep this page open. This may take several minutes.
                       </p>
                     )}
@@ -670,7 +667,7 @@ function DiscoveryForm({
         )}
 
         <Separator />
-        <p className="text-xs text-muted-foreground">
+        <p className="text-xs text-foreground/80">
           Notice an error?{" "}
           <a
             href="mailto:contact@calvinistparrotministries.org"
@@ -714,7 +711,7 @@ function DiscoveryForm({
             }}
             className={`flex flex-wrap items-center gap-3 rounded-lg border bg-card p-4 text-sm text-foreground scroll-mt-24 ${
               item.candidateId && inlineErrors.get(item.candidateId) === item && !viewedChecks.includes(item.domain)
-                ? "lg:hidden [[data-state=open]_&]:hidden"
+                ? "[[data-state=open]_&]:hidden"
                 : ""
             }`}
           >
@@ -729,7 +726,7 @@ function DiscoveryForm({
               )}
               <p aria-hidden="true" className={item.status === "saved" ? "font-semibold" : undefined}>{statusMessage(item)}</p>
               {(item.status === "sending" || item.status === "checking" || item.status === "pending") && (
-                <p className="mt-1 text-sm text-muted-foreground">
+                <p className="mt-1 text-sm text-foreground/80">
                   {item.receipt && item.startedAt && !storageError
                     ? "You can return to Church Finder in this tab to check the result."
                     : "We’re still waiting for a result. Keep this page open."}
@@ -768,7 +765,7 @@ function DiscoveryForm({
           <Button type="button" className="min-h-11" variant="outline" onClick={() => finishResume(true)}>Discard draft</Button>
         </div>
       ) : (
-        <CollapsibleContent forceMount className="mt-4 max-lg:data-[state=closed]:hidden">
+        <CollapsibleContent forceMount className="mt-4 data-[state=closed]:hidden">
           {form}
         </CollapsibleContent>
       )}

@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.12.0 — December 16, 2026
+
+- Share a church listing and return to the same place in the directory. See active filters, open the add form beside city search and compare service times, addresses and evidence for a church’s beliefs. [#217](https://github.com/Jegama/calvinist-parrot/pull/217)
+
 ## 4.11.1 — December 16, 2026
 
 - Church Finder now distinguishes failed searches from empty results and marks older results when a refresh fails. Retry a church check beside the listing without losing your place or your draft. [#216](https://github.com/Jegama/calvinist-parrot/pull/216)

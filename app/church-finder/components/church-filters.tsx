@@ -1,26 +1,25 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
-
+import { useId } from "react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
-import type { ChurchFilters } from "@/app/church-finder/api";
+import type { ChurchFilters } from "../api";
+import { DEFAULT_STATUS, statusLabels, type DirectoryFilterControls } from "./directory-summary";
 
 type ViewMode = "list" | "map";
 
-type ChurchFiltersProps = {
+type ChurchFiltersProps = DirectoryFilterControls & {
   availableStates: string[];
   denominations: string[];
-  filters: ChurchFilters;
-  onFiltersChange: (next: ChurchFilters | ((prev: ChurchFilters) => ChurchFilters)) => void;
-  onReset: () => void;
   viewMode: ViewMode;
   onViewModeChange: (view: ViewMode) => void;
 };
+
+const triggerClass = "h-auto min-h-11 gap-2 text-left whitespace-normal [&>span]:line-clamp-none [&>span]:[overflow-wrap:anywhere] [&>svg]:shrink-0";
+const menuClass = "w-(--radix-select-trigger-width)";
+const optionClass = "min-h-11 [overflow-wrap:anywhere]";
 
 export function ChurchFiltersBar({
   availableStates,
@@ -31,151 +30,70 @@ export function ChurchFiltersBar({
   viewMode,
   onViewModeChange,
 }: ChurchFiltersProps) {
-  const stateOptions = useMemo(() => ["all", ...availableStates], [availableStates]);
-  const denominationOptions = useMemo(() => ["all", ...denominations], [denominations]);
-
-  const stateValue = useMemo(() => filters.state ?? "all", [filters.state]);
-  const denominationValue = useMemo(() => filters.denomination ?? "all", [filters.denomination]);
-  const statusValue = useMemo(() => filters.status ?? "exclude_red_flag_and_limited", [filters.status]);
-  const cityValue = useMemo(() => filters.city ?? "", [filters.city]);
-
-  const handleStateChange = useCallback(
-    (value: string) => {
-      onFiltersChange((prev) => {
-        if ((prev.state ?? "all") === value) return prev;
-        const newState = value === "all" ? null : value;
-        return { ...prev, page: 1, state: newState };
-      });
-    },
-    [onFiltersChange]
-  );
-
-  const handleCityChange = useCallback(
-    (event: React.ChangeEvent<HTMLInputElement>) => {
-      const newCity = event.target.value || null;
-      onFiltersChange((prev) => ({ ...prev, page: 1, city: newCity }));
-    },
-    [onFiltersChange]
-  );
-
-  const handleDenominationChange = useCallback(
-    (value: string) => {
-      onFiltersChange((prev) => {
-        if ((prev.denomination ?? "all") === value) return prev;
-        const newDenomination = value === "all" ? null : value;
-        return { ...prev, page: 1, denomination: newDenomination };
-      });
-    },
-    [onFiltersChange]
-  );
-
-  const handleStatusChange = useCallback(
-    (value: string) => {
-      onFiltersChange((prev) => {
-        if ((prev.status ?? "exclude_red_flag_and_limited") === value) return prev;
-        const newStatus = value === "all" ? "exclude_red_flag_and_limited" : (value as ChurchFilters["status"]);
-        return { ...prev, page: 1, status: newStatus };
-      });
-    },
-    [onFiltersChange]
-  );
+  const prefix = useId();
 
   return (
-    <Card className="sticky top-4 bg-card shadow-xs border-border">
-      <CardHeader>
+    <Card className="border-border bg-card shadow-xs">
+      <CardHeader className="p-5 pb-0">
         <CardTitle>Filter churches</CardTitle>
-        <CardDescription>Refine results by location and denominational distinctives</CardDescription>
       </CardHeader>
-      <CardContent className="space-y-6">
-        {/* View Mode Toggle */}
-        <div className="following-child:mt-2">
-          <Label>View Mode</Label>
-          <div className="inline-flex w-full rounded-md border border-border bg-muted/30 p-1">
+      <CardContent className="space-y-4 p-5">
+        <div role="group" aria-label="Directory view" className="flex w-full flex-wrap gap-1 rounded-md border border-border bg-muted/30 p-1">
+          {(["list", "map"] as const).map(mode => (
             <Button
+              key={mode}
               type="button"
-              variant={viewMode === "list" ? "default" : "ghost"}
-              size="sm"
-              className="flex-1 rounded-sm"
-              onClick={() => onViewModeChange("list")}
+              variant={viewMode === mode ? "default" : "ghost"}
+              aria-pressed={viewMode === mode}
+              className="min-h-11 flex-1 px-2"
+              onClick={() => onViewModeChange(mode)}
             >
-              List View
+              {mode === "list" ? "List View" : "Map View"}
             </Button>
-            <Button
-              type="button"
-              variant={viewMode === "map" ? "default" : "ghost"}
-              size="sm"
-              className="flex-1 rounded-sm"
-              onClick={() => onViewModeChange("map")}
-            >
-              Map View
-            </Button>
-          </div>
+          ))}
         </div>
 
-        <Separator />
+        {(["state", "denomination"] as const).map(key => {
+          const choices = key === "state" ? availableStates : denominations;
+          const inputId = `${prefix}-${key}`;
+          return (
+            <div key={key} className="space-y-2">
+              <Label htmlFor={inputId}>{key === "state" ? "State" : "Denomination"}</Label>
+              <Select
+                value={filters[key] ?? "all"}
+                onValueChange={value => onFiltersChange(prev => ({ ...prev, page: 1, [key]: value === "all" ? null : value }))}
+              >
+                <SelectTrigger id={inputId} className={triggerClass}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className={menuClass}>
+                  <SelectItem value="all" className={optionClass}>{key === "state" ? "All states" : "All denominations"}</SelectItem>
+                  {choices.map(choice => (
+                    <SelectItem key={choice} value={choice} className={optionClass}>{choice}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          );
+        })}
 
-        {/* State Filter */}
-        <div className="following-child:mt-2">
-          <Label htmlFor="state-filter">State</Label>
-          <Select value={stateValue} onValueChange={handleStateChange}>
-            <SelectTrigger id="state-filter">
-              <SelectValue placeholder="All states" />
-            </SelectTrigger>
-            <SelectContent>
-              {stateOptions.map((state) => (
-                <SelectItem key={state} value={state}>
-                  {state === "all" ? "All states" : state}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
-        {/* City Filter */}
-        <div className="following-child:mt-2">
-          <Label htmlFor="city-filter">City</Label>
-          <Input id="city-filter" value={cityValue} onChange={handleCityChange} placeholder="e.g., Houston" />
-        </div>
-
-        {/* Denomination Filter */}
-        <div className="following-child:mt-2">
-          <Label htmlFor="denomination-filter">Denomination</Label>
-          <Select value={denominationValue} onValueChange={handleDenominationChange}>
-            <SelectTrigger id="denomination-filter">
-              <SelectValue placeholder="All" />
-            </SelectTrigger>
-            <SelectContent>
-              {denominationOptions.map((denomination) => (
-                <SelectItem key={denomination} value={denomination}>
-                  {denomination === "all" ? "All" : denomination}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
-        {/* Status Filter - replaces Confessional */}
-        <div className="following-child:mt-2">
-          <Label htmlFor="status-filter">Church Status</Label>
-          <Select value={statusValue} onValueChange={handleStatusChange}>
-            <SelectTrigger id="status-filter">
+        <div className="space-y-2">
+          <Label htmlFor={`${prefix}-status`}>Church Status</Label>
+          <Select
+            value={filters.status ?? DEFAULT_STATUS}
+            onValueChange={value => onFiltersChange(prev => ({ ...prev, page: 1, status: value as ChurchFilters["status"] }))}
+          >
+            <SelectTrigger id={`${prefix}-status`} className={triggerClass}>
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="exclude_red_flag_and_limited">Recommended & Biblically Sound</SelectItem>
-              <SelectItem value="historic_reformed">Historic Reformed (Confessional)</SelectItem>
-              <SelectItem value="recommended">Recommended</SelectItem>
-              <SelectItem value="biblically_sound_with_differences">Biblically Sound with Differences</SelectItem>
-              <SelectItem value="limited_information">Limited Information</SelectItem>
-              <SelectItem value="not_endorsed">Not Endorsed</SelectItem>
+            <SelectContent className={menuClass}>
+              {Object.entries(statusLabels).map(([value, label]) => (
+                <SelectItem key={value} value={value} className={optionClass}>{label}</SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
-
-        <Separator />
-
-        {/* Reset Button */}
-        <Button type="button" variant="outline" className="w-full" onClick={onReset}>
+        <Button type="button" variant="outline" className="min-h-11 w-full" onClick={onReset}>
           Reset filters
         </Button>
       </CardContent>

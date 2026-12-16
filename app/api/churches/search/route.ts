@@ -11,6 +11,8 @@ const searchResults = z.array(z.object({
   osm_type: z.string().optional(),
   osm_id: z.number().optional(),
   address: z.object({
+    house_number: z.string().trim().nullish().catch(null),
+    road: z.string().trim().nullish().catch(null),
     city: z.string().optional(),
     town: z.string().optional(),
     village: z.string().optional(),
@@ -66,14 +68,19 @@ export async function GET(request: Request) {
       const website = [item.extratags?.website, item.extratags?.["contact:website"]]
         .find(value => value && discoveryWebsite(value)) ?? null;
 
+      const { address } = item;
+      const city = address?.city || address?.town || address?.village;
+      const street = [address?.house_number, address?.road].filter(Boolean).join(" ");
+      const fallback = street ? [street, city, address?.state].filter(Boolean).join(", ") : null;
+
       return {
         id: String(item.place_id),
         name: item.name ?? item.address?.church ?? item.address?.place ?? item.display_name ?? "Unknown",
-        displayName: item.display_name ?? null,
+        displayName: item.display_name?.trim() || fallback,
         latitude: Number.isFinite(latitude) ? latitude : null,
         longitude: Number.isFinite(longitude) ? longitude : null,
         address: {
-          city: item.address?.city || item.address?.town || item.address?.village,
+          city,
           state: item.address?.state,
           country: item.address?.country,
         },
