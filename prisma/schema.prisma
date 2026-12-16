@@ -354,6 +354,21 @@ model ChurchSubmission {
   startedAt   DateTime @default(now()) @db.Timestamptz(3)
 }
 
+enum ChurchSubmissionStage {
+  reading
+  reviewing
+  saving
+}
+
+// Retained after the domain claim ends so a participant can recover the outcome.
+model ChurchSubmissionProgress {
+  operationId String                 @id @db.Uuid
+  domain      String
+  receipt     String                 @default(uuid()) @db.Uuid
+  startedAt   DateTime               @db.Timestamptz(3)
+  stage       ChurchSubmissionStage?
+}
+
 model church {
   id                     String              @id @default(cuid())
   name                   String

@@ -14,7 +14,8 @@ export async function GET(request: Request) {
   if (!site) return NextResponse.json({ error: "Invalid website URL" }, { status: 400 });
 
   try {
-    return NextResponse.json(await checkSubmission(site), { headers: { "Cache-Control": "no-store" } });
+    const join = request.headers.get("X-Church-Progress") === "join";
+    return NextResponse.json(await checkSubmission(site, join), { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("Error checking church existence:", error);
     return NextResponse.json({ error: "Failed to check church existence" }, { status: 500 });

@@ -3,7 +3,7 @@ import { useMutation } from "@tanstack/react-query";
 import { z } from "zod";
 import { normalizeChurchWebsite, type ChurchCheck } from "@/lib/church-evaluation/website";
 import type { ChurchDetail } from "@/types/church";
-import { checkChurchExists, ChurchConflict, createChurch, searchChurches } from "./api";
+import { checkChurchExists, ChurchConflict, createChurch, fetchChurchProgress, pendingProgress, searchChurches } from "./api";
 
 // Store only the fields displayed in the city results.
 const candidate = z.object({
@@ -17,7 +17,10 @@ const submission = z.object({
   domain: z.string(),
   websiteVersion: z.number().optional(),
   operationId: z.string().optional(),
-  status: z.enum(["sending", "checking", "pending", "offline", "retry", "existing", "saved"]),
+  receipt: z.uuidv4().optional(),
+  stage: pendingProgress.shape.stage.optional(),
+  startedAt: pendingProgress.shape.startedAt.optional(),
+  status: z.enum(["sending", "checking", "pending", "offline", "retry", "failed", "existing", "saved"]),
   churchId: z.string().optional(),
 });
 
@@ -41,7 +44,7 @@ function restore(key: string) {
     if (raw) {
       const saved = snapshot.parse(JSON.parse(raw));
       for (const entry of saved.submissions) {
-        if (!entry.churchId) entry.status = "checking";
+        if (!entry.churchId && entry.status !== "failed") entry.status = "checking";
       }
       return saved;
     }
@@ -121,6 +124,7 @@ export function useChurchDiscovery(storageKey: string, missingId: string | null,
   async function run(item: Submission, submit: boolean) {
     const signal = lifetime.current?.signal;
     if (!signal || signal.aborted) return;
+    const active = () => !signal.aborted && latest.current.submissions.includes(item);
     function update(changes: Partial<Submission>) {
       const current = latest.current;
       if (!current.submissions.includes(item)) return;
@@ -135,52 +139,84 @@ export function useChurchDiscovery(storageKey: string, missingId: string | null,
     let check: ChurchCheck | undefined;
     if (submit) {
       try {
-        check = await checkChurchExists(item.website);
-        if (signal.aborted) return;
+        check = await checkChurchExists(item.website, "join");
+        if (!active()) return;
         if (!check.exists && !check.pending) {
-          const church = await createChurch({ website: item.website });
-          if (signal.aborted) return;
-          update({ status: "saved", churchId: church.id, operationId: church.evaluation?.id });
-          onCreated(church);
-          return;
+          const result = await createChurch({ website: item.website }, "respond-async");
+          if (!active()) return;
+          if ("id" in result) {
+            update({ status: "saved", churchId: result.id, operationId: result.evaluation?.id });
+            onCreated(result);
+            return;
+          }
+          update(result);
+          check = undefined;
         }
       } catch (error) {
-        if (signal.aborted) return;
-        if (error instanceof ChurchConflict) check = error.check;
+        if (!active()) return;
+        if (error instanceof ChurchConflict && error.check.exists) check = error.check;
         else {
+          // A lost response or pending conflict needs an explicit join by website.
           check = undefined;
           update({ status: "checking" });
         }
       }
     }
 
-    while (!signal.aborted && latest.current.submissions.includes(item)) {
-      check ??= await checkChurchExists(item.website).catch(() => undefined);
-      if (signal.aborted || !latest.current.submissions.includes(item)) return;
-      if (!check) {
-        update({ status: "offline" });
-        return;
+    while (active()) {
+      try {
+        const progress = item.operationId && item.receipt
+          ? await fetchChurchProgress(item.domain, item.operationId, item.receipt)
+          : null;
+        if (!active()) return;
+        if (progress) {
+          if (progress.status !== "pending") {
+            update({ ...progress, receipt: undefined });
+            if (progress.status === "saved") onCreated();
+            return;
+          }
+          if (item.status !== "pending" || item.stage !== progress.stage || item.startedAt !== progress.startedAt) {
+            update(progress);
+          }
+        } else {
+          // Older snapshots and unavailable receipts still resolve by exact website.
+          check ??= await checkChurchExists(item.website, "join");
+          if (!active()) return;
+          if (check.exists) {
+            update({ status: "existing", churchId: check.churchId, receipt: undefined });
+            onCreated();
+            return;
+          }
+          if (!check.pending) {
+            update({ status: "retry", receipt: undefined });
+            return;
+          }
+          const joined = !item.receipt && check.receipt;
+          if (item.status !== "pending" || item.operationId !== check.operationId || item.receipt !== check.receipt) {
+            update({
+              status: "pending", operationId: check.operationId, receipt: check.receipt,
+              stage: undefined, startedAt: undefined,
+            });
+          }
+          check = undefined;
+          if (joined) continue;
+        }
+      } catch {
+        if (!active()) return;
+        if (item.status !== "offline") update({ status: "offline" });
       }
-      if (check.exists) {
-        update({ status: "existing", churchId: check.churchId });
-        onCreated();
-        return;
-      }
-      if (!check.pending) {
-        update({ status: "retry" });
-        return;
-      }
-      if (item.status !== "pending" || item.operationId !== check.operationId) {
-        update({ status: "pending", operationId: check.operationId });
-      }
-      check = undefined;
       await new Promise(resolve => setTimeout(resolve, 3000));
     }
   }
 
   const recover = useEffectEvent(() => {
     for (const item of latest.current.submissions) {
-      if (!item.churchId) void run(item, false);
+      if (!item.churchId && item.status !== "failed") void run(item, false);
+    }
+  });
+  const reconnect = useEffectEvent(() => {
+    for (const item of latest.current.submissions) {
+      if (item.status === "offline") retry(item);
     }
   });
 
@@ -188,7 +224,11 @@ export function useChurchDiscovery(storageKey: string, missingId: string | null,
     const controller = new AbortController();
     lifetime.current = controller;
     recover();
-    return () => controller.abort();
+    window.addEventListener("online", reconnect);
+    return () => {
+      controller.abort();
+      window.removeEventListener("online", reconnect);
+    };
   }, []);
 
   function evaluate(website: string, selectedId?: string) {
@@ -196,21 +236,23 @@ export function useChurchDiscovery(storageKey: string, missingId: string | null,
     if (!site) return;
     const current = latest.current;
     const previous = current.submissions.find(entry => entry.domain === site.domain);
-    if (previous && !previous.churchId && previous.status !== "retry") return;
+    if (previous && !previous.churchId && previous.status !== "retry" && previous.status !== "failed") return;
     const item: Submission = {
       website: site.url, domain: site.domain, status: "sending",
       websiteVersion: selectedId ? undefined : current.websiteVersion,
     };
     save({
       selectedId: selectedId ?? current.selectedId,
-      submissions: [item, ...current.submissions.filter(entry => entry.domain !== item.domain && !entry.churchId)],
+      submissions: [item, ...current.submissions.filter(entry => entry.domain !== item.domain)],
     });
     void run(item, true);
   }
 
   function retry(item: Submission) {
-    const submit = item.status === "retry";
-    const replacement: Submission = { ...item, status: submit ? "sending" : "checking" };
+    const submit = item.status === "retry" || item.status === "failed";
+    const replacement: Submission = submit
+      ? { website: item.website, domain: item.domain, websiteVersion: item.websiteVersion, status: "sending" }
+      : { ...item, status: "checking" };
     const current = latest.current;
     if (!current.submissions.includes(item)) return;
     save({ submissions: current.submissions.map(entry => entry === item ? replacement : entry) });

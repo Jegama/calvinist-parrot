@@ -23,9 +23,9 @@ import {
   runEvaluationStage,
 } from "./runtime";
 import { canGeocodeAddress } from "./geocode";
-import { checkSubmission, claimSubmission, findSavedChurch, finishSubmission } from "./submission";
-import { normalizeChurchWebsite } from "./website";
-import { churchUsageStage, newChurchEvaluationOperation } from "./usage";
+import { checkSubmission, claimSubmission, finishSubmission, reportStage } from "./submission";
+import { normalizeChurchWebsite, type ChurchWebsite } from "./website";
+import { churchUsageStage, newChurchEvaluationOperation, type ChurchEvaluationOperation } from "./usage";
 
 const BACKGROUND_GEOCODING_BUDGET_MS = 20_000;
 
@@ -154,14 +154,12 @@ export async function evaluateChurch(request: Request, channel: ChatChannel) {
     }
   }
 
-  const evaluationStartedAt = Date.now();
-  let sourcePageCount = 0;
-
   const operation = newChurchEvaluationOperation(channel);
-  let claimed = false;
+  const { operationId } = operation;
+  let claim;
   try {
-    claimed = Boolean(await claimSubmission(site.domain, operation.operationId));
-    if (!claimed) {
+    claim = await claimSubmission(site, operationId, forceReEvaluate);
+    if (!claim) {
       const check = await checkSubmission(site);
       if (check.exists || check.pending) {
         const error = check.exists ? "Church already exists" : "Church evaluation already in progress";
@@ -170,17 +168,46 @@ export async function evaluateChurch(request: Request, channel: ChatChannel) {
       return NextResponse.json({ error: "The previous evaluation ended. Please try again." }, { status: 503 });
     }
 
-    // A prior worker may have finished just before this claim. Recheck the
-    // directory before starting any external work, even after a client preflight.
-    const existing = await findSavedChurch(site);
-    if (existing && !forceReEvaluate) {
+    const { existing, progress } = claim;
+    if (!progress) {
       return NextResponse.json(
         { error: "Church already exists", churchId: existing.id, exists: true },
         { status: 409 },
       );
     }
+    if (channel === "web" && !forceReEvaluate && request.headers.get("Prefer") === "respond-async") {
+      after(async () => { await runSubmission(site, operation, existing); });
+      return NextResponse.json(
+        { operationId, ...progress, status: "pending", stage: null },
+        { status: 202, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    return runSubmission(site, operation, existing);
+  } catch {
+    if (claim?.progress) await releaseSubmission(site.domain, operationId);
+    return NextResponse.json({ error: "Unable to start church evaluation" }, { status: 503 });
+  }
+}
+
+async function releaseSubmission(domain: string, operationId: string) {
+  await prisma.churchSubmission.deleteMany({ where: { domain, operationId } })
+    .catch(() => console.error("Failed to release church evaluation claim"));
+}
+
+async function runSubmission(
+  site: ChurchWebsite,
+  operation: ChurchEvaluationOperation,
+  existing: { id: string; website: string } | undefined,
+) {
+  const evaluationStartedAt = Date.now();
+  let sourcePageCount = 0;
+  let claimed = true;
+  try {
     const websiteUrl = existing ? normalizeChurchWebsite(existing.website)?.url ?? site.url : site.url;
-    const rawEvaluation: ChurchEvaluationRaw = await extractChurchEvaluation(websiteUrl, { operation });
+    const rawEvaluation: ChurchEvaluationRaw = await extractChurchEvaluation(websiteUrl, {
+      operation,
+      onStage: stage => reportStage(operation.operationId, stage),
+    });
     sourcePageCount = rawEvaluation.metadata?.source_pages.length ?? 0;
     const processed = await measureEvaluationStage({
       stage: "post_processing",
@@ -221,8 +248,8 @@ export async function evaluateChurch(request: Request, channel: ChatChannel) {
       stage: "persistence",
       dimensions: { sourcePageCount },
       operation: async () => {
+        await reportStage(operation.operationId, "saving");
         const { churchId, geocodingTasks } = await prisma.$transaction(async (tx) => {
-          await finishSubmission(tx, site.domain, operation.operationId);
           let persistedChurchId: string;
 
           if (existing) {
@@ -276,13 +303,14 @@ export async function evaluateChurch(request: Request, channel: ChatChannel) {
             data: {
               churchId: persistedChurchId,
               id: operation.operationId,
-              channel,
+              channel: operation.channel,
               usageEnvironment: providerUsageEnvironment(),
               expectedUsageAttempts: operation.expectedUsageAttempts + geocodingTasks.length,
               ...evaluationData,
             },
           });
 
+          await finishSubmission(tx, site.domain, operation.operationId);
           return { churchId: persistedChurchId, geocodingTasks };
         });
 
@@ -381,14 +409,10 @@ export async function evaluateChurch(request: Request, channel: ChatChannel) {
     }
 
     return NextResponse.json(
-      { error: errorMessage.length < 200 ? errorMessage : "Unable to evaluate church at this time" },
+      { error: "Unable to evaluate church at this time" },
       { status: 500 }
     );
   } finally {
-    if (claimed) {
-      await prisma.churchSubmission.deleteMany({
-        where: { domain: site.domain, operationId: operation.operationId },
-      }).catch(error => console.error("Failed to release church evaluation claim", error));
-    }
+    if (claimed) await releaseSubmission(site.domain, operation.operationId);
   }
 }

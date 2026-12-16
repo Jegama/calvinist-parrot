@@ -1,6 +1,6 @@
 export type ChurchCheck =
   | { exists: true; churchId: string }
-  | { exists: false; pending: true; operationId: string }
+  | { exists: false; pending: true; operationId: string; receipt?: string }
   | { exists: false; pending?: false };
 
 export type ChurchWebsite = { url: string; domain: string };
