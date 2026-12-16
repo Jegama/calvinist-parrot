@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { trackEngagement } from "@/lib/analytics/engagement-client";
 import ChurchFinderPage from "./page";
 
 const auth = vi.hoisted(() => ({
@@ -29,7 +30,8 @@ const search = vi.fn(async () => Response.json([candidate]));
 const directory = vi.fn(async () => Response.json({ items: [], total: 0, page: 1, pageSize: 50 }));
 const metadata = vi.fn(async () => Response.json({ states: [], denominations: [] }));
 const field = (name = "Church website") => document.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!;
-const button = (label: string) => [...document.querySelectorAll("button")].find(b => b.textContent === label);
+const cityResults = () => field("City name").closest("section")!;
+const button = (label: string) => [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === label);
 const click = (label: string) => act(async () => button(label)!.click());
 const type = (value: string, name?: string) => act(async () => {
   const input = field(name);
@@ -66,6 +68,7 @@ beforeEach(async () => {
   root = createRoot(host);
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   await render();
+  await click("Add a church");
 });
 
 afterEach(async () => {
@@ -89,6 +92,134 @@ const stage = (stage: string | null) => Response.json({ ...operation, status: "p
 const advance = (seconds: number) => act(async () => { await vi.advanceTimersByTimeAsync(seconds * 1000); });
 const status = () => host.querySelector('[role="status"]')!;
 const timer = () => host.querySelector('[role="timer"]');
+
+it.each([true, false])("focuses the add heading and returns to the trigger on Escape or Close (reduced motion %s)", async reduced => {
+  visit++;
+  await render();
+  const trigger = button("Add a church")!;
+  const directoryCity = host.querySelector("#city-filter")!;
+  const nextControl = (from: Element) => [...host.querySelectorAll("button:not(:disabled), input, a[href]")].find(element =>
+    from.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(nextControl(directoryCity)).toBe(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  const website = field();
+  const scroll = vi.fn();
+  const original = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = scroll;
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: reduced && query === "(prefers-reduced-motion: reduce)" }));
+  try {
+    trigger.focus();
+    await click("Add a church");
+    const heading = host.querySelector("h2")!;
+    expect(heading.textContent).toBe("Add a church");
+    expect(document.activeElement).toBe(heading);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(scroll.mock.contexts[0]).toBe(heading);
+    expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ behavior: reduced ? "instant" : "smooth" }));
+    expect(nextControl(heading)).toBe(website);
+    await type(next);
+    const city = field("City name");
+    city.focus();
+    await act(async () => {
+      city.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(heading.isConnected).toBe(false);
+    await click("Add a church");
+    expect(field()).toBe(website);
+    expect(field().value).toBe(next);
+    button("Close")!.focus();
+    await click("Close");
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    visit++;
+    await render();
+    await click("Add a church");
+    const resumedHeading = host.querySelector("h2")!;
+    expect(document.activeElement).toBe(resumedHeading);
+    expect(nextControl(resumedHeading)).toBe(button("Resume draft"));
+    expect(field()).toBeNull();
+    await click("Resume draft");
+    expect(document.activeElement).toBe(field());
+    expect(field().value).toBe(next);
+    expect(submit).not.toHaveBeenCalled();
+  } finally {
+    HTMLElement.prototype.scrollIntoView = original;
+  }
+});
+
+it("observes delayed city matches only when the closed add form is reopened", async () => {
+  const delayed = Promise.withResolvers<Response>();
+  search.mockReturnValueOnce(delayed.promise);
+  check.mockResolvedValueOnce(Response.json(found));
+  await type("Harbor", "City name");
+  await click("Search");
+  await click("Close");
+  await act(async () => delayed.resolve(Response.json([candidate])));
+  await vi.waitFor(() => expect(button("View")).toBeDefined());
+  expect(trackEngagement).not.toHaveBeenCalled();
+  await click("Add a church");
+  expect(trackEngagement).toHaveBeenCalledExactlyOnceWith("church", "results_viewed", "church");
+  expect(search).toHaveBeenCalledOnce();
+});
+
+it("offers either route to a website check without leaving the form between fields", () => {
+  const form = field().closest("[data-state]")!;
+  const sections = [...form.querySelectorAll("section")];
+  expect(sections.map(section => section.querySelector("h3")?.textContent)).toEqual([
+    "I have the website", "Find by city",
+  ]);
+  expect(sections[0].querySelector("input")).toBe(field());
+  expect(sections[1].querySelector("input")).toBe(field("City name"));
+  expect(form.querySelector("input, button, a")).toBe(field());
+  expect(sections[1].querySelector("input, button, a")).toBe(field("City name"));
+});
+
+it("keeps full addresses and website suffixes with the right same-name city actions through selection and reload", async () => {
+  const matches = ["north", "south"].map(side => ({
+    ...candidate, id: side,
+    displayName: `Grace Chapel, 1750 Long Meadow Road, Harbor, North, ${side} entrance`,
+    website: `https://grace-chapel-in-the-harbor-and-meadow-district.${side}.example/`,
+  }));
+  search.mockResolvedValueOnce(Response.json([...matches, { ...candidate, id: "other", displayName: "  " }]));
+  await type("Harbor", "City name");
+  await click("Search");
+  await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
+  const rows = () => [...cityResults().querySelectorAll("li")];
+  function checkRows() {
+    for (const [i, match] of matches.entries()) {
+      const row = rows()[i];
+      const action = row.querySelector("button")!;
+      const description = document.getElementById(action.getAttribute("aria-describedby")!)!;
+      expect(row.contains(description)).toBe(true);
+      expect(description.textContent).toContain(match.displayName);
+      expect(description.querySelector("a")?.textContent).toBe(match.website);
+      expect(description.querySelector("a")?.href).toBe(match.website);
+      expect(row.querySelector(".truncate")).toBeNull();
+    }
+    expect(rows()[2].textContent).toContain("Harbor, North");
+  }
+  checkRows();
+  const pending = Promise.withResolvers<Response>();
+  submit.mockReturnValueOnce(pending.promise);
+  const action = rows()[1].querySelector("button")!;
+  await act(async () => action.click());
+  expect(document.activeElement).toBe(action);
+  expect(action.textContent).toBe("View progress");
+  expect(rows()[1].getAttribute("aria-current")).toBe("true");
+  expect(rows()[0].hasAttribute("aria-current")).toBe(false);
+  const post = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "POST");
+  expect(JSON.parse(String(post?.[1]?.body)).website).toBe(matches[1].website);
+  await act(async () => pending.resolve(Response.json({ ...listing, website: matches[1].website })));
+  visit++;
+  await render();
+  await click("Resume draft");
+  checkRows();
+  expect(rows()[1].getAttribute("aria-current")).toBe("true");
+  expect(search).toHaveBeenCalledOnce();
+  expect(submit).toHaveBeenCalledOnce();
+});
 
 it("distinguishes a failed city search from zero matches and retries the unchanged query", async () => {
   search.mockRejectedValueOnce(new Error("Private diagnostic")).mockResolvedValueOnce(Response.json([]));
@@ -143,7 +274,7 @@ it("keeps missing and invalid websites as candidates and validates manual input 
   await vi.waitFor(() => expect(button("Add website")).toBeDefined());
   expect(host.textContent).toContain("Found 5 results");
   expect(host.textContent).toContain("No website listed. Add the website if you know it.");
-  expect(host.querySelectorAll("li a")).toHaveLength(0);
+  expect(cityResults().querySelectorAll("li a")).toHaveLength(0);
   await type("unknown");
   await click("Add website");
   expect(document.activeElement).toBe(field());
@@ -197,11 +328,10 @@ it("keeps candidate nine’s retry next to its own action across another selecti
   }));
   candidates[0].website = candidates[8].website + "other";
   search.mockResolvedValueOnce(Response.json(candidates));
-  await click("Add a church to our directory");
   await type("Harbor", "City name");
   await click("Search");
   await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
-  const row = (n: number) => [...host.querySelectorAll("li")].find(el => el.textContent?.startsWith("Chapel " + n))!;
+  const row = (n: number) => [...cityResults().querySelectorAll("li")].find(el => el.textContent?.startsWith("Chapel " + n))!;
   const action = (n: number) => row(n).querySelector("button")!;
   const press = (button: HTMLButtonElement) => act(async () => { button.focus(); button.click(); });
   const blocked = Promise.withResolvers<Response>();
@@ -228,9 +358,11 @@ it("keeps candidate nine’s retry next to its own action across another selecti
   expect(action(1).textContent).toBe("Evaluate");
   expect(row(9).querySelector('[role="alert"], [aria-live]')).toBeNull();
   expect(status().textContent?.match(/site9\.example/g)).toHaveLength(1);
-  const error = document.getElementById(ninth.getAttribute("aria-describedby")!)!;
+  const [errorId, descriptionId] = ninth.getAttribute("aria-describedby")!.split(" ");
+  const error = document.getElementById(errorId)!;
   expect(row(9).contains(error)).toBe(true);
   expect(error.textContent).toContain("We couldn’t check site9.example.");
+  expect(document.getElementById(descriptionId)?.textContent).toContain("Chapel 9");
   await type(next);
   visit++;
   await render();
@@ -242,7 +374,8 @@ it("keeps candidate nine’s retry next to its own action across another selecti
   expect(document.activeElement).toBe(retry);
   expect(action(9)).toBe(retry);
   expect(retry.textContent).toBe("Show result");
-  expect(retry.hasAttribute("aria-describedby")).toBe(false);
+  expect(retry.getAttribute("aria-describedby")).toBe(descriptionId);
+  expect(document.getElementById(errorId)).toBeNull();
   expect(action(10).textContent).toBe("Try again");
   expect(submit).toHaveBeenCalledTimes(2);
   expect(field().value).toBe(next);
@@ -259,11 +392,10 @@ it("reveals the focused candidate’s new error once without scrolling after edi
   search.mockResolvedValueOnce(Response.json(Array.from({ length: 9 }, (_, index) => ({
     ...candidate, id: String(index), website: `https://chapel${index + 1}.example/`,
   }))));
-  await click("Add a church to our directory");
   await type("Harbor", "City name");
   await click("Search");
   await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
-  const ninth = [...host.querySelectorAll<HTMLButtonElement>("li button")].at(-1)!;
+  const ninth = [...cityResults().querySelectorAll<HTMLButtonElement>("li button")].at(-1)!;
   vi.spyOn(ninth.closest("li")!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -65, 300, 200));
   const revealed = vi.fn();
   const original = HTMLElement.prototype.scrollIntoView;
@@ -289,7 +421,6 @@ it("reveals the focused candidate’s new error once without scrolling after edi
 });
 
 it.each(["failed", "offline"])("keeps View progress focused and its first action reachable when a check is %s", async outcome => {
-  await click("Add a church to our directory");
   await type("https://");
   await type("Harbor", "City name");
   await click("Search");
@@ -311,7 +442,7 @@ it.each(["failed", "offline"])("keeps View progress focused and its first action
   const retry = card.querySelector("button")!;
   expect(retry.tabIndex).toBe(0);
   expect(retry.textContent).toBe(outcome === "failed" ? "Try again" : "Check again");
-  expect(host.querySelector("li button")?.textContent).toBe("View status");
+  expect(cityResults().querySelector("li button")?.textContent).toBe("View status");
   expect([...host.querySelectorAll("button")].filter(b => b.textContent === retry.textContent)).toEqual([retry]);
   expect(status().textContent?.match(/grace\.example/g)).toHaveLength(1);
   // The card cannot collapse between pointer down (focus change) and click.
@@ -336,7 +467,6 @@ it.each(["failed", "offline"])("keeps View progress focused and its first action
 });
 
 it.each(["pending", "saved", "moved"])("keeps focus when automatic recovery removes Check again (%s)", async outcome => {
-  await click("Add a church to our directory");
   await type("Harbor", "City name");
   await click("Search");
   await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
@@ -364,12 +494,10 @@ it("retains separately visited cards across folding and drops only the replaced 
   search.mockResolvedValueOnce(Response.json([
     candidate, { ...candidate, website: next, id: "second" }, { ...candidate, website: site + "other", id: "third" },
   ]));
-  const toggle = "Add a church to our directory";
-  await click(toggle);
   await type("Harbor", "City name");
   await click("Search");
   await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
-  const [first, second, replacement] = host.querySelectorAll<HTMLButtonElement>("li button");
+  const [first, second, replacement] = cityResults().querySelectorAll<HTMLButtonElement>("li button");
   for (const action of [first, second]) {
     const blocked = Promise.withResolvers<Response>();
     submit.mockReturnValueOnce(blocked.promise);
@@ -379,8 +507,8 @@ it("retains separately visited cards across folding and drops only the replaced 
     await act(async () => blocked.reject(new Error("Interrupted")));
     expect(action.textContent).toBe("View status");
   }
-  await click(toggle);
-  await click(toggle);
+  await click("Close");
+  await click("Add a church");
   const grace = document.getElementById("church-check-grace.example")!;
   const meadow = document.getElementById("church-check-meadow.example")!;
   for (const card of [grace, meadow]) {
@@ -420,7 +548,6 @@ it("does not pull a reader back after scrolling away from a still-focused candid
 });
 
 it.each(["dismiss", "website", "row", "scrolled", "moved"])("keeps focus when a city refresh removes a candidate control (%s)", async target => {
-  await click("Add a church to our directory");
   await type("Harbor", "City name");
   await click("Search");
   await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
@@ -517,6 +644,7 @@ it("replaces both pending first reads when a city refresh recovers a saved churc
   const refreshed = { states: ["North"], denominations: [], totals: { overall: 1 } };
   metadata.mockClear().mockReturnValueOnce(oldMeta.promise).mockResolvedValueOnce(Response.json(refreshed));
   await render();
+  await click("Add a church");
   submit.mockRejectedValueOnce(new Error("Lost reply"));
   await type(site);
   await click("Evaluate & add");
@@ -580,8 +708,6 @@ it("leaves the directory alone for unrelated listings and checks started after a
 });
 
 it.each(["city", "website"])("keeps one server-reported check and a separate clock from the %s form", async path => {
-  const toggle = "Add a church to our directory";
-  await click(toggle);
   if (path === "city") {
     await type("Harbor", "City name");
     await click("Search");
@@ -607,7 +733,9 @@ it.each(["city", "website"])("keeps one server-reported check and a separate clo
   expect(status().textContent).toContain("Reading the church website");
   expect(host.textContent).toContain("return to Church Finder in this tab");
   await type(next);
-  await click(toggle);
+  await click("Close");
+  expect(document.activeElement).toBe(button("Add a church"));
+  expect(button("Add a church")?.getAttribute("aria-expanded")).toBe("false");
   const card = document.getElementById("church-check-grace.example")!;
   const live = status();
   const changes = vi.fn();
@@ -651,6 +779,8 @@ it.each(["city", "website"])("keeps one server-reported check and a separate clo
   expect(JSON.stringify(sessionStorage)).not.toContain(receipt);
   await click("Resume draft");
   expect(field().value).toBe(next);
+  expect(document.activeElement).toBe(field());
+  expect(button("Add a church")?.getAttribute("aria-expanded")).toBe("true");
   await click("View church");
   expect(window.location.search).toBe("?church=listed");
   expect(field().value).toBe(next);
@@ -820,14 +950,13 @@ it("restores the same receipt only for its owner and ignores a late status from 
 it("shares one check between a city result and an equivalent domain, including a collapsed panel", async () => {
   const pending = Promise.withResolvers<Response>();
   submit.mockReturnValueOnce(pending.promise);
-  await click("Add a church to our directory");
   await type("Harbor", "City name");
   await type("North", "State name");
   await click("Search");
   await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
   await act(async () => { button("Evaluate")!.click(); button("Evaluate")!.click(); });
-  await click("Add a church to our directory");
-  await click("Add a church to our directory");
+  await click("Close");
+  await click("Add a church");
   expect(document.querySelectorAll('input[aria-label="Church website"]')).toHaveLength(1);
   await type("http://Grace.example/about");
   await click("View progress");

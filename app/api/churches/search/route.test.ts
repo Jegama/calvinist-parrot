@@ -40,3 +40,17 @@ it("keeps candidates without websites alongside candidates with contact websites
     { id: "5", name: "Lake Chapel", website: null },
   ]);
 });
+
+it("distinguishes same-name churches by street even when display names are unavailable", async () => {
+  const common = { name: "Harbor Chapel", address: { city: "Meadow", state: "North", road: "Coast Road" } };
+  const response = await search([
+    { ...common, place_id: 1, address: { ...common.address, house_number: "72A" } },
+    { ...common, place_id: 2, address: { ...common.address, house_number: "27" }, display_name: "   " },
+    { ...common, place_id: 3, display_name: "Harbor Chapel, 18 Coast Road, Meadow, North" },
+  ]);
+  expect(await response.json()).toMatchObject([
+    { displayName: "72A Coast Road, Meadow, North" },
+    { displayName: "27 Coast Road, Meadow, North" },
+    { displayName: "Harbor Chapel, 18 Coast Road, Meadow, North" },
+  ]);
+});

@@ -1,22 +1,38 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { ChurchObservation } from "./church-observation";
 import type { ChurchListItem, EvaluationStatus } from "@/types/church";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { ChevronFirst, ChevronLast, ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, ExternalLink, MapPin } from "lucide-react";
 import badgesJson from "@/lib/references/badges.json";
 import { secondaryDifferenceBadges } from "@/lib/church-evaluation/policy";
-import { useEffect, useRef } from "react";
+import { discoveryWebsite } from "@/lib/church-evaluation/website";
+import { useEffect, useRef, type MouseEvent } from "react";
 
-const STATUS_STYLES: Record<EvaluationStatus | "confessional", string> = {
-  recommended: "status--recommended",
-  biblically_sound_with_differences: "status--info",
-  limited_information: "status--warning",
-  not_endorsed: "status--danger",
-  confessional: "status--confessional",
+const STATUS: Record<EvaluationStatus, { style: string; label: string; description: string }> = {
+  recommended: {
+    style: "status--recommended", label: "Recommended",
+    description: "We can commend this church based on essentials affirmed on its site.",
+  },
+  biblically_sound_with_differences: {
+    style: "status--info", label: "Biblically Sound",
+    description: "Affirms essentials but differs on secondary positions or Reformed identity.",
+  },
+  limited_information: {
+    style: "status--warning", label: "Limited Information",
+    description: "We found too little information to confirm the church’s beliefs. Ask the church for clarification.",
+  },
+  not_endorsed: {
+    style: "status--danger", label: "Not Endorsed",
+    description: "We cannot endorse this church based on its published beliefs.",
+  },
 };
+
+const badgeDetails: Record<string, { category: string; description: string }> = badgesJson;
+const categoryPriority: Record<string, number> = { red_flag: 0, theological: 1, practice: 2, structure: 3, info: 4 };
+const priority = (badge: string) => categoryPriority[badgeDetails[badge]?.category] ?? 5;
 
 type ChurchListProps = {
   items: ChurchListItem[];
@@ -25,7 +41,7 @@ type ChurchListProps = {
   total: number;
   loading?: boolean;
   onPageChange: (page: number) => void;
-  onSelect: (church: ChurchListItem) => void;
+  onSelect: (church: ChurchListItem, trigger: HTMLAnchorElement | HTMLButtonElement) => void;
   showingResults: boolean;
 };
 
@@ -36,19 +52,151 @@ function formatLocation(church: ChurchListItem): string {
   return "Location unavailable";
 }
 
-// Coverage percent is displayed via a progress bar; keep helper minimal if needed later
+function plainClick(event: MouseEvent) {
+  return !event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+}
+
+function ChurchCard({ church, onSelect }: { church: ChurchListItem; onSelect: ChurchListProps["onSelect"] }) {
+  const title = useRef<HTMLAnchorElement>(null);
+  const website = church.website && discoveryWebsite(church.website);
+  const status = church.status && STATUS[church.status];
+  const { label, confidence } = church.denomination;
+  const badges = [...church.badges].sort((a, b) => priority(a) - priority(b) || a.localeCompare(b));
+  const maxBadges = church.serviceTimes.length > 2 ? 5 : 3;
+  const moreBadges = badges.length - maxBadges;
+
+  function openCard(event: MouseEvent<HTMLDivElement>) {
+    // The title is the keyboard action. Leave separate controls, tooltip
+    // portals and text selections alone when extending its pointer target.
+    const target = event.target;
+    if (!plainClick(event) || !(target instanceof Element) || !event.currentTarget.contains(target)) return;
+    if (target.closest("a, button, [data-church-badge]")) return;
+    const selection = window.getSelection();
+    if (selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(event.currentTarget)) return;
+    if (title.current) onSelect(church, title.current);
+  }
+
+  return (
+    <Card
+      className="min-w-0 cursor-pointer transition hover:border-primary hover:shadow-md [overflow-wrap:anywhere]"
+      onClick={openCard}
+    >
+      <CardHeader className="space-y-1 p-4 pb-2">
+        <h3 className="card-title text-xl font-semibold">
+          <a
+            ref={title}
+            data-church-id={church.id}
+            href={`/church-finder?church=${encodeURIComponent(church.id)}`}
+            aria-haspopup="dialog"
+            className="flex min-h-11 items-center rounded-sm text-foreground underline decoration-primary/50 underline-offset-4 hover:text-primary dark:hover:text-sky-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            onClick={event => {
+              if (!plainClick(event)) return;
+              event.preventDefault();
+              onSelect(church, event.currentTarget);
+            }}
+          >
+            {church.name}
+          </a>
+        </h3>
+        <CardDescription className="flex items-start gap-1.5 text-foreground">
+          <MapPin className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          {formatLocation(church)}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3 p-4 pt-0 text-sm">
+        <div>
+          <p className="mb-1 font-medium">Service times</p>
+          <div className="flex flex-wrap gap-1">
+            {church.serviceTimes.slice(0, 3).map(service => (
+              <span key={service.id} className="badge--neutral px-2 py-0.5">{service.label}</span>
+            ))}
+            {!church.serviceTimes.length && <span className="text-foreground/80">Not listed</span>}
+            {church.serviceTimes.length > 3 && <span>{church.serviceTimes.length - 3} more in details</span>}
+          </div>
+          {website && (
+            <a
+              href={website.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-1 inline-flex min-h-11 max-w-full flex-wrap items-center gap-x-2 rounded-sm text-primary dark:text-sky-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            >
+              <span className="inline-flex items-center gap-1 font-medium underline underline-offset-4">
+                Visit website <ExternalLink className="size-4" aria-hidden="true" />
+              </span>
+              <span>{website.domain}</span>
+            </a>
+          )}
+        </div>
+
+        <div className="space-y-2 border-t pt-3">
+          {status ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span data-church-badge className={`inline-block rounded-full px-3 py-1 font-medium ${status.style}`}>
+                  {status.label}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" className="max-w-xs">{status.description}</TooltipContent>
+            </Tooltip>
+          ) : <p>Evaluation unavailable</p>}
+          {status && <p className="text-foreground/80">Open details for evidence on essential beliefs.</p>}
+          {badges.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {badges.slice(0, maxBadges).map(badge => {
+                const info = badgeDetails[badge];
+                const style = info?.category === "red_flag"
+                  ? "badge--red-flag"
+                  : secondaryDifferenceBadges.includes(badge) ? "badge--info" : "badge--neutral";
+                return (
+                  <Tooltip key={badge}>
+                    <TooltipTrigger asChild>
+                      <span data-church-badge className={`${style} px-2 py-0.5 text-xs`}>{badge}</span>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom" className="max-w-xs">
+                      {info?.description ?? "No description available"}
+                    </TooltipContent>
+                  </Tooltip>
+                );
+              })}
+              {moreBadges > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 rounded-full px-3"
+                  aria-label={`View ${moreBadges} more ${moreBadges === 1 ? "badge" : "badges"}`}
+                  aria-haspopup="dialog"
+                  onClick={event => onSelect(church, event.currentTarget)}
+                >
+                  +{moreBadges} more
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="space-y-1 border-t pt-3">
+          <p className="font-medium">Denomination</p>
+          <p>{label?.trim() || "Unknown"}</p>
+          {label?.trim() && typeof confidence === "number" && confidence >= 0 && confidence <= 1 && (
+            <p className="text-foreground/80">Denomination confidence {Math.round(confidence * 100)}%</p>
+          )}
+          {church.confessionAdopted && (
+            <span className="status--confessional inline-block rounded-full px-3 py-1">Confessional Reformed</span>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
 
 export function ChurchList({ items, page, pageSize, total, loading, onPageChange, onSelect, showingResults }: ChurchListProps) {
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const hasInteractedRef = useRef(false);
+  const previousPage = useRef(page);
 
   useEffect(() => {
-    if (!containerRef.current) return;
-    if (!hasInteractedRef.current) {
-      hasInteractedRef.current = true;
-      return;
-    }
+    if (!containerRef.current || page === previousPage.current) return;
+    previousPage.current = page;
 
     // Calculate position accounting for contracted header
     const contractedHeaderHeight = 64;
@@ -58,12 +206,12 @@ export function ChurchList({ items, page, pageSize, total, loading, onPageChange
 
     window.scrollTo({
       top: scrollToPosition,
-      behavior: "smooth"
+      behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
     });
   }, [page]);
 
   const paginationControls = (
-    <div className="flex items-center justify-between text-xs text-muted-foreground">
+    <div className="flex items-center justify-between text-xs text-foreground/80">
       <span>
         {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}
       </span>
@@ -122,161 +270,7 @@ export function ChurchList({ items, page, pageSize, total, loading, onPageChange
         <div className="space-y-4">
           {paginationControls}
           <div className="grid gap-3 md:grid-cols-2">
-            {items.map(
-              (church) => {
-                const status = church.status ?? "limited_information";
-                const displayKey: keyof typeof STATUS_STYLES = church.confessionAdopted ? "confessional" : status;
-                const displayLabel = church.confessionAdopted
-                  ? "Confessional Reformed"
-                  : status === "not_endorsed"
-                    ? "Not Endorsed"
-                    : status === "limited_information"
-                      ? "Limited Info"
-                      : status === "biblically_sound_with_differences"
-                        ? "Biblically Sound"
-                        : "Recommended";
-                const badges = church.badges ?? [];
-                // Prioritize badges by category and cap the number shown
-                const CATEGORY_PRIORITY: Record<string, number> = {
-                  red_flag: 0,
-                  theological: 1,
-                  practice: 2,
-                  structure: 3,
-                  info: 4,
-                };
-                const getPriority = (badge: string) => {
-                  const category = (badgesJson as Record<string, { category?: string }>)[badge]?.category;
-                  if (category && CATEGORY_PRIORITY[category] !== undefined) return CATEGORY_PRIORITY[category];
-                  return 999; // unknown badge keys go last
-                };
-                const sortedBadges = [...badges].sort((a, b) => {
-                  const pa = getPriority(a);
-                  const pb = getPriority(b);
-                  if (pa !== pb) return pa - pb;
-                  return a.localeCompare(b);
-                });
-                // Default cap to 3; allow more if there are many services to better balance columns
-                const servicesCount = church.serviceTimes.length;
-                const maxBadges = servicesCount > 2 ? 5 : 3;
-                return (
-                  <Card
-                    key={church.id}
-                    className="cursor-pointer transition bg-card shadow-xs hover:border-primary hover:shadow-md"
-                    onClick={() => onSelect(church)}
-                  >
-                    <CardHeader className="space-y-1.5">
-                      <CardTitle className="text-xl font-semibold text-foreground">{church.name}</CardTitle>
-                      <CardDescription>{formatLocation(church)}</CardDescription>
-                      {church.status || church.confessionAdopted ? (
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <span
-                              className={`inline-flex items-center justify-center whitespace-nowrap text-center leading-none rounded-full px-3 py-1 text-sm font-medium ${STATUS_STYLES[displayKey]}`}
-                              aria-label={`${displayLabel} status`}
-                            >
-                              {displayLabel}
-                            </span>
-                          </TooltipTrigger>
-                          <TooltipContent side="bottom">
-                            <p className="max-w-xs text-sm">
-                              {church.confessionAdopted
-                                ? "Publicly subscribes to a historic Reformed confession."
-                                : status === "not_endorsed"
-                                  ? "We cannot endorse this church based on what is published."
-                                  : status === "limited_information"
-                                    ? "Website does not clearly state several essentials."
-                                    : status === "biblically_sound_with_differences"
-                                      ? "Affirms essentials but holds to non-Reformed secondary positions."
-                                      : "We can commend this church based on essentials affirmed on its site."}
-                            </p>
-                          </TooltipContent>
-                        </Tooltip>
-                      ) : null}
-                    </CardHeader>
-                    <CardContent className="grid gap-4 lg:grid-cols-2">
-                      {/* Left column: Denomination + Services */}
-                      <div className="order-2 lg:order-1 space-y-4">
-                        <div className="space-y-1">
-                          <p className="text-xs uppercase tracking-wide text-muted-foreground">Denomination</p>
-                          <p className="text-sm text-foreground">
-                            {church.denomination.label ?? "Unknown"}
-                            {typeof church.denomination.confidence === "number"
-                              ? ` (${Math.round(church.denomination.confidence * 100)}% confidence)`
-                              : ""}
-                          </p>
-                        </div>
-
-                        <div>
-                          <p className="text-xs uppercase tracking-wide text-muted-foreground">Services</p>
-                          <div className="mt-1 flex flex-wrap gap-1">
-                            {church.serviceTimes.length > 0 ? (
-                              church.serviceTimes.slice(0, 3).map((service) => (
-                                <span key={service.id} className="badge--neutral px-2 py-0.5 text-xs">
-                                  {service.label}
-                                </span>
-                              ))
-                            ) : (
-                              <span className="badge--neutral px-2 py-0.5 text-xs">Not listed</span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Right column: At a Glance badges */}
-                      <div className="order-1 lg:order-2 space-y-1">
-                        <p className="text-xs uppercase tracking-wide text-muted-foreground">At a Glance</p>
-                        <div className="flex flex-wrap gap-1">
-                          {sortedBadges.slice(0, maxBadges).map((badge) => {
-                            const badgeInfo = (
-                              badgesJson as Record<string, { description?: string; category?: string }>
-                            )[badge];
-                            const isRedFlag = badgeInfo?.category === "red_flag";
-                            const isSecondaryDifference = secondaryDifferenceBadges.includes(badge);
-                            const badgeClasses = isRedFlag
-                              ? "badge--red-flag px-2 py-0.5 text-xs"
-                              : isSecondaryDifference
-                                ? "badge--info px-2 py-0.5 text-xs"
-                                : "badge--neutral px-2 py-0.5 text-xs";
-
-                            return (
-                              <Tooltip key={badge}>
-                                <TooltipTrigger asChild>
-                                  <span className={badgeClasses}>{badge}</span>
-                                </TooltipTrigger>
-                                <TooltipContent side="bottom" className="max-w-sm">
-                                  <p>{badgeInfo?.description ?? "No description available"}</p>
-                                </TooltipContent>
-                              </Tooltip>
-                            );
-                          })}
-                          {sortedBadges.length > maxBadges ? (
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <button
-                                  type="button"
-                                  className="badge--neutral px-2 py-0.5 text-xs"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onSelect(church);
-                                  }}
-                                  aria-label={`View ${sortedBadges.length - maxBadges} more badges`}
-                                >
-                                  +{sortedBadges.length - maxBadges} more
-                                </button>
-                              </TooltipTrigger>
-                              <TooltipContent side="bottom">View details to see all badges</TooltipContent>
-                            </Tooltip>
-                          ) : null}
-                          {badges.length === 0 ? (
-                            <span className="badge--neutral px-2 py-0.5 text-xs">Limited information</span>
-                          ) : null}
-                        </div>
-                      </div>
-                    </CardContent>
-                  </Card>
-                );
-              }
-            )}
+            {items.map(church => <ChurchCard key={church.id} church={church} onSelect={onSelect} />)}
           </div>
 
           {paginationControls}

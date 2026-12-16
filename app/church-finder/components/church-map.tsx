@@ -13,9 +13,9 @@ const MapComponent = dynamic(() => import("./church-map-inner").then((mod) => mo
   ),
 });
 
-type ChurchMapProps = {
+export type ChurchMapProps = {
   churches: ChurchListItem[];
-  onSelect: (church: ChurchListItem) => void;
+  onSelect: (church: ChurchListItem, trigger: HTMLAnchorElement) => void;
   showingResults: boolean;
   height?: number | null;
 };
