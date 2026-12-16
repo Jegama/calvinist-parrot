@@ -1162,3 +1162,42 @@ it.each([true, false])("adds only a just-continued chat to a stale list (success
   await wait(() => expect(links()).toHaveLength(excluded ? 1 : 2));
   expect(text()).toContain("Showing saved results.");
 });
+
+it("moves an active History search and its selection between the drawer and a collapsed desktop column", async () => {
+  const media = new EventTarget();
+  vi.stubGlobal("matchMedia", () => media);
+  async function resize(width: number) {
+    vi.stubGlobal("innerWidth", width);
+    await act(async () => { media.dispatchEvent(new Event("change")); });
+  }
+  fetchHistory.mockResolvedValue(Response.json({ chats }));
+  await render();
+  await wait(() => expect(links()).toHaveLength(50));
+  await click(trigger()); // collapse the desktop column
+  await resize(360);
+  await click(trigger());
+  await search("Psalm 23");
+  await act(async () => {
+    input().focus();
+    input().setSelectionRange(2, 6, "backward");
+  });
+  for (const width of [768, 360]) {
+    await resize(width);
+    await wait(() => {
+      expect(document.activeElement).toBe(input());
+      expect(input().value).toBe("Psalm 23");
+      expect([input().selectionStart, input().selectionEnd, input().selectionDirection]).toEqual([2, 6, "backward"]);
+    });
+  }
+
+  await act(async () => {
+    input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await wait(() => expect(document.activeElement).toBe(trigger()));
+  const draft = container.querySelector("textarea")!;
+  draft.focus();
+  await resize(768);
+  await resize(360);
+  expect(document.querySelector('[data-sidebar="input"]')).toBeNull();
+  expect(document.activeElement).toBe(draft);
+});

@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.5.0 — December 15, 2026
+
+- Jump to a Parrot response by its opening words, skip straight to your reply, or return to the passage you were reading. Chat keeps your place when you resize the window or a new answer arrives. [#208](https://github.com/Jegama/calvinist-parrot/pull/208)
+
 ## 4.4.3 — December 15, 2026
 
 - In chat and devotionals, tap or focus just the Scripture reference in a line like “Read Psalm 23:4.” If the passage fails to load, choose Try again. Press Escape to return to the verse. [#207](https://github.com/Jegama/calvinist-parrot/pull/207)

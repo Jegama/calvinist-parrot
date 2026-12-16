@@ -216,7 +216,11 @@ const Sidebar = React.forwardRef<
             onCloseAutoFocus={event => {
               // The trigger sits outside the portalled sheet.
               event.preventDefault()
-              document.getElementById(triggerId)?.focus()
+              // A breakpoint change may already have moved search focus
+              // to the desktop column before this deferred close callback.
+              if (!document.activeElement?.matches('[data-sidebar="input"]')) {
+                document.getElementById(triggerId)?.focus()
+              }
             }}
             style={
               {

@@ -14,11 +14,12 @@ type ChatTurnProps = {
   turn: ChatTurnType;
   visibilityOperation?: string;
   onReplyVisible: (operation: string) => void;
+  onSourcesToggle: () => void;
   onEdit?: (message: ChatMessageRecord) => void;
   onRetry?: (turn: ChatTurnType) => void;
 };
 
-export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onReplyVisible, onEdit, onRetry }: ChatTurnProps) {
+export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onReplyVisible, onSourcesToggle, onEdit, onRetry }: ChatTurnProps) {
   const userContentRef = useRef<HTMLDivElement>(null);
   const assistantContentRef = useRef<HTMLDivElement>(null);
 
@@ -51,6 +52,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
     <article
       className="space-y-4 scroll-mt-20"
       aria-label="Conversation turn"
+      data-turn-key={turn.key}
       data-request-id={turn.requestId ?? undefined}
     >
       {turn.user ? (
@@ -59,6 +61,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
             <p className="mb-1 text-sm font-semibold">You</p>
             <div
               ref={userContentRef}
+              data-message-text
               dir="auto"
               className="wrap-break-word [&>*:last-child]:mb-0"
               onCopy={(event) => {
@@ -84,14 +87,18 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
         </section>
       ) : null}
 
-      <SourcesAndProcess sources={turn.sources} />
+      <SourcesAndProcess sources={turn.sources} onToggle={onSourcesToggle} />
 
       {turn.assistant ? (
         <section className="max-w-[72ch]">
           <div className="rounded-lg border border-border/70 bg-card/85 px-4 py-4 text-card-foreground shadow-xs sm:px-5">
-            <p className="mb-2 text-sm font-semibold text-accent">Parrot</p>
+            <h2 id={"response-" + turn.assistant.id} data-response-id={turn.assistant.id} tabIndex={-1}
+              className="mb-2 rounded-sm text-sm font-semibold text-accent focus-visible:outline-2 focus-visible:outline-ring">
+              Parrot
+            </h2>
             <div
               ref={assistantContentRef}
+              data-message-text
               dir="auto"
               className="wrap-break-word leading-7 [&>*:last-child]:mb-0"
               onCopy={(event) => {
@@ -167,6 +174,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, visibilityOperation, onRe
   return (
     previous.visibilityOperation === next.visibilityOperation &&
     previous.onReplyVisible === next.onReplyVisible &&
+    previous.onSourcesToggle === next.onSourcesToggle &&
     previous.onEdit === next.onEdit &&
     previous.onRetry === next.onRetry &&
     a.key === b.key &&
