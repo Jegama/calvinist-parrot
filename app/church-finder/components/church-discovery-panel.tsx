@@ -1,9 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
-import { useMutation } from "@tanstack/react-query";
-
+import { CollapsibleContent } from "@/components/ui/collapsible";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -12,12 +11,12 @@ import { Spinner } from "@/components/ui/spinner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AlertTriangle, CheckCircle2, Info } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
-import type { ChurchDetail, ChurchSearchResult } from "@/types/church";
-import { checkChurchExists, createChurch, fetchChurchDetail, searchChurches } from "@/app/church-finder/api";
+import type { ChurchDetail } from "@/types/church";
+import { normalizeChurchWebsite } from "@/lib/church-evaluation/website";
+import { createChurch } from "../api";
+import { useChurchDiscovery, type Submission } from "../use-church-discovery";
 import { ChurchObservation } from "./church-observation";
 import { isClientAdminUser } from "@/lib/admin";
-
-type EvaluationStatus = "idle" | "fetching" | "analyzing" | "complete";
 
 type BulkReEvaluationProgress = {
   total: number;
@@ -28,193 +27,106 @@ type BulkReEvaluationProgress = {
 };
 
 type ChurchDiscoveryPanelProps = {
-  onChurchCreated: (church: ChurchDetail) => void;
-  onChurchView: (church: ChurchDetail, explicitlyOpened: boolean) => void;
+  missingId: string | null;
+  onChurchCreated: (church?: ChurchDetail) => void;
+  onChurchView: (id: string, trigger: HTMLButtonElement) => void;
+  onExpand: () => void;
 };
 
-const CRAWL_STATUS_TRANSITION_TIMEOUT = 15000;
+function statusMessage(item: Submission) {
+  switch (item.status) {
+    case "sending": return "Checking this website…";
+    case "checking": return "Checking whether this church was saved…";
+    case "pending": return "We’re already checking this website.";
+    case "offline": return "We couldn’t confirm whether this church was saved.";
+    case "retry": return "We couldn’t find a saved church or a check in progress.";
+    case "existing": return "This church is already in the directory.";
+    case "saved": return "This church has been added to the directory.";
+  }
+}
 
-export function ChurchDiscoveryPanel({ onChurchCreated, onChurchView }: ChurchDiscoveryPanelProps) {
+function actionLabel(item?: Submission) {
+  if (!item || item.status === "retry") return null;
+  if (item.churchId) return "Show result";
+  return item.status === "offline" ? "View status" : "View progress";
+}
+
+export function ChurchDiscoveryPanel(props: ChurchDiscoveryPanelProps) {
+  const { user, loading, draftGeneration, identityUnavailable, refresh } = useAuth();
+  if (loading) return null;
+  if (identityUnavailable) {
+    return (
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-card p-4 text-sm">
+        <p role="alert">We couldn’t check who is using this tab. Try again to open church submissions.</p>
+        <Button type="button" className="min-h-11" onClick={() => void refresh()}>Try again</Button>
+      </div>
+    );
+  }
+  const storageKey = "parrot:church-finder:" + JSON.stringify([draftGeneration, user?.$id ?? null]);
+  return <DiscoveryForm key={storageKey} storageKey={storageKey} {...props} />;
+}
+
+function DiscoveryForm({
+  storageKey, missingId, onChurchCreated, onChurchView, onExpand,
+}: ChurchDiscoveryPanelProps & { storageKey: string }) {
   const { user } = useAuth();
-  const [city, setCity] = useState("");
-  const [state, setState] = useState("");
-  const [searchResults, setSearchResults] = useState<ChurchSearchResult[]>([]);
-  const [searchError, setSearchError] = useState<string | null>(null);
-  const [website, setWebsite] = useState("");
-  const [creationError, setCreationError] = useState<string | null>(null);
-  const [evaluatingIds, setEvaluatingIds] = useState<Set<string>>(new Set());
-  const [existingChurchIds, setExistingChurchIds] = useState<Map<string, string>>(new Map());
-  const [evaluationStatus, setEvaluationStatus] = useState<EvaluationStatus>("idle");
-  const [searchEvaluationStatuses, setSearchEvaluationStatuses] = useState<Map<string, EvaluationStatus>>(new Map());
+  const discovery = useChurchDiscovery(storageKey, missingId, onChurchCreated);
+  const { data, resume, storageError } = discovery;
+  const [invalidWebsite, setInvalidWebsite] = useState(false);
+  const websiteInput = useRef<HTMLInputElement>(null);
+  const resumeButton = useRef<HTMLButtonElement>(null);
+  const focusForm = useRef(false);
+  const focusDomain = useRef<string | null>(null);
+  const direct = submissionFor(data.website);
+
+  function submissionFor(website: string, knownId?: string) {
+    if (knownId) return data.submissions.find(item => item.churchId === knownId);
+    const site = normalizeChurchWebsite(website);
+    // Legacy listings can share a host. Only in-flight work is shared by
+    // domain. A different URL needs its own exact listing lookup.
+    if (!site) return;
+    return data.submissions.find(item => item.domain === site.domain && (!item.churchId || item.website === site.url));
+  }
+
+  function evaluate(website: string, selectedId?: string, knownId?: string) {
+    const site = normalizeChurchWebsite(website);
+    if (!site) {
+      setInvalidWebsite(true);
+      websiteInput.current?.focus();
+      return;
+    }
+    const previous = submissionFor(website, knownId);
+    if (previous && actionLabel(previous)) {
+      if (selectedId) discovery.select(selectedId);
+      document.getElementById("church-check-" + previous.domain)?.focus();
+      return;
+    }
+    focusDomain.current = site.domain;
+    discovery.evaluate(website, selectedId);
+  }
+
+  function finishResume(discard: boolean) {
+    if (discard) discovery.discard();
+    else discovery.accept();
+    focusForm.current = true;
+    onExpand();
+  }
+
+  useLayoutEffect(() => {
+    if (focusForm.current) {
+      focusForm.current = false;
+      (websiteInput.current ?? resumeButton.current)?.focus();
+    } else if (focusDomain.current) {
+      document.getElementById("church-check-" + focusDomain.current)?.focus();
+      focusDomain.current = null;
+    }
+  }, [resume, data.submissions]);
 
   // Bulk re-evaluation state
   const [isBulkReEvaluating, setIsBulkReEvaluating] = useState(false);
   const [bulkProgress, setBulkProgress] = useState<BulkReEvaluationProgress | null>(null);
 
   const isAdmin = isClientAdminUser(user);
-
-  // Simulate progress through evaluation stages
-  useEffect(() => {
-    if (evaluationStatus === "idle") return;
-
-    const timers: NodeJS.Timeout[] = [];
-
-    if (evaluationStatus === "fetching") {
-      // Move to analyzing after 15 seconds (realistic crawl time)
-      const timer = setTimeout(() => {
-        setEvaluationStatus((prev) => (prev === "fetching" ? "analyzing" : prev));
-      }, CRAWL_STATUS_TRANSITION_TIMEOUT);
-      timers.push(timer);
-    }
-
-    return () => {
-      timers.forEach(clearTimeout);
-    };
-  }, [evaluationStatus]);
-
-  const getStatusMessage = (status: EvaluationStatus): string => {
-    switch (status) {
-      case "fetching":
-        return "Fetching info...";
-      case "analyzing":
-        return "Analyzing...";
-      case "complete":
-      case "idle":
-      default:
-        return "";
-    }
-  };
-
-  const searchMutation = useMutation({
-    mutationFn: async () => {
-      const trimmedCity = city.trim();
-      if (!trimmedCity) {
-        throw new Error("City is required for search");
-      }
-      const results = await searchChurches({ city: trimmedCity, state: state.trim() || undefined });
-      return results;
-    },
-    onSuccess: async (results) => {
-      setSearchError(null);
-      // Only show churches with websites since we can't evaluate those without
-      const churchesWithWebsites = results.filter((church) => church.website);
-      setSearchResults(churchesWithWebsites);
-
-      // Check which churches already exist in our database
-      const existenceChecks = await Promise.all(
-        churchesWithWebsites.map(async (church) => {
-          if (!church.website) return { osmId: church.id, exists: false };
-          try {
-            const check = await checkChurchExists(church.website);
-            return { osmId: church.id, exists: check.exists, churchId: check.churchId };
-          } catch {
-            return { osmId: church.id, exists: false };
-          }
-        })
-      );
-
-      // Build map of OSM ID -> our church ID
-      const existingMap = new Map<string, string>();
-      existenceChecks.forEach((check) => {
-        if (check.exists && check.churchId) {
-          existingMap.set(check.osmId, check.churchId);
-        }
-      });
-      setExistingChurchIds(existingMap);
-    },
-    onError: (error: Error) => {
-      setSearchError(error.message || "Unable to search right now");
-      setSearchResults([]);
-    },
-  });
-
-  const createMutation = useMutation({
-    mutationFn: async (websiteUrl: string) => {
-      if (!websiteUrl.trim()) {
-        throw new Error("Website is required");
-      }
-
-      setEvaluationStatus("fetching");
-
-      // Check if church already exists
-      const check = await checkChurchExists(websiteUrl.trim());
-      if (check.exists && check.churchId) {
-        // Fetch and return existing church
-        const existingChurch = await fetchChurchDetail(check.churchId);
-        return { church: existingChurch, wasExisting: true };
-      }
-
-      // Create new evaluation
-      const church = await createChurch({ website: websiteUrl.trim() });
-      return { church, wasExisting: false };
-    },
-    onSuccess: ({ church, wasExisting }) => {
-      setEvaluationStatus("complete");
-      setCreationError(null);
-      setWebsite("");
-      if (wasExisting) {
-        onChurchView(church, false);
-      } else {
-        onChurchCreated(church);
-      }
-      // Reset status after a short delay
-      setTimeout(() => setEvaluationStatus("idle"), 500);
-    },
-    onError: (error: Error) => {
-      setEvaluationStatus("idle");
-      setCreationError(error.message || "Unable to add church right now");
-    },
-  });
-
-  const handleEvaluateFromSearch = async (result: ChurchSearchResult) => {
-    if (!result.website) return;
-
-    setEvaluatingIds((prev) => new Set(prev).add(result.id));
-    setSearchEvaluationStatuses((prev) => new Map(prev).set(result.id, "fetching"));
-    setCreationError(null);
-
-    // Set up progress simulation for this specific church
-    const fetchingTimer = setTimeout(() => {
-      setSearchEvaluationStatuses((prev) => new Map(prev).set(result.id, "analyzing"));
-    }, CRAWL_STATUS_TRANSITION_TIMEOUT);
-
-    try {
-      // Check if church already exists
-      const existingChurchId = existingChurchIds.get(result.id);
-      if (existingChurchId) {
-        // Fetch and show existing church
-        const existingChurch = await fetchChurchDetail(existingChurchId);
-        onChurchView(existingChurch, true);
-      } else {
-        // Create new evaluation
-        const church = await createChurch({ website: result.website });
-        onChurchCreated(church);
-      }
-      setSearchEvaluationStatuses((prev) => new Map(prev).set(result.id, "complete"));
-      // Reset status after a short delay
-      setTimeout(() => {
-        setSearchEvaluationStatuses((prev) => {
-          const next = new Map(prev);
-          next.delete(result.id);
-          return next;
-        });
-      }, 500);
-    } catch (error) {
-      setCreationError(error instanceof Error ? error.message : "Unable to add church right now");
-      setSearchEvaluationStatuses((prev) => {
-        const next = new Map(prev);
-        next.delete(result.id);
-        return next;
-      });
-    } finally {
-      clearTimeout(fetchingTimer);
-      setEvaluatingIds((prev) => {
-        const next = new Set(prev);
-        next.delete(result.id);
-        return next;
-      });
-    }
-  };
 
   const handleBulkReEvaluate = async () => {
     if (!isAdmin || !user?.$id) return;
@@ -301,7 +213,7 @@ export function ChurchDiscoveryPanel({ onChurchCreated, onChurchView }: ChurchDi
     }
   };
 
-  return (
+  const form = (
     <Card className="border border-border bg-card shadow-xs">
       <CardHeader>
         <CardTitle className="text-xl font-semibold text-foreground">Discover and add churches</CardTitle>
@@ -314,28 +226,33 @@ export function ChurchDiscoveryPanel({ onChurchCreated, onChurchView }: ChurchDi
           <h3 className="text-lg font-semibold text-foreground">Evaluate a church by website</h3>
           <div className="flex flex-col gap-3 md:flex-row">
             <Input
-              value={website}
-              onChange={(event) => setWebsite(event.target.value)}
+              ref={websiteInput}
+              value={data.website}
+              inputMode="url"
+              autoCapitalize="none"
+              aria-invalid={invalidWebsite}
+              aria-describedby={invalidWebsite ? "church-website-error" : undefined}
+              onChange={(event) => {
+                setInvalidWebsite(false);
+                discovery.editWebsite(event.target.value);
+              }}
               placeholder="https://examplechurch.org"
               aria-label="Church website"
             />
             <Button
               type="button"
-              onClick={() => createMutation.mutate(website)}
-              disabled={createMutation.status === "pending" || !website.trim()}
-              className="md:w-48 min-w-[160px]"
+              onClick={() => evaluate(data.website)}
+              disabled={!data.website.trim()}
+              className="min-h-11 md:w-48 min-w-[160px]"
             >
-              {createMutation.status === "pending" ? (
-                <span className="flex items-center gap-2 whitespace-nowrap">
-                  <Spinner />
-                  <span className="text-xs">{getStatusMessage(evaluationStatus)}</span>
-                </span>
-              ) : (
-                "Evaluate & add"
-              )}
+              {actionLabel(direct) ?? "Evaluate & add"}
             </Button>
           </div>
-          {creationError ? <p className="text-sm text-red-500">{creationError}</p> : null}
+          {invalidWebsite && (
+            <p id="church-website-error" role="alert" className="text-sm font-medium">
+              Enter a valid church website.
+            </p>
+          )}
           <p className="text-xs text-muted-foreground">
             We read what the church publishes on its website and summarize it with our evaluation pipeline. If a belief
             is not stated online, we cannot infer it.
@@ -359,79 +276,70 @@ export function ChurchDiscoveryPanel({ onChurchCreated, onChurchView }: ChurchDi
           </p>
           <div className="grid gap-3 md:grid-cols-[2fr_1fr_auto]">
             <Input
-              value={city}
-              onChange={(event) => setCity(event.target.value)}
+              value={data.city}
+              onChange={(event) => discovery.editLocation({ city: event.target.value })}
               placeholder="City (e.g., Houston)"
               aria-label="City name"
             />
             <Input
-              value={state}
-              onChange={(event) => setState(event.target.value)}
+              value={data.state}
+              onChange={(event) => discovery.editLocation({ state: event.target.value })}
               placeholder="State (optional)"
               aria-label="State name"
             />
             <Button
               type="button"
-              onClick={() => searchMutation.mutate()}
-              disabled={searchMutation.status === "pending"}
+              onClick={discovery.search}
+              className="min-h-11"
+              disabled={discovery.searching}
             >
-              {searchMutation.status === "pending" ? <Spinner /> : "Search"}
+              {discovery.searching ? <Spinner /> : "Search"}
             </Button>
           </div>
-          {searchError ? <p className="text-sm text-red-500">{searchError}</p> : null}
-          {searchResults.length > 0 ? (
+          {discovery.searchError ? <p role="alert" className="text-sm font-medium">{discovery.searchError}</p> : null}
+          {data.results.length > 0 ? (
             <div className="rounded-md border border-border bg-muted/30 p-3 text-sm shadow-xs">
               <p className="mb-3 font-semibold text-foreground">
-                Found {searchResults.length} {searchResults.length === 1 ? "result" : "results"}
+                Found {data.results.length} {data.results.length === 1 ? "result" : "results"}
               </p>
               <ul className="space-y-3">
-                {existingChurchIds.size > 0 && <ChurchObservation step="results_viewed" />}
-                {searchResults.map((result) => (
+                {data.results.some(item => item.churchId) && <ChurchObservation step="results_viewed" />}
+                {data.results.map((result) => (
                   <li key={result.id} className="rounded-md border border-border bg-card shadow-xs p-3 space-y-2">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex-1 min-w-0">
+                    <div className="flex flex-col items-start justify-between gap-3 sm:flex-row">
+                      <div className="w-full min-w-0 flex-1 [overflow-wrap:anywhere]">
                         <p className="font-medium text-foreground">{result.name}</p>
+                        {data.selectedId === result.id && <p className="text-xs font-medium">Selected church</p>}
                         <p className="text-sm text-muted-foreground">
-                          {result.address.city || "Unknown city"}, {result.address.state || "Unknown state"}
+                          {result.city || "Unknown city"}, {result.state || "Unknown state"}
                         </p>
                         {result.displayName && (
                           <p className="text-xs text-muted-foreground mt-1 truncate">{result.displayName}</p>
                         )}
-                        {result.website ? (
-                          <a
-                            href={result.website}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-xs text-primary hover:underline mt-1 inline-block"
-                          >
-                            {result.website}
-                          </a>
-                        ) : (
-                          <p className="text-xs text-muted-foreground/60 italic mt-1">No website available</p>
-                        )}
-                      </div>
-                      {result.website && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() => handleEvaluateFromSearch(result)}
-                          disabled={evaluatingIds.has(result.id)}
-                          className="shrink-0 min-w-[120px]"
+                        <a
+                          href={result.website}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-xs underline underline-offset-2 mt-1 inline-block"
                         >
-                          {evaluatingIds.has(result.id) ? (
-                            <span className="flex items-center gap-2 whitespace-nowrap">
-                              <Spinner />
-                              <span className="text-xs">
-                                {getStatusMessage(searchEvaluationStatuses.get(result.id) ?? "idle")}
-                              </span>
-                            </span>
-                          ) : existingChurchIds.has(result.id) ? (
-                            "View"
-                          ) : (
-                            "Evaluate"
-                          )}
-                        </Button>
-                      )}
+                          {result.website}
+                        </a>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="min-h-11 w-full shrink-0 sm:w-auto"
+                        onClick={event => {
+                          if (result.churchId && !submissionFor(result.website, result.churchId)) {
+                            discovery.select(result.id);
+                            onChurchView(result.churchId, event.currentTarget);
+                          } else {
+                            evaluate(result.website, result.id, result.churchId);
+                          }
+                        }}
+                      >
+                        {actionLabel(submissionFor(result.website, result.churchId)) ?? (result.churchId ? "View" : "Evaluate")}
+                      </Button>
                     </div>
                   </li>
                 ))}
@@ -549,5 +457,63 @@ export function ChurchDiscoveryPanel({ onChurchCreated, onChurchView }: ChurchDi
         </p>
       </CardContent>
     </Card>
+  );
+
+  return (
+    <>
+      {storageError && (
+        <p role="alert" className="mb-4 text-sm font-medium">
+          We couldn’t save your work in this tab. Keep this page open.
+        </p>
+      )}
+      <div role="status" className="space-y-3">
+        {data.submissions.map(item => (
+          <div
+            key={item.domain}
+            id={"church-check-" + item.domain}
+            tabIndex={-1}
+            className="flex flex-wrap items-center gap-3 rounded-lg border bg-card p-4 text-sm text-foreground scroll-mt-24"
+          >
+            <div className="min-w-0 grow [overflow-wrap:anywhere]">
+              <p className="font-semibold">{item.domain}</p>
+              <p>{statusMessage(item)}</p>
+            </div>
+            {item.churchId && (
+              <Button type="button" className="min-h-11" onClick={event => onChurchView(item.churchId!, event.currentTarget)}>
+                {item.status === "existing" ? "View existing church" : "View church"}
+              </Button>
+            )}
+            {(item.status === "offline" || item.status === "retry") && (
+              <Button type="button" className="min-h-11" onClick={() => {
+                focusDomain.current = item.domain;
+                discovery.retry(item);
+              }}>
+                {item.status === "retry" ? "Try again" : "Check again"}
+              </Button>
+            )}
+            {(item.churchId || item.status === "retry") && (
+              <Button type="button" className="min-h-11" variant="outline" onClick={() => {
+                discovery.dismiss(item);
+                focusForm.current = true;
+                onExpand();
+              }}>
+                Dismiss
+              </Button>
+            )}
+          </div>
+        ))}
+      </div>
+      {resume ? (
+        <div className="mt-4 flex flex-wrap items-center gap-3 rounded-lg border bg-card p-4 text-sm">
+          <p className="grow font-semibold">Resume your church submission?</p>
+          <Button ref={resumeButton} type="button" className="min-h-11" onClick={() => finishResume(false)}>Resume draft</Button>
+          <Button type="button" className="min-h-11" variant="outline" onClick={() => finishResume(true)}>Discard draft</Button>
+        </div>
+      ) : (
+        <CollapsibleContent forceMount className="mt-4 max-lg:data-[state=closed]:hidden">
+          {form}
+        </CollapsibleContent>
+      )}
+    </>
   );
 }

@@ -260,6 +260,30 @@ it.each(["original", "independent"])("resets a password from the email link in a
   expect(push).toHaveBeenCalledWith(originalTab ? resumeSharePath : "/");
 });
 
+it("distinguishes a failed identity lookup from a confirmed guest before restoring drafts", async () => {
+  function Identity() {
+    const { user, loading, identityUnavailable, refresh } = useAuth();
+    return <button onClick={() => void refresh()}>
+      {loading ? "Loading" : identityUnavailable ? "Unavailable" : user?.$id ?? "Guest"}
+    </button>;
+  }
+  transport.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await act(async () => root.render(<QueryClientProvider client={new QueryClient()}>
+    <AuthProvider><Identity /></AuthProvider>
+  </QueryClientProvider>));
+  const button = container.querySelector("button")!;
+  expect(button.textContent).toBe("Unavailable");
+  transport.mockResolvedValueOnce(Response.json({ authenticated: false }));
+  await act(async () => button.click());
+  expect(button.textContent).toBe("Guest");
+  transport.mockResolvedValueOnce(Response.json({}));
+  await act(async () => button.click());
+  expect(button.textContent).toBe("Unavailable");
+  transport.mockResolvedValueOnce(Response.json(signedIn));
+  await act(async () => button.click());
+  expect(button.textContent).toBe(providerUser.$id);
+});
+
 it("ignores an older session refresh that finishes after a credential or profile update", async () => {
   function Actions() {
     const { refresh, updateCredentials, updateProfile } = useAuth();

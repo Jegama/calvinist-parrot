@@ -31,6 +31,11 @@ type SessionIdentity = {
   user: AppwriteUser | null;
   profile: ProfileSnapshot | null;
   verificationEmailSent: boolean;
+  identityUnavailable: boolean;
+};
+
+const unavailableIdentity: SessionIdentity = {
+  user: null, profile: null, verificationEmailSent: false, identityUnavailable: true,
 };
 
 type AuthContextValue = SessionIdentity & {
@@ -92,7 +97,7 @@ async function rememberSignOut(generation: string | null, userId?: string) {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [draftGeneration] = useState(currentChatLogout);
   const [retired, setRetired] = useState(false);
-  const [identity, setIdentity] = useState<SessionIdentity>({ user: null, profile: null, verificationEmailSent: false });
+  const [identity, setIdentity] = useState<SessionIdentity>(unavailableIdentity);
   const [loading, setLoading] = useState(true);
   const queryClient = useQueryClient();
   const activeUserId = useRef<string | undefined>(undefined);
@@ -120,12 +125,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [atRisk, retired]);
 
-  const setUser = useCallback((user: AppwriteUser | null, profile?: ProfileSnapshot | null, verificationEmailSent = false) => {
-    activeUserId.current = user?.$id;
+  const applyIdentity = useCallback((next: SessionIdentity) => {
+    activeUserId.current = next.user?.$id;
     authRevision.current++;
-    setIdentity({ user, profile: profile ?? null, verificationEmailSent });
+    setIdentity(next);
     setLoading(false);
   }, []);
+
+  const setUser = useCallback((user: AppwriteUser | null, profile?: ProfileSnapshot | null, verificationEmailSent = false) => {
+    applyIdentity({ user, profile: profile ?? null, verificationEmailSent, identityUnavailable: false });
+  }, [applyIdentity]);
 
   const updateProfile = useCallback((userId: string, profile: ProfileSnapshot) => {
     if (activeUserId.current !== userId) return;
@@ -153,17 +162,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const payload = await readSession(options?.requireConfirmation ? AbortSignal.timeout(15_000) : undefined);
       if (revision !== authRevision.current) return false;
-      if (options?.requireConfirmation &&
-        payload.authenticated !== false && !(payload.authenticated === true && payload.user?.$id)) return false;
+      if (payload.authenticated !== false && !(payload.authenticated === true && payload.user?.$id)) {
+        throw new Error("Could not confirm the current account.");
+      }
       setUser(payload.authenticated ? payload.user ?? null : null, payload.profile, payload.verificationEmailSent);
       return true;
     } catch {
       // An interrupted lookup on Back is not a sign-out. Leave the chat
       // masked and mounted until its owner can be checked again.
-      if (revision === authRevision.current && !options?.requireConfirmation) setUser(null);
+      // A failed read must not restore a guest's saved work under an unknown owner.
+      if (revision === authRevision.current && !options?.requireConfirmation) applyIdentity(unavailableIdentity);
       return false;
     }
-  }, [setUser]);
+  }, [applyIdentity, setUser]);
 
   const verifyAccount = useCallback(async (check: { posting: boolean }) => {
     const revision = authRevision.current;

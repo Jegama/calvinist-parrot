@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ChurchEvaluationRaw, CoreDoctrineMap } from "@/types/church";
+import { normalizedCore, rawEvaluation } from "@/tests/fixtures/church-evaluation";
 import { ChurchEvaluationTimeoutError } from "@/lib/church-evaluation/runtime";
 
 const mocks = vi.hoisted(() => {
   const transactionClient = {
+    $executeRaw: vi.fn(),
     church: {
-      findUnique: vi.fn(),
       update: vi.fn(),
       create: vi.fn(),
     },
@@ -33,6 +33,9 @@ const mocks = vi.hoisted(() => {
     mapChurchToDetail: vi.fn(),
     transactionClient,
     prisma: {
+      $executeRaw: vi.fn(),
+      $queryRaw: vi.fn(),
+      churchSubmission: { deleteMany: vi.fn() },
       church: {
         findUnique: vi.fn(),
       },
@@ -78,86 +81,6 @@ import { maxDuration, POST } from "./route";
 import { POST as webPost } from "@/app/api/web/churches/route";
 import { GET as readSavedChurch } from "./[id]/route";
 
-const normalizedCore = {
-  trinity: "true",
-  gospel: "true",
-  justification_by_faith: "true",
-  christ_deity_humanity: "true",
-  scripture_authority: "true",
-  incarnation_virgin_birth: "true",
-  atonement_necessary_sufficient: "true",
-  resurrection_of_jesus: "true",
-  return_and_judgment: "true",
-  character_of_god: "true",
-} satisfies CoreDoctrineMap;
-
-const rawEvaluation: ChurchEvaluationRaw = {
-  metadata: {
-    model: "gemini-3.6-flash",
-    prompt_version: "2026-07-28",
-    policy_version: "2026-07-26",
-    evaluated_at: "2026-07-28T00:00:00.000Z",
-    source_pages: [{
-      requested_url: "https://example.church/",
-      resolved_url: "https://example.church/",
-      content_sha256: "abc123",
-    }],
-  },
-  church: {
-    name: "Example Church",
-    website: "https://example.church/",
-    addresses: [{
-      street_1: "1 Church Way",
-      street_2: null,
-      city: "Austin",
-      state: "TX",
-      post_code: "78701",
-      source_url: "https://example.church/visit",
-    }],
-    contacts: { phone: null, email: null },
-    service_times: ["Sunday 10:00"],
-    best_pages_for: {
-      beliefs: "https://example.church/beliefs",
-      confession: null,
-      about: "https://example.church/about",
-      leadership: "https://example.church/leadership",
-    },
-    denomination: {
-      label: "Reformed Baptist",
-      confidence: 0.9,
-      signals: ["confession"],
-    },
-    confession: {
-      adopted: true,
-      name: "Second London Baptist Confession (1689)",
-      source_url: "https://example.church/beliefs",
-    },
-    core_doctrines: normalizedCore,
-    secondary: {
-      baptism: null,
-      governance: null,
-      lords_supper: null,
-      gifts: null,
-      sanctification: null,
-      continuity: null,
-      security: null,
-      atonement_model: null,
-    },
-    tertiary: {
-      eschatology: null,
-      worship_style: null,
-      counseling: null,
-      creation: null,
-      christian_liberty: null,
-      discipline: null,
-      parachurch: null,
-      marriage_roles: null,
-    },
-    badges: ["📜 Reformed"],
-    notes: [],
-  },
-};
-
 const persistedChurch = {
   id: "church-1",
   addresses: [{
@@ -186,10 +109,11 @@ describe("POST /api/churches", () => {
       async (callback: (tx: typeof mocks.transactionClient) => unknown) =>
         callback(mocks.transactionClient),
     );
-    mocks.prisma.church.findUnique.mockReset()
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(persistedChurch);
-    mocks.transactionClient.church.findUnique.mockResolvedValue(null);
+    mocks.prisma.$executeRaw.mockResolvedValue(1);
+    mocks.prisma.$queryRaw.mockResolvedValue([]);
+    mocks.prisma.churchSubmission.deleteMany.mockResolvedValue({ count: 1 });
+    mocks.prisma.church.findUnique.mockResolvedValue(persistedChurch);
+    mocks.transactionClient.$executeRaw.mockResolvedValue(1);
     mocks.transactionClient.church.create.mockResolvedValue({ id: "church-1" });
     mocks.transactionClient.churchAddress.create.mockResolvedValue(persistedChurch.addresses[0]);
     mocks.extractChurchEvaluation.mockResolvedValue(rawEvaluation);
@@ -242,7 +166,6 @@ describe("POST /api/churches", () => {
 
     // A saved detail read through an MCP fixture executes the same read-only
     // handler, while the paid job keeps the original server entry channel.
-    mocks.prisma.church.findUnique.mockResolvedValueOnce(persistedChurch);
     const saved = await readSavedChurch(new Request("http://localhost/mcp/churches/church-1"),
       { params: Promise.resolve({ id: "church-1" }) });
     expect(saved.status).toBe(200);
@@ -265,12 +188,14 @@ describe("POST /api/churches", () => {
   });
 
   it("returns an existing church without starting another evaluation", async () => {
-    mocks.prisma.church.findUnique.mockReset().mockResolvedValueOnce({ id: "church-1" });
+    mocks.prisma.$queryRaw.mockResolvedValueOnce([{ id: "church-1", website: "https://example.church/" }]);
     const response = await webPost(new Request("http://localhost/api/web/churches", {
       method: "POST",
       body: JSON.stringify({ website: "https://example.church" }),
     }));
     expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ exists: true, churchId: "church-1" });
+    expect(mocks.prisma.churchSubmission.deleteMany).toHaveBeenCalledOnce();
     expect(mocks.extractChurchEvaluation).not.toHaveBeenCalled();
     expect(mocks.transactionClient.churchEvaluation.create).not.toHaveBeenCalled();
     expect(mocks.after).not.toHaveBeenCalled();
@@ -288,6 +213,10 @@ describe("POST /api/churches", () => {
     }));
 
     expect(response.status).toBe(504);
+    const { operation } = mocks.extractChurchEvaluation.mock.calls[0][1];
+    expect(mocks.prisma.churchSubmission.deleteMany).toHaveBeenCalledWith({
+      where: { domain: "example.church", operationId: operation.operationId },
+    });
     await expect(response.json()).resolves.toEqual({
       error:
         "Church evaluation timed out while waiting for an upstream service. Please try again.",

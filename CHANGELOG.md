@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.10.0 — December 16, 2026
+
+- Resume an unfinished Church Finder submission after leaving the page. City results and pasted websites now share one check per domain, and a finished check keeps any newer draft intact. [#214](https://github.com/Jegama/calvinist-parrot/pull/214)
+- Apply the Prisma migration `20261216000000_church_submission` before deployment.
+
 ## 4.9.0 — December 16, 2026
 
 - In Prayer Tracker, reopen a request from Answered stories and use Undo to restore its original answer date. When your partner moves a request out of your filtered list, follow the notice to its new location. [#213](https://github.com/Jegama/calvinist-parrot/pull/213)

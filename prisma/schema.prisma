@@ -347,6 +347,13 @@ model MemoryStore {
   @@map("store")
 }
 
+// One active check per normalized church domain. A crashed worker's claim expires.
+model ChurchSubmission {
+  domain      String   @id
+  operationId String   @db.Uuid
+  startedAt   DateTime @default(now()) @db.Timestamptz(3)
+}
+
 model church {
   id                     String              @id @default(cuid())
   name                   String

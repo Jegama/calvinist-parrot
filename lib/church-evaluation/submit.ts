@@ -23,20 +23,11 @@ import {
   runEvaluationStage,
 } from "./runtime";
 import { canGeocodeAddress } from "./geocode";
+import { checkSubmission, claimSubmission, findSavedChurch, finishSubmission } from "./submission";
+import { normalizeChurchWebsite } from "./website";
 import { churchUsageStage, newChurchEvaluationOperation } from "./usage";
 
 const BACKGROUND_GEOCODING_BUDGET_MS = 20_000;
-
-function ensureUrl(value: string): string {
-  try {
-    const url = new URL(value);
-    return url.toString();
-  } catch {
-    const prefixed = `https://${value}`;
-    const url = new URL(prefixed);
-    return url.toString();
-  }
-}
 
 /**
  * Build normalized evaluation data for database persistence
@@ -141,37 +132,15 @@ export async function evaluateChurch(request: Request, channel: ChatChannel) {
     return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
   }
 
-  const websiteInput = typeof payload.website === "string" ? payload.website.trim() : "";
+  const websiteInput = typeof payload?.website === "string" ? payload.website.trim() : "";
   if (!websiteInput) {
     return NextResponse.json({ error: "website is required" }, { status: 400 });
   }
 
   const forceReEvaluate = payload.forceReEvaluate === true;
 
-  let websiteUrl: string;
-  try {
-    websiteUrl = ensureUrl(websiteInput);
-  } catch {
-    return NextResponse.json({ error: "Invalid website URL" }, { status: 400 });
-  }
-
-  // Check if church already exists
-  const existing = await prisma.church.findUnique({
-    where: { website: websiteUrl },
-    select: { id: true },
-  });
-
-  // If church exists and not forcing re-evaluation, return error
-  if (existing && !forceReEvaluate) {
-    return NextResponse.json(
-      {
-        error: "Church already exists",
-        churchId: existing.id,
-        exists: true,
-      },
-      { status: 409 }
-    );
-  }
+  const site = normalizeChurchWebsite(websiteInput);
+  if (!site) return NextResponse.json({ error: "Invalid website URL" }, { status: 400 });
 
   // If forcing re-evaluation, validate admin permission
   if (forceReEvaluate) {
@@ -188,8 +157,29 @@ export async function evaluateChurch(request: Request, channel: ChatChannel) {
   const evaluationStartedAt = Date.now();
   let sourcePageCount = 0;
 
+  const operation = newChurchEvaluationOperation(channel);
+  let claimed = false;
   try {
-    const operation = newChurchEvaluationOperation(channel);
+    claimed = Boolean(await claimSubmission(site.domain, operation.operationId));
+    if (!claimed) {
+      const check = await checkSubmission(site);
+      if (check.exists || check.pending) {
+        const error = check.exists ? "Church already exists" : "Church evaluation already in progress";
+        return NextResponse.json({ ...check, error }, { status: 409 });
+      }
+      return NextResponse.json({ error: "The previous evaluation ended. Please try again." }, { status: 503 });
+    }
+
+    // A prior worker may have finished just before this claim. Recheck the
+    // directory before starting any external work, even after a client preflight.
+    const existing = await findSavedChurch(site);
+    if (existing && !forceReEvaluate) {
+      return NextResponse.json(
+        { error: "Church already exists", churchId: existing.id, exists: true },
+        { status: 409 },
+      );
+    }
+    const websiteUrl = existing ? normalizeChurchWebsite(existing.website)?.url ?? site.url : site.url;
     const rawEvaluation: ChurchEvaluationRaw = await extractChurchEvaluation(websiteUrl, { operation });
     sourcePageCount = rawEvaluation.metadata?.source_pages.length ?? 0;
     const processed = await measureEvaluationStage({
@@ -199,8 +189,7 @@ export async function evaluateChurch(request: Request, channel: ChatChannel) {
     });
 
     const churchData = rawEvaluation.church;
-    const fallbackName = new URL(websiteUrl).hostname.replace(/^www\./, "");
-    const churchName = churchData.name?.trim() || fallbackName;
+    const churchName = churchData.name?.trim() || site.domain;
 
     const addresses = Array.isArray(churchData.addresses) ? churchData.addresses : [];
     const serviceTimes = Array.isArray(churchData.service_times) ? churchData.service_times : [];
@@ -213,7 +202,7 @@ export async function evaluateChurch(request: Request, channel: ChatChannel) {
 
     const baseData = {
       name: churchName,
-      website: websiteUrl,
+      website: existing?.website ?? websiteUrl,
       phone: churchData.contacts?.phone ?? null,
       email: churchData.contacts?.email ?? null,
       denominationLabel: churchData.denomination?.label ?? null,
@@ -233,15 +222,11 @@ export async function evaluateChurch(request: Request, channel: ChatChannel) {
       dimensions: { sourcePageCount },
       operation: async () => {
         const { churchId, geocodingTasks } = await prisma.$transaction(async (tx) => {
-          const existingChurch = await tx.church.findUnique({
-            where: { website: websiteUrl },
-            select: { id: true },
-          });
-
+          await finishSubmission(tx, site.domain, operation.operationId);
           let persistedChurchId: string;
 
-          if (existingChurch) {
-            persistedChurchId = existingChurch.id;
+          if (existing) {
+            persistedChurchId = existing.id;
             await tx.church.update({
               where: { id: persistedChurchId },
               data: baseData,
@@ -300,6 +285,8 @@ export async function evaluateChurch(request: Request, channel: ChatChannel) {
 
           return { churchId: persistedChurchId, geocodingTasks };
         });
+
+        claimed = false;
 
         const savedChurch = await prisma.church.findUnique({
           where: { id: churchId },
@@ -397,5 +384,11 @@ export async function evaluateChurch(request: Request, channel: ChatChannel) {
       { error: errorMessage.length < 200 ? errorMessage : "Unable to evaluate church at this time" },
       { status: 500 }
     );
+  } finally {
+    if (claimed) {
+      await prisma.churchSubmission.deleteMany({
+        where: { domain: site.domain, operationId: operation.operationId },
+      }).catch(error => console.error("Failed to release church evaluation claim", error));
+    }
   }
 }
