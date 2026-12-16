@@ -8,8 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { authFormHref } from "@/lib/mcp/auth-return";
-import { pendingShareToken } from "@/lib/share-continuation";
+import { authFormHref, pendingAuthContinuation } from "@/lib/mcp/auth-return";
 
 function subscribeToTabStorage(update: () => void) {
   window.addEventListener("storage", update);
@@ -25,7 +24,7 @@ function ResetPasswordPageContent() {
   const [successMessage, setSuccessMessage] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   // The reset email has a fixed destination. Only the tab holding the intent resumes it.
-  const shareReturn = useSyncExternalStore(subscribeToTabStorage, () => Boolean(pendingShareToken()), () => false);
+  const continuation = useSyncExternalStore(subscribeToTabStorage, pendingAuthContinuation, () => null);
 
   const userId = searchParams.get("userId") ?? "";
   const secret = searchParams.get("secret") ?? "";
@@ -63,7 +62,7 @@ function ResetPasswordPageContent() {
       }
 
       setSuccessMessage("Your password has been reset. Redirecting to login...");
-      setTimeout(() => router.replace(authFormHref("/login", null, shareReturn)), 1200);
+      setTimeout(() => router.replace(authFormHref("/login", null, continuation)), 1200);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Failed to reset password.");
     } finally {
@@ -109,7 +108,7 @@ function ResetPasswordPageContent() {
             <Button type="submit" className="w-full" disabled={Boolean(linkError || successMessage) || isSubmitting}>
               {isSubmitting ? "Resetting..." : "Reset Password"}
             </Button>
-            <Link href={authFormHref("/forgot-password", null, shareReturn)} className="text-center text-sm underline">Request a new reset link</Link>
+            <Link href={authFormHref("/forgot-password", null, continuation)} className="text-center text-sm underline">Request a new reset link</Link>
           </CardContent>
         </Card>
       </form>

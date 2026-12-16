@@ -998,7 +998,11 @@ it.each([true, false])("rechecks a changed session before allowing a fresh creat
     chats: [{ id: "old", conversationName: "Old title", modifiedAt: timestamp }],
   }, { headers: user ? {} : { "x-parrot-guest-scope": guest } });
   await visit("home");
-  expect(container.textContent).toContain("Old title");
+  // The query can finish before React renders the history for the first account.
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(container.textContent).toContain("Old title");
+  });
   await write("Private question");
   user = signedIn ? null : "account-two";
   let verify!: () => void;
@@ -1162,5 +1166,24 @@ it("keeps typing and sending usable when session storage is unavailable", async 
   expect(container.textContent).toContain("Keep this tab open");
   await submitTwice();
   expect(editor().value).toBe(longQuestion);
+  expect(editor().disabled).toBe(false);
+});
+
+it.each([[400, 1], [404, 5]])("offers a route back to chat for a %i after the expected attempts", async (status, attempts) => {
+  const original = transport.getMockImplementation()!;
+  const path = `/api/web/chats/${params.chatId}`;
+  transport.mockImplementation(async (url, options) =>
+    url === path ? new Response(null, { status }) : original(url, options));
+  await visit();
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(button("Try again")).toBeDefined();
+  }, { timeout: 4500 });
+  expect(transport.mock.calls.filter(([url]) => url === path)).toHaveLength(attempts);
+  expect(container.textContent).toContain("We couldn’t find this page.");
+  expect(container.querySelector('[role="alert"] a[href="/"]')?.textContent).toBe("Back to chat");
+  transport.mockImplementation(original);
+  await act(async () => { button("Try again")!.click(); });
+  expect(container.textContent).not.toContain("We couldn’t find this page.");
   expect(editor().disabled).toBe(false);
 });

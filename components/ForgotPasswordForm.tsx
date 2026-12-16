@@ -8,9 +8,9 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { authFormHref } from "@/lib/mcp/auth-return";
+import { authFormHref, type AuthContinuation } from "@/lib/mcp/auth-return";
 
-export function ForgotPasswordForm({ shareReturn }: { shareReturn: boolean }) {
+export function ForgotPasswordForm({ continuation }: { continuation: AuthContinuation }) {
   const [email, setEmail] = useState("");
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
@@ -50,7 +50,8 @@ export function ForgotPasswordForm({ shareReturn }: { shareReturn: boolean }) {
         </CardHeader>
         <CardContent>
           {message && <p role="status" className="text-success mb-4">{message}
-            {shareReturn && " If you reset your password in another tab, return here to sign in and continue your shared conversation."}
+            {continuation === "share" && " If you reset your password in another tab, return here to sign in and continue your shared conversation."}
+            {continuation === "answers" && " If you reset your password in another tab, return here to sign in and view your previous answers."}
           </p>}
           {errorMessage && <p role="alert" className="text-destructive mb-4">{errorMessage}</p>}
           <div className="grid gap-4">
@@ -67,7 +68,7 @@ export function ForgotPasswordForm({ shareReturn }: { shareReturn: boolean }) {
             </div>
             <Button type="submit" className="w-full">Send Recovery Email</Button>
             <div className="mt-4 text-center text-sm">
-              <Link href={authFormHref("/login", null, shareReturn)} className="underline">
+              <Link href={authFormHref("/login", null, continuation)} className="underline">
                 Back to Login
               </Link>
             </div>

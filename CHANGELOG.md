@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.12.1 — December 16, 2026
+
+- Read API examples and evaluation rules on narrow screens, keep navigation in reach and return to your place in a devotional. Find saved answers from the retired Counsel of Three page, request private beta access from a restricted report and get back to chat from a missing page. [#218](https://github.com/Jegama/calvinist-parrot/pull/218)
+
 ## 4.12.0 — December 16, 2026
 
 - Share a church listing and return to the same place in the directory. See active filters, open the add form beside city search and compare service times, addresses and evidence for a church’s beliefs. [#217](https://github.com/Jegama/calvinist-parrot/pull/217)

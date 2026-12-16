@@ -3,13 +3,16 @@
 "use client";
 
 import { useEffect, useMemo } from "react";
+import { useRouter } from "next/navigation";
+import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { ProtectedView } from "@/components/ProtectedView";
 import { useAuth } from "@/hooks/use-auth";
+import { answersLoginPath, isAnswersVisit } from "@/lib/mcp/auth-return";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toMembershipInfo, toPrayerSpace, type ProfileOverviewResponse } from "./types";
 import { useProfileUiStore } from "./ui-store";
-import { fetchProfileOverview } from "./api";
+import { fetchProfileOverview, ProfileSessionError } from "./api";
 import { AccountCredentials } from "./components/account-credentials";
 import { ProfileCard } from "./components/profile-card";
 import { PrayerJourneyCard } from "./components/prayer-journey-card";
@@ -19,7 +22,8 @@ import { PreviousQuestionsCard } from "./components/previous-questions-card";
 
 export default function ProfilePage() {
   const resetUi = useProfileUiStore(state => state.resetUi);
-  const { user, displayName, updateProfile, logout } = useAuth();
+  const { user, loading, identityUnavailable, refresh, displayName, updateProfile, logout } = useAuth();
+  const router = useRouter();
 
   const queryClient = useQueryClient();
   const profileQueryKey = useMemo(() => ["profile-overview", user?.$id ?? "guest"], [user?.$id]);
@@ -29,6 +33,13 @@ export default function ProfilePage() {
     queryFn: async () => {
       const revision = queryClient.getQueryState(profileQueryKey)?.dataUpdateCount;
       const overview = await fetchProfileOverview();
+      if (!Array.isArray(overview.questions)) throw new Error("Missing question history");
+      // Another window can switch accounts between the session and overview reads.
+      // Never cache that response under the previous reader's key.
+      if ((overview.profile && overview.profile.appwriteUserId !== user?.$id) ||
+          overview.questions.some(question => question.userId !== user?.$id)) {
+        throw new ProfileSessionError();
+      }
       const latest = queryClient.getQueryState<ProfileOverviewResponse>(profileQueryKey);
       // Only the denomination is updated locally. Let a name or household
       // refresh finish, preserving a choice confirmed after that read began.
@@ -38,9 +49,9 @@ export default function ProfilePage() {
       return overview;
     },
     staleTime: 1000 * 60 * 5,
+    retry: false,
   });
 
-  const questions = profileOverview.data?.questions ?? [];
   const profileStats = profileOverview.data?.profile ?? null;
 
   const space = useMemo(() => {
@@ -56,8 +67,9 @@ export default function ProfilePage() {
   useEffect(() => {
     if (!user) {
       resetUi();
+      if (!loading && !identityUnavailable) router.replace(isAnswersVisit() ? answersLoginPath : "/login");
     }
-  }, [resetUi, user]);
+  }, [identityUnavailable, loading, resetUi, router, user]);
 
   const confirmDenomination = (denomination: string) => {
     queryClient.setQueryData<ProfileOverviewResponse>(profileQueryKey, current => current?.profile
@@ -65,23 +77,43 @@ export default function ProfilePage() {
       : undefined);
   };
 
+  const expired = profileOverview.error instanceof ProfileSessionError;
   const fallback = (
     <Card className="max-w-2xl mx-auto mt-8 mb-8">
       <CardHeader>
         <CardTitle>Profile</CardTitle>
       </CardHeader>
       <CardContent>
-        <p>Checking your session… you&apos;ll be redirected to login if needed.</p>
+        {loading ? <p role="status">Checking your session…</p> : expired ? (
+          <div className="space-y-3">
+            <p role="alert">Your session may have expired or the account may have changed.</p>
+            <Button asChild className="h-auto min-h-11 whitespace-normal text-center">
+              <a href={isAnswersVisit() ? answersLoginPath : "/login"}>Sign in again</a>
+            </Button>
+          </div>
+        ) : identityUnavailable ? (
+          <div className="space-y-3">
+            <p role="alert">We couldn’t check your account. Check your connection and try again.</p>
+            <Button className="min-h-11" onClick={() => void refresh()}>Try again</Button>
+          </div>
+        ) : <p role="status">Taking you to sign in…</p>}
       </CardContent>
     </Card>
   );
 
-  if (!user) {
-    return <ProtectedView fallback={fallback} />;
-  }
+  if (!user || expired) return fallback;
 
   return (
     <ProtectedView fallback={fallback}>
+      {profileOverview.isPending && isAnswersVisit() && (
+        <p className="mx-auto mt-8 max-w-sm" role="status">Loading your previous questions…</p>
+      )}
+      {profileOverview.isError && (
+        <div className="mx-auto mt-4 max-w-sm" role="alert">
+          <p>We couldn’t load your profile and previous answers.</p>
+          <Button className="min-h-11" variant="link" onClick={() => profileOverview.refetch()}>Try again</Button>
+        </div>
+      )}
       <ProfileCard
         key={user.$id}
         profile={profileOverview.data?.profile}
@@ -95,13 +127,6 @@ export default function ProfilePage() {
       >
         <AccountCredentials />
       </ProfileCard>
-
-      {profileOverview.isError && !profileOverview.data && (
-        <div className="mx-auto mt-4 max-w-sm" role="alert">
-          <p>Your profile details could not be loaded.</p>
-          <button className="underline" onClick={() => profileOverview.refetch()}>Try again</button>
-        </div>
-      )}
 
       {profileStats && (
         <TheologicalPreferencesCard key={`denomination:${user.$id}`} stats={profileStats} onUpdate={confirmDenomination} />
@@ -117,7 +142,9 @@ export default function ProfilePage() {
 
       {profileStats && space && <PrayerJourneyCard stats={profileStats} />}
 
-      <PreviousQuestionsCard questions={questions} />
+      {profileOverview.isSuccess && profileOverview.data.questions && (
+        <PreviousQuestionsCard key={`answers:${user.$id}`} questions={profileOverview.data.questions} />
+      )}
     </ProtectedView>
   );
 }

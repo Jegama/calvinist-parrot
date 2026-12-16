@@ -1,11 +1,11 @@
-// app/components/Header.tsx
-
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import NextLink from "next/link";
 import Image from "next/image";
-import { Button } from "@/components/ui/button";
+import { usePathname } from "next/navigation";
+import { LogIn, UserPlus } from "lucide-react";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/theme-toggle";
 import {
   DropdownMenu,
@@ -19,14 +19,72 @@ import { useAuth } from "@/hooks/use-auth";
 import { useHeaderConfig } from "@/components/providers/header-config-provider";
 import { cn } from "@/lib/utils";
 
+const primaryLinks = [
+  { href: "/", label: "Chat" },
+  { href: "/devotional", label: "Devotional" },
+  { href: "/journal", label: "Journal" },
+  { href: "/prayer-tracker", label: "Prayer Tracker" },
+  { href: "/kids-discipleship", label: "Heritage" },
+  { href: "/church-finder", label: "Church Finder" },
+  { href: "/about", label: "About" },
+];
+const labsLinks = [
+  { href: "/connect", label: "Connect to Parrot" },
+  { href: "/llm-evaluation-dashboard", label: "AI Evaluation Dashboard", mobile: "AI Eval (Labs)" },
+  { href: "/sermon-evaluation", label: "Sermon Evaluation", mobile: "Sermon Evaluation (Labs)" },
+];
+
+// These reading pages are reached through About, outside its URL hierarchy.
+const aboutPages = ["/documentation-parrot-chat", "/documentation-parrot-qa", "/doctrinal-statement", "/privacy-policy"];
+const readingPages = [
+  ...aboutPages, "/about", "/devotional", "/connect", "/share/conversation", "/profile", "/parrot-qa",
+  "/prayer-tracker/family-worship", "/church-finder/guide", "/church-finder/policy",
+  "/kids-discipleship/framework", "/llm-evaluation-dashboard/framework",
+];
+const currentStyle = "aria-[current]:underline decoration-2 underline-offset-4";
+const menuStyle = "min-w-0 max-w-[calc(100vw-1rem)] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto [overflow-wrap:anywhere]";
+
 export function Header() {
+  const pathname = usePathname();
+  // The devotional restores its asynchronously loaded text on pagehide and
+  // return. Use document navigation for its header as well as its article.
+  const devotional = pathname === "/devotional";
+  const Link = devotional ? "a" : NextLink;
+  const prefetch = Link === "a" ? undefined : false;
   const { user, displayName, loading } = useAuth();
   const { config } = useHeaderConfig();
   const [isScrolled, setIsScrolled] = useState(false);
   const lastScrolledRef = useRef<boolean>(false);
   const headerRef = useRef<HTMLElement>(null);
-  const compactChat = isScrolled && config.scrollContainer !== null;
-  const hideNavigation = isScrolled && !compactChat;
+  const reading = readingPages.includes(pathname) || pathname.startsWith("/sermon-evaluation/");
+  // Keep the devotional header at one height so restoring a reading doesn't
+  // shrink the header and trigger another browser scroll adjustment.
+  const compact = devotional || (isScrolled && (config.scrollContainer !== null || reading));
+  const logoSize = isScrolled ? "1.5rem" : devotional ? "2rem" : "3rem";
+  const hideNavigation = isScrolled && !compact;
+
+  function current(href: string) {
+    if (pathname === href) return "page";
+    if (pathname.startsWith(`${href}/`)) return "location";
+    if (href === "/about" && aboutPages.includes(pathname)) return "location";
+    if (href === "/" && (config.scrollContainer || pathname === "/share/conversation")) return "location";
+  }
+
+  function menuLink({ href, label }: { href: string; label: string }) {
+    return (
+      <DropdownMenuItem key={href} asChild>
+        <Link href={href} prefetch={prefetch} aria-current={current(href)} className={cn("min-h-11 w-full", currentStyle)}>
+          {label}
+        </Link>
+      </DropdownMenuItem>
+    );
+  }
+
+  const accountStyle = cn(
+    "@max-[36rem]:px-2 @max-[36rem]:text-xs",
+    compact || reading ? "h-11" : "max-sm:h-8",
+    currentStyle,
+  );
 
   useEffect(() => {
     const scrollTarget = config.scrollContainer ?? window;
@@ -70,35 +128,35 @@ export function Header() {
     <header
       ref={headerRef}
       className={`app-header sticky top-0 z-50 w-full px-2 transition-all duration-700 ease-in-out motion-reduce:transition-none sm:px-4 ${
-        isScrolled ? "liquid-glass-header" : ""
+        isScrolled && !reading ? "liquid-glass-header" : ""
       }`}
       style={{
-        paddingTop: isScrolled ? "0.25rem" : "0.5rem",
-        paddingBottom: isScrolled ? "0.25rem" : "0.5rem",
+        paddingTop: devotional || isScrolled ? "0.25rem" : "0.5rem",
+        paddingBottom: devotional || isScrolled ? "0.25rem" : "0.5rem",
       }}
     >
       <div
-        className="container mx-auto flex items-center transition-all duration-700 ease-in-out motion-reduce:transition-none"
+        className="@container container mx-auto flex items-center justify-between gap-1 transition-all duration-700 ease-in-out motion-reduce:transition-none"
         style={{
-          height: compactChat ? "2.5rem" : isScrolled ? "1.7rem" : "3.5rem",
+          height: compact ? "2.5rem" : isScrolled ? "1.7rem" : "3.5rem",
         }}
       >
         {/* Left side: Logo and Navigation */}
-        <div className="flex min-w-0 items-center gap-1 sm:gap-2">
-          <Link href="/" prefetch={false} className={cn("flex min-w-0 items-center gap-1 hover:opacity-70 transition-opacity sm:gap-2", compactChat && "min-h-11 min-w-11 justify-center")}>
+        <div className="flex min-w-0 items-center gap-[4px] @[36rem]:gap-2">
+          <Link href="/" prefetch={prefetch} className={cn("flex shrink-0 items-center gap-1 hover:opacity-70 transition-opacity sm:gap-2", compact && "min-h-[44px] min-w-[44px] justify-center")}>
             <Image
               src="/Logo.png"
               alt="Calvinist Parrot"
-              className="transition-all duration-700 ease-in-out"
+              className="transition-all duration-700 ease-in-out @max-[18rem]:max-h-[44px] @max-[18rem]:max-w-[44px]"
               style={{
-                width: isScrolled ? "1.5rem" : "3rem",
-                height: isScrolled ? "1.5rem" : "3rem",
+                width: logoSize,
+                height: logoSize,
               }}
               width={50}
               height={50}
             />
             <span
-              className="app-logo hidden min-w-0 max-w-[200px] overflow-hidden transition-opacity duration-700 ease-in-out sm:block"
+              className="app-logo hidden whitespace-nowrap transition-opacity duration-700 ease-in-out @[36rem]:block @[60rem]:hidden @[74rem]:block"
               style={
                 {
                   // Keep width stable and only fade to avoid layout glitches
@@ -112,166 +170,111 @@ export function Header() {
 
           {/* Fade-out separator when scrolled */}
           <span
-            className="hidden transition-opacity duration-700 ease-in-out min-[360px]:inline-block"
+            className="hidden transition-opacity duration-700 ease-in-out @[21rem]:inline-block"
             style={{ opacity: hideNavigation ? 0 : 1, pointerEvents: hideNavigation ? "none" : "auto" }}
             aria-hidden={hideNavigation}
           >
             <Separator orientation="vertical" className="header-separator mr-2 h-4" />
           </span>
 
-          {/* Desktop Navigation (visible on lg and above) - fade out when scrolled */}
-          <div
-            className="hidden lg:flex items-center transition-opacity duration-700 ease-in-out"
-            style={{ opacity: hideNavigation ? 0 : 1, pointerEvents: hideNavigation ? "none" : "auto" }}
+          <nav
+            aria-label="Main"
+            className="hidden items-center gap-4 whitespace-nowrap text-sm font-medium transition-opacity duration-700 ease-in-out @[60rem]:flex @[74rem]:gap-6"
+            style={{ opacity: hideNavigation ? 0 : 1 }}
             aria-hidden={hideNavigation}
             inert={hideNavigation}
           >
-            <nav className="flex items-center space-x-4 xl:space-x-6 text-sm font-medium">
-              <Link href="/" prefetch={false} className="hover:opacity-70 transition-opacity">
-                Chat
+            {primaryLinks.map(({ href, label }) => (
+              <Link
+                key={href}
+                href={href}
+                prefetch={prefetch}
+                aria-current={current(href)}
+                className={cn("flex min-h-11 items-center transition-opacity hover:opacity-70", currentStyle)}
+              >
+                {label}
               </Link>
-              <Link href="/devotional" prefetch={false} className="hover:opacity-70 transition-opacity">
-                Devotional
-              </Link>
-              <Link href="/journal" prefetch={false} className="hover:opacity-70 transition-opacity">
-                Journal
-              </Link>
-              <Link href="/prayer-tracker" prefetch={false} className="hover:opacity-70 transition-opacity">
-                Prayer Tracker
-              </Link>
-              <Link href="/kids-discipleship" prefetch={false} className="hover:opacity-70 transition-opacity">
-                Heritage
-              </Link>
-              <Link href="/church-finder" prefetch={false} className="hover:opacity-70 transition-opacity">
-                Church Finder
-              </Link>
-              <Link href="/about" prefetch={false} className="hover:opacity-70 transition-opacity">
-                About
-              </Link>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button className="hover:opacity-70 transition-opacity">Labs</button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="bg-card border-border shadow-lg min-w-48">
-                  <DropdownMenuItem asChild>
-                    <Link href="/connect" prefetch={false} className="w-full">
-                      Connect to Parrot
-                    </Link>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem asChild>
-                    <Link href="/llm-evaluation-dashboard" prefetch={false} className="w-full">
-                      AI Evaluation Dashboard
-                    </Link>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem asChild>
-                    <Link href="/sermon-evaluation" prefetch={false} className="w-full">
-                      Sermon Evaluation
-                    </Link>
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </nav>
-          </div>
+            ))}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className={cn("min-h-11 transition-opacity hover:opacity-70", labsLinks.some(({ href }) => current(href)) && "underline decoration-2 underline-offset-4")}
+                >
+                  Labs
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" collisionPadding={8} className={menuStyle}>
+                {labsLinks.map(menuLink)}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </nav>
 
-          {/* Mobile Dropdown (hidden on lg and above) - fade out when scrolled */}
-          <div
-            className="lg:hidden transition-opacity duration-700 ease-in-out"
-            style={{ opacity: hideNavigation ? 0 : 1, pointerEvents: hideNavigation ? "none" : "auto" }}
+          <nav
+            aria-label="Main"
+            className="transition-opacity duration-700 ease-in-out @[60rem]:hidden"
+            style={{ opacity: hideNavigation ? 0 : 1 }}
             aria-hidden={hideNavigation}
             inert={hideNavigation}
           >
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="sm" className={cn("hover:bg-muted/50", compactChat && "h-11")}>
+                <Button variant="ghost" size="sm" className={cn("px-2 hover:bg-muted/50 hover:text-foreground @max-[18rem]:px-[4px]", (compact || reading) && "h-11")}>
                   More
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="bg-card border-border shadow-lg min-w-32">
-                <DropdownMenuItem asChild>
-                  <Link href="/" prefetch={false} className="w-full">
-                    Chat
-                  </Link>
-                </DropdownMenuItem>
-                <DropdownMenuItem asChild>
-                  <Link href="/devotional" prefetch={false} className="w-full">
-                    Devotional
-                  </Link>
-                </DropdownMenuItem>
-                <DropdownMenuItem asChild>
-                  <Link href="/journal" prefetch={false} className="w-full">
-                    Journal
-                  </Link>
-                </DropdownMenuItem>
-                <DropdownMenuItem asChild>
-                  <Link href="/prayer-tracker" prefetch={false} className="w-full">
-                    Prayer Tracker
-                  </Link>
-                </DropdownMenuItem>
-                <DropdownMenuItem asChild>
-                  <Link href="/kids-discipleship" prefetch={false} className="w-full">
-                    Heritage
-                  </Link>
-                </DropdownMenuItem>
-                <DropdownMenuItem asChild>
-                  <Link href="/church-finder" prefetch={false} className="w-full">
-                    Church Finder
-                  </Link>
-                </DropdownMenuItem>
+              <DropdownMenuContent align="start" collisionPadding={8} className={menuStyle}>
+                {primaryLinks.map(menuLink)}
                 <DropdownMenuSeparator />
-                <DropdownMenuItem asChild>
-                  <Link href="/about" prefetch={false} className="w-full">
-                    About
-                  </Link>
-                </DropdownMenuItem>
-                <DropdownMenuItem asChild>
-                  <Link href="/connect" prefetch={false} className="w-full">
-                    Connect to Parrot
-                  </Link>
-                </DropdownMenuItem>
-                <DropdownMenuItem asChild>
-                  <Link href="/llm-evaluation-dashboard" prefetch={false} className="w-full">
-                    AI Eval (Labs)
-                  </Link>
-                </DropdownMenuItem>
-                <DropdownMenuItem asChild>
-                  <Link href="/sermon-evaluation" prefetch={false} className="w-full">
-                    Sermon Evaluation (Labs)
-                  </Link>
-                </DropdownMenuItem>
+                {labsLinks.map(({ href, label, mobile }) => menuLink({ href, label: mobile ?? label }))}
               </DropdownMenuContent>
             </DropdownMenu>
-          </div>
+          </nav>
         </div>
 
-        {/* Spacer to push the right side to the opposite end */}
-        <div className="flex-1" />
-
-        {/* Right side: Theme toggle and user session actions */}
-        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-          {/* Hide ThemeToggle when scrolled for a cleaner compact header */}
+        <div className="flex shrink-0 items-center gap-[4px] @[36rem]:gap-2 @max-[18rem]:[&_button]:size-[44px]">
           {!isScrolled && <ThemeToggle />}
           {loading ? null : user ? (
-            // If logged in, show the user's name linking to profile
-            <Link href="/profile" prefetch={false}>
-              <Button variant="outline" className={cn("hover:bg-muted/50 max-sm:px-2 max-sm:text-xs", compactChat ? "h-11" : "max-sm:h-8")} size={isScrolled ? "xsm" : "default"}>
-                {displayName}
-              </Button>
+            <Link
+              href="/profile"
+              prefetch={prefetch}
+              aria-current={current("/profile")}
+              aria-label={displayName ? `Profile — ${displayName}` : "Profile"}
+              className={buttonVariants({
+                variant: "outline",
+                size: hideNavigation ? "xsm" : "default",
+                className: cn(accountStyle, "@max-[18rem]:px-[6px]"),
+              })}
+            >
+              Profile
+              {displayName && <span className="hidden max-w-28 truncate @[36rem]:inline">{displayName}</span>}
             </Link>
           ) : (
             <>
-              {/* If not logged in, show Login and Register */}
-              <Link href="/login" prefetch={false}>
-                <Button variant="outline" className={cn("hover:bg-muted/50 max-sm:px-2 max-sm:text-xs", compactChat ? "h-11" : "max-sm:h-8")} size={isScrolled ? "sm" : "default"}>
-                  Login
-                </Button>
+              <Link
+                href="/login"
+                prefetch={prefetch}
+                aria-current={current("/login")}
+                className={buttonVariants({
+                  variant: "outline",
+                  size: isScrolled ? "sm" : "default",
+                  className: cn(accountStyle, "@max-[18rem]:size-[44px] @max-[18rem]:p-0"),
+                })}
+              >
+                <LogIn aria-hidden="true" className="@[18rem]:hidden" />
+                <span className="@max-[18rem]:sr-only">Login</span>
               </Link>
-              <Link href="/register" prefetch={false}>
-                <Button
-                  className={cn("bg-accent text-accent-foreground hover:bg-accent/90 max-sm:px-2 max-sm:text-xs", compactChat ? "h-11" : "max-sm:h-8")}
-                  size={isScrolled ? "sm" : "default"}
-                >
-                  Register
-                </Button>
+              <Link
+                href="/register"
+                prefetch={prefetch}
+                aria-current={current("/register")}
+                className={buttonVariants({
+                  size: isScrolled ? "sm" : "default",
+                  className: cn(accountStyle, "bg-accent text-accent-foreground hover:bg-accent/90 @max-[18rem]:size-[44px] @max-[18rem]:p-0"),
+                })}
+              >
+                <UserPlus aria-hidden="true" className="@[18rem]:hidden" />
+                <span className="@max-[18rem]:sr-only">Register</span>
               </Link>
             </>
           )}

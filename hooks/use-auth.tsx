@@ -18,6 +18,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
+import { answersLoginPath, isAnswersVisit } from "@/lib/mcp/auth-return";
 import { clearJournalDrafts, journalAtRisk, subscribeJournalDraft } from "@/lib/journal-draft";
 import { accountDraftScope, chatLogoutKey, clearQuestionDrafts, currentChatLogout, publishChatLogout } from "@/lib/question-draft";
 import { useQueryClient } from "@tanstack/react-query";
@@ -240,7 +241,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearQuestionDrafts(current);
       clearJournalDrafts(current);
       queryClient.clear();
-      window.location.replace("/");
+      window.location.replace(action === "restore" && isAnswersVisit() ? answersLoginPath : "/");
       return;
     }
     activeCheck.current = null;
@@ -419,7 +420,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               </p>
               <Button autoFocus className="min-h-11" aria-describedby="account-warning" onClick={() => {
                 forgetPendingSignOut(draftGeneration);
-                window.location.replace("/profile");
+                // Replacing the current fragment would keep the old document.
+                if (isAnswersVisit()) window.location.reload();
+                else window.location.replace("/profile");
               }}>Open current profile</Button>
             </>
           ) : notice === "active" || notice === "unknown" || notice === "offline" ? (

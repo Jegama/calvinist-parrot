@@ -12,8 +12,8 @@ export default async function DocumentationParrotChatPage() {
   const [overviewContent, footerContent] = await Promise.all([getOverviewContent(), getFooterContent()]);
 
   return (
-    <Card className="w-[90%] mx-auto mt-8 mb-8">
-      <CardContent>
+    <Card className="mx-auto my-8 w-full sm:w-[90%]">
+      <CardContent className="px-4 sm:px-6">
         <MarkdownWithBibleVerses content={overviewContent} />
         <ModeContentSwitcher contentByMode={DENOMINATION_CONTENT} options={DENOMINATION_OPTIONS} />
         <MarkdownWithBibleVerses content={footerContent} />

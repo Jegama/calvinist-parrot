@@ -3,9 +3,11 @@
 import React, { memo } from 'react';
 import ReactMarkdown, { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import type { ElementContent } from 'hast';
 import type { Root, Text } from 'mdast';
 import { SKIP, visit } from 'unist-util-visit';
 import { BibleVerse, LoadVersesOnDemand } from './BibleVerse';
+import { MarkdownLink, MarkdownScroller } from './documentation/MarkdownElements';
 import { stripChatControlCharacters } from "@/lib/chat-text";
 import { bibleVerseRegex } from '@/utils/bibleUtils';
 
@@ -51,24 +53,29 @@ function remarkBibleVerses() {
   };
 }
 
+const headingStyle = "wrap-anywhere scroll-mt-[calc(var(--app-header-height)+0.5rem)]";
+
 const MarkdownComponents: Components = {
   button: ({ children }) => <BibleVerse key={String(children)} reference={String(children)} />,
-  h1: ({ ...props }) => <h1 className="text-3xl font-bold mt-6 mb-4" {...props} />,
-  h2: ({ ...props }) => <h2 className="text-2xl font-semibold mt-4 mb-3" {...props} />,
-  h3: ({ ...props }) => <h3 className="text-xl font-semibold mt-3 mb-2" {...props} />,
-  h4: ({ ...props }) => <h4 className="text-lg font-semibold mt-2 mb-1" {...props} />,
-  p: ({ children }) => <p className="mb-4">{children}</p>,
+  h1: (props) => <h1 className={`text-3xl font-bold mt-6 mb-4 ${headingStyle}`} {...props} />,
+  h2: (props) => <h2 className={`text-2xl font-semibold mt-4 mb-3 ${headingStyle}`} {...props} />,
+  h3: (props) => <h3 className={`text-xl font-semibold mt-3 mb-2 ${headingStyle}`} {...props} />,
+  h4: (props) => <h4 className={`text-lg font-semibold mt-2 mb-1 ${headingStyle}`} {...props} />,
+  p: ({ children }) => <p className="mb-4 wrap-anywhere">{children}</p>,
   ul: (props) => <ul className="list-disc pl-6 mb-4" {...props} />,
   ol: (props) => <ol className="list-decimal pl-6 mb-4" {...props} />,
-  li: (props) => <li className="mb-1" {...props} />,
+  li: (props) => <li className="mb-1 wrap-anywhere scroll-mt-[calc(var(--app-header-height)+0.5rem)]" {...props} />,
   strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
-  table: ({ children, ...props }) => (
-    <div className="my-6 w-full overflow-x-auto">
-      <table className="w-full text-sm" {...props}>
-        {children}
-      </table>
-    </div>
-  ),
+  table: ({ children, node }) => {
+    const head = node?.children.find((child: ElementContent) => child.type === "element" && child.tagName === "thead");
+    const headings: string[] = [];
+    if (head) visit(head, "text", text => { if (text.value.trim()) headings.push(text.value.trim()); });
+    return (
+      <MarkdownScroller as="div" label={headings.length ? `Table with columns ${headings.join(", ")}` : "Data table"} className="my-6 w-full">
+        <table className="w-full text-sm wrap-normal [&_code]:wrap-normal">{children}</table>
+      </MarkdownScroller>
+    );
+  },
   thead: ({ ...props }) => <thead className="[&_tr]:border-b" {...props} />,
   tbody: ({ ...props }) => <tbody className="[&_tr:last-child]:border-0" {...props} />,
   tr: ({ ...props }) => <tr className="border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted" {...props} />,
@@ -76,43 +83,24 @@ const MarkdownComponents: Components = {
   td: (props) => <td className="p-2 align-middle has-[[role=checkbox]]:pr-0" {...props} />,
 };
 
-function MarkdownLink({ href, children }: React.ComponentProps<"a">) {
-  return (
-    <a href={href} className="underline hover:text-primary break-all" target="_blank" rel="noopener noreferrer">
-      {children}
-    </a>
-  );
-}
-
 const customComponents: Components = {
   ...MarkdownComponents,
   a: MarkdownLink,
-  code: ({ className, children, ...props }) => {
-    // Check if this is a code block:
-    // 1. Has a language class (```language), OR
-    // 2. Contains newlines (plain ``` block without language)
-    const hasLanguageClass = /language-(\w+)/.test(className || '');
-    const hasNewlines = typeof children === 'string' && children.includes('\n');
-    const isCodeBlock = hasLanguageClass || hasNewlines;
-
-    if (isCodeBlock) {
-      // Block-level code (from ```language or plain ```)
-      return (
-        <pre className="overflow-x-auto max-h-[500px] bg-secondary text-secondary-foreground p-4 rounded text-sm mb-4 whitespace-pre">
-          <code className={className} {...props}>
-            {children}
-          </code>
-        </pre>
-      );
-    }
-
-    // Inline code (from `code`)
+  pre: ({ children, node }) => {
+    const code = node?.children[0];
+    const language = code?.type === "element" && String(code.properties.className).match(/language-(\S+)/)?.[1];
     return (
-      <code className="bg-secondary text-secondary-foreground px-1.5 py-0.5 rounded text-sm" {...props}>
+      <MarkdownScroller as="pre" label={language ? `${language} code example` : "Code example"}
+        className="mb-4 max-h-[500px] whitespace-pre rounded bg-secondary p-4 text-sm text-secondary-foreground [&>code]:block [&>code]:w-max [&>code]:p-0">
         {children}
-      </code>
+      </MarkdownScroller>
     );
   },
+  code: ({ className, children }) => (
+    <code className={className || "wrap-anywhere rounded bg-secondary px-1.5 py-0.5 text-sm text-secondary-foreground"}>
+      {children}
+    </code>
+  ),
 };
 
 const remarkPlugins = [remarkGfm, remarkRemoveHtmlComments, remarkBibleVerses];
@@ -123,9 +111,10 @@ function sharedComponents(prefix: string): Components {
     // Preserve image descriptions without sending the reader's IP to an embedded URL.
     img: ({ alt }) => alt || null,
     h2: ({ id, children, className }) => <h2 id={id === "footnote-label" ? prefix + id : id}
-      className={className || "text-2xl font-semibold mt-4 mb-3"}>{children}</h2>,
+      className={className || `text-2xl font-semibold mt-4 mb-3 ${headingStyle}`}>{children}</h2>,
     a: ({ href, id, children, "aria-label": label, "aria-describedby": description }) => {
-      if (!href?.startsWith("#" + prefix)) return <MarkdownLink href={href}>{children}</MarkdownLink>;
+      if (!href?.startsWith("#")) return <MarkdownLink href={href}>{children}</MarkdownLink>;
+      if (!href.startsWith("#" + prefix)) return <>{children}</>;
       // The share secret already occupies the URL fragment. Move focus locally so following
       // a note or its backlink preserves the secret and its place in browser history.
       return <button type="button" id={id} aria-label={label}

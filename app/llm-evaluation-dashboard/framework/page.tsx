@@ -15,7 +15,7 @@ export default async function FrameworkPage() {
   return (
     <div className="container mx-auto py-8">
       <Card className="max-w-4xl mx-auto">
-        <CardContent className="pt-6">
+        <CardContent className="px-4 pt-6 sm:px-6">
           <MarkdownWithBibleVerses content={content} />
         </CardContent>
       </Card>
