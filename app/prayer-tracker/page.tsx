@@ -28,7 +28,7 @@ import { useSpaceSync } from "./hooks/use-space-sync";
 function PrayerTrackerContent({ user, loading: authLoading }: Pick<ReturnType<typeof useAuth>, "user" | "loading">) {
   const queryClient = useQueryClient();
 
-  const { spaceName, members, families, requests, showSavedRequest, refreshAll, session, isCurrentUserSpaceLoaded } =
+  const { spaceName, members, families, requests, showSavedRequest, showSavedStatus, refreshAll, session, isCurrentUserSpaceLoaded } =
     usePrayerSpace({ user, authLoading });
 
   const refreshLists = useCallback(async () => {
@@ -61,6 +61,7 @@ function PrayerTrackerContent({ user, loading: authLoading }: Pick<ReturnType<ty
   const requestManager = useRequestManager({
     user,
     refreshLists,
+    showSavedStatus,
     onFamilyRequestCreated: saved => {
       showSavedRequest(saved);
       savedRequest.current = saved;
@@ -68,6 +69,9 @@ function PrayerTrackerContent({ user, loading: authLoading }: Pick<ReturnType<ty
       if (!saved.familyId) handleTabChange("requests");
     },
   });
+
+  const editedRequest = requests.find(item => item.id === requestManager.requestSheet.id);
+  const changingId = requestManager.statusChange?.pending ? requestManager.statusChange.id : null;
 
   function addRequest(familyId: string, trigger: HTMLButtonElement) {
     requestTrigger.current = trigger;
@@ -88,7 +92,7 @@ function PrayerTrackerContent({ user, loading: authLoading }: Pick<ReturnType<ty
     // A partner's update can remove the trigger while the sheet is open.
     const target = saved
       ? document.getElementById(`family-detail-request-${saved.id}`)
-      : trigger?.isConnected ? trigger : null;
+      : trigger?.isConnected ? trigger : document.getElementById(`request-notice-${trigger?.dataset.requestId}`);
     (target ?? document.querySelector<HTMLElement>("[data-family-heading]")
       ?? document.getElementById("family-directory-search")
       ?? document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]'))?.focus();
@@ -227,11 +231,11 @@ function PrayerTrackerContent({ user, loading: authLoading }: Pick<ReturnType<ty
                 families={families}
                 newRequest={requestManager.newRequest}
                 requestFormError={requestManager.requestFormError}
-                answeringRequestId={requestManager.answeringRequestId}
+                statusChange={requestManager.statusChange}
                 onNewRequestChange={requestManager.handleNewRequestChange}
                 onCreateRequest={requestManager.createRequest}
                 onEditRequest={editRequest}
-                onMarkAnswered={requestManager.markRequestAnswered}
+                onStatusChange={requestManager.changeStatus}
               />
             </TabsContent>
 
@@ -276,33 +280,20 @@ function PrayerTrackerContent({ user, loading: authLoading }: Pick<ReturnType<ty
         />
 
         <RequestSheet
-          name={requests.find(r => r.id === requestManager.requestSheet.id)?.requestText ?? ""}
+          name={editedRequest?.requestText ?? ""}
           isOpen={requestManager.isRequestSheetOpen}
-          sheetState={requestManager.requestSheet}
+          sheetState={{ ...requestManager.requestSheet, status: editedRequest?.status ?? requestManager.requestSheet.status }}
           families={families}
           pendingAction={requestManager.requestSheetAction}
-          error={requestManager.requestSheetError}
-          answeringRequestId={requestManager.answeringRequestId}
-          onToggleStatus={async (nextStatus) => {
-            if (nextStatus === "ACTIVE" && requestManager.requestSheet.id) {
-              const originalLink =
-                requestManager.requestSheet.originalLinkedToFamily ?? requestManager.requestSheet.linkedToFamily;
-              const isHouseholdRequest = originalLink === "household";
-              await requestManager.reopenRequest(requestManager.requestSheet.id, isHouseholdRequest);
-            }
-          }}
+          error={requestManager.requestSheetError ?? (editedRequest?.status === "ANSWERED" ? null : requestManager.answerError)}
+          answeringRequestId={changingId}
           onOpenChange={(open: boolean) => {
             if (!open && requestManager.requestSheetAction !== "saving") requestManager.closeRequestSheet();
           }}
           onCloseAutoFocus={restoreRequestFocus}
           onUpdate={requestManager.handleRequestSheetChange}
           onSave={requestManager.saveRequestSheet}
-          onMarkAnswered={() => {
-            if (requestManager.requestSheet.id) {
-              const isHouseholdRequest = requestManager.requestSheet.originalLinkedToFamily === "household";
-              requestManager.markRequestAnswered(requestManager.requestSheet.id, isHouseholdRequest);
-            }
-          }}
+          onMarkAnswered={requestManager.markEditedRequestAnswered}
           onDelete={() => {
             if (requestManager.requestSheet.id) {
               const isHouseholdRequest = requestManager.requestSheet.originalLinkedToFamily === "household";
@@ -315,13 +306,13 @@ function PrayerTrackerContent({ user, loading: authLoading }: Pick<ReturnType<ty
           isOpen={Boolean(selectedFamily)}
           family={selectedFamily}
           requests={requests}
-          answeringRequestId={requestManager.answeringRequestId}
+          statusChange={requestManager.statusChange}
           onOpenChange={(open) => {
             if (!open) setSelectedFamilyId(null);
           }}
           onAddRequest={addRequest}
           onEditRequest={editRequest}
-          onMarkAnswered={(requestId) => requestManager.markRequestAnswered(requestId, false)}
+          onMarkAnswered={item => requestManager.changeStatus(item, "answer")}
         />
       </div>
     </ProtectedView>

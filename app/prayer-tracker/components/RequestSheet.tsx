@@ -25,7 +25,6 @@ type RequestSheetProps = {
   pendingAction: "saving" | "deleting" | null;
   error: string | null;
   answeringRequestId: string | null;
-  onToggleStatus: (status: "ACTIVE" | "ANSWERED") => void | Promise<void>;
   onOpenChange: (open: boolean) => void;
   onCloseAutoFocus: (event: Event) => void;
   onUpdate: (changes: Partial<PersonalSheetState>) => void;
@@ -42,7 +41,6 @@ export function RequestSheet({
   pendingAction,
   error,
   answeringRequestId,
-  onToggleStatus,
   onOpenChange,
   onCloseAutoFocus,
   onUpdate,
@@ -50,7 +48,6 @@ export function RequestSheet({
   onMarkAnswered,
   onDelete,
 }: RequestSheetProps) {
-  const isLoading = pendingAction !== null;
   const creating = !sheetState.id;
   const household = sheetState.linkedToFamily === "household";
   const family = families.find(item => item.id === sheetState.linkedToFamily);
@@ -58,6 +55,7 @@ export function RequestSheet({
   const destination = household ? "Our Family" : family?.familyName;
   const isAnswered = sheetState.status === "ANSWERED";
   const isMarking = answeringRequestId === sheetState.id;
+  const isLoading = pendingAction !== null || isMarking;
 
   return (
     <Sheet open={isOpen} onOpenChange={onOpenChange}>
@@ -116,20 +114,10 @@ export function RequestSheet({
                   )}
                 </div>
               </div>
-              <div className="flex flex-col gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-                <span>Status: {isAnswered ? "Answered" : "Active"}</span>
-                {isAnswered && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => onToggleStatus("ACTIVE")}
-                    disabled={isLoading || isMarking}
-                  >
-                    Reopen request
-                  </Button>
-                )}
-              </div>
+              <p role="status" className="text-sm">Status: {isAnswered ? "Answered" : "Active"}</p>
+              <p className="text-xs text-muted-foreground">
+                {!isAnswered && "Mark Answered saves immediately. "}Cancel only discards your edits.
+              </p>
             </>
           )}
           {unavailable && <p role="alert" className="text-sm text-destructive">This family is no longer available. Choose another family.</p>}
@@ -139,7 +127,7 @@ export function RequestSheet({
           {!creating && (
             <div className="flex flex-1 flex-wrap gap-2">
               {!isAnswered && (
-                <Button type="button" variant="secondary" onClick={onMarkAnswered} disabled={isLoading || isMarking}>
+                <Button type="button" variant="secondary" onClick={onMarkAnswered} disabled={isLoading || answeringRequestId !== null}>
                   {isMarking ? "Saving..." : "Mark Answered"}
                 </Button>
               )}

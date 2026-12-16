@@ -172,6 +172,7 @@ model prayerFamilyRequest {
   dateUpdated          DateTime      @updatedAt
   lastPrayedAt         DateTime?
   answeredAt           DateTime?
+  reopenReceipt        Json?         // Last Reopen or Undo, tied to the member and revision
 
   // Relations
   family               prayerFamily  @relation(fields: [familyId], references: [id])
@@ -196,6 +197,7 @@ model prayerPersonalRequest {
   dateUpdated          DateTime          @updatedAt
   lastPrayedAt         DateTime?
   answeredAt           DateTime?
+  reopenReceipt        Json?         // Last Reopen or Undo, tied to the member and revision
 
   // Relations
   space                prayerFamilySpace @relation(fields: [spaceId], references: [id])

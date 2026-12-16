@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { requireAuthenticatedUser } from "@/lib/auth";
 import { getMembershipForUser } from "@/lib/householdService";
@@ -36,13 +37,13 @@ export async function POST(request: Request) {
       counts.set(memberId, (counts.get(memberId) ?? 0) + 1);
       const requests = await tx.prayerFamilyRequest.updateMany({
         where: { familyId: family.id, status: "ACTIVE", id: { in: family.requestIds } },
-        data: { lastPrayedAt: now },
+        data: { lastPrayedAt: now, reopenReceipt: Prisma.DbNull },
       });
       requestCount += requests.count;
     }
     const personal = await tx.prayerPersonalRequest.updateMany({
       where: { spaceId, status: "ACTIVE", id: { in: plan.personal.filter(p => p.selected).map(p => p.id) } },
-      data: { lastPrayedAt: now },
+      data: { lastPrayedAt: now, reopenReceipt: Prisma.DbNull },
     });
     requestCount += personal.count;
     if (!familyCount && !requestCount) {

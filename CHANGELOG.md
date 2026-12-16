@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.9.0 — December 15, 2026
+
+- In Prayer Tracker, reopen a request from Answered stories and use Undo to restore its original answer date. When your partner moves a request out of your filtered list, follow the notice to its new location. [#213](https://github.com/Jegama/calvinist-parrot/pull/213)
+- Apply the Prisma migration `20261215000000_prayer_request_reopen` before deployment. Refresh older Prayer Tracker tabs before changing a request’s status.
+
 ## 4.8.0 — December 15, 2026
 
 - Join a household with an invitation code or create one in Prayer Tracker. Add a request from a family card and see it in that family’s details as soon as you save. [#212](https://github.com/Jegama/calvinist-parrot/pull/212)

@@ -61,6 +61,8 @@ export type FamilyRequest = {
 // Unified request type that can be either household or family-specific
 export type UnifiedRequest = {
   suggestionKey?: string | null;
+  dateUpdated?: string;
+  reopenId?: string | null;
   id: string;
   requestText: string;
   notes?: string | null;

@@ -35,6 +35,15 @@ export function usePrayerSpace({ user, authLoading }: UsePrayerSpaceOptions) {
     setRequests(current => current.some(item => item.id === request.id) ? current : [request, ...current]);
   }, []);
 
+  const showSavedStatus = useCallback((before: UnifiedRequest, saved: UnifiedRequest) => {
+    // Keep the confirmed status on a failed refresh, but don't replace a
+    // newer result from polling or lose the private link on the list item.
+    setRequests(current => current.map(item => item.id === before.id && item.dateUpdated === before.dateUpdated
+      ? { ...item, status: saved.status, answeredAt: saved.answeredAt, lastPrayedAt: saved.lastPrayedAt,
+          dateUpdated: saved.dateUpdated, reopenId: saved.reopenId }
+      : item));
+  }, []);
+
   const refreshAll = useCallback(
     async (options?: { silent?: boolean }) => {
       if (!user || user.$id !== initializedForUser.current) return false;
@@ -106,6 +115,7 @@ export function usePrayerSpace({ user, authLoading }: UsePrayerSpaceOptions) {
     families,
     requests,
     showSavedRequest,
+    showSavedStatus,
     refreshAll,
     session,
     isCurrentUserSpaceLoaded,

@@ -158,7 +158,7 @@ describe.skipIf(!databaseUrl)("household prayer tracking", () => {
     const flowId = randomUUID();
     const receiptId = vi.spyOn(crypto, "randomUUID").mockReturnValueOnce(flowId);
     try {
-      await json(updateRequest(request({ isHouseholdRequest: true, markAnswered: true }, "PATCH"), { params: Promise.resolve({ requestId: pending.id }) }));
+      await json(updateRequest(request({ isHouseholdRequest: true, markAnswered: true, expectedUpdatedAt: pending.dateUpdated }, "PATCH"), { params: Promise.resolve({ requestId: pending.id }) }));
     } finally {
       receiptId.mockRestore();
       await db.analyticsEngagementEvent.deleteMany({ where: { flowId } });
@@ -494,10 +494,79 @@ describe.skipIf(!databaseUrl)("household prayer tracking", () => {
     expect(await json(listRequests())).toMatchObject([{
       id: prayer.id, status: "ANSWERED", answeredAt: stamp, lastPrayedAt: stamp, notes: null,
     }]);
-    expect(await json(patch({ status: "ACTIVE" }))).toMatchObject({
+    expect((await patch({ status: "ACTIVE" })).status).toBe(409);
+    await changed(0);
+    expect(await json(patch({ reopenId: randomUUID(), expectedUpdatedAt: prayer.dateUpdated }))).toMatchObject({
       id: prayer.id, status: "ACTIVE", answeredAt: null, lastPrayedAt: stamp,
     });
     await changed();
+  });
+
+  it.each(["household", "family"])("binds %s Undo and retries to the reopening partner and exact request revision", async location => {
+    const owner = account();
+    userId = owner;
+    const { space } = await json(createSpace(request({})));
+    const family = await json(addFamily(request({ familyName: "Rivera" })));
+    const household = location === "household";
+    const data = {
+      requestText: "Rivera move", status: "ANSWERED" as const,
+      answeredAt: household ? new Date("2026-11-20T07:12:06.456Z") : null,
+      lastPrayedAt: new Date("2026-11-23T10:18:42.222Z"),
+    };
+    const prayer = household
+      ? await db.prayerPersonalRequest.create({ data: { ...data, spaceId: space.id } })
+      : await db.prayerFamilyRequest.create({ data: { ...data, familyId: family.id } });
+    const partner = account();
+    userId = partner;
+    await json(acceptInvite(request({ shareCode: space.shareCode })));
+    const changed = await trackRevision(space.id);
+    const patch = (fields: object) => updateRequest(request({ isHouseholdRequest: household, ...fields }, "PATCH"),
+      { params: Promise.resolve({ requestId: prayer.id }) });
+    const latest = async () => (await json(listRequests()))[0];
+    const first = await latest();
+    const reopenId = randomUUID();
+    const reopen = { reopenId, expectedUpdatedAt: first.dateUpdated };
+    expect(first.dateUpdated).toBe(prayer.dateUpdated.toISOString());
+    expect((await patch({ ...reopen, notes: "Unsaved" })).status).toBe(409);
+    expect((await patch({ reopenId })).status).toBe(409);
+    await changed(0);
+
+    const [active, replay] = await Promise.all([json(patch(reopen)), json(patch(reopen))]);
+    expect(active).toEqual(replay);
+    expect(active).not.toHaveProperty("reopenReceipt");
+    expect(active).toMatchObject({ status: "ACTIVE", answeredAt: null, lastPrayedAt: first.lastPrayedAt });
+    expect(await latest()).toMatchObject({ reopenId, dateUpdated: active.dateUpdated });
+    const undo = { undoReopenId: reopenId, expectedUpdatedAt: active.dateUpdated };
+    await changed();
+    userId = owner;
+    expect(await latest()).toMatchObject({ reopenId: null });
+    expect(await latest()).not.toHaveProperty("reopenReceipt");
+    expect(JSON.stringify(await json(getRotation(request())))).not.toContain("reopenReceipt");
+    expect((await patch(undo)).status).toBe(409);
+    expect((await patch({ ...reopen, reopenId: randomUUID() })).status).toBe(409);
+    const staleAnswer = await patch({ markAnswered: true, expectedUpdatedAt: first.dateUpdated });
+    expect(staleAnswer.status).toBe(409);
+    expect((await staleAnswer.json()).error).toBe("This request changed. Check the latest details before trying again.");
+    await changed(0);
+
+    userId = partner;
+    const restored = await json(patch(undo));
+    expect(await json(patch(undo))).toEqual(restored);
+    expect(await latest()).toMatchObject({
+      status: "ANSWERED", answeredAt: first.answeredAt, lastPrayedAt: first.lastPrayedAt, reopenId,
+    });
+    expect((await patch(reopen)).status).toBe(409);
+    await changed();
+
+    const second = await json(patch({ reopenId: randomUUID(), expectedUpdatedAt: restored.dateUpdated }));
+    expect((await patch(undo)).status).toBe(409);
+    const secondUndo = { undoReopenId: (await latest()).reopenId, expectedUpdatedAt: second.dateUpdated };
+    userId = owner;
+    await json(patch({ notes: "Partner edit" }));
+    userId = partner;
+    expect((await patch(secondUndo)).status).toBe(409);
+    expect(await latest()).toMatchObject({ status: "ACTIVE", notes: "Partner edit", reopenId: null });
+    await changed(2);
   });
 
   it("increments once for each prayer mutation, including multi-row confirmations, moves, and deletes", async () => {
