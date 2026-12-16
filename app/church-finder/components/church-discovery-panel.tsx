@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { CollapsibleContent } from "@/components/ui/collapsible";
@@ -37,17 +37,38 @@ type ChurchDiscoveryPanelProps = {
 function statusMessage(item: Submission) {
   switch (item.status) {
     case "sending": return "Checking this website…";
-    case "checking": return "Checking whether this church was saved…";
-    case "pending": return "We’re already checking this website.";
-    case "offline": return "We couldn’t confirm whether this church was saved.";
+    case "checking": return "Checking for an update…";
+    case "pending":
+      switch (item.stage) {
+        case "reading": return "Reading the church website";
+        case "reviewing": return "Reviewing beliefs";
+        case "saving": return "Saving the listing";
+        default: return "Checking this website…";
+      }
+    case "offline": return "We lost the connection. We couldn’t confirm whether this church was saved.";
+    case "failed": return "We couldn’t complete the evaluation.";
     case "retry": return "We couldn’t find a saved church or a check in progress.";
     case "existing": return "This church is already in the directory.";
-    case "saved": return "This church has been added to the directory.";
+    case "saved": return `${item.domain} is ready.`;
   }
 }
 
+function ElapsedTime({ startedAt }: { startedAt: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.floor((now - Date.parse(startedAt)) / 1000));
+  return (
+    <span role="timer" aria-live="off" className="tabular-nums">
+      {seconds} {seconds === 1 ? "second" : "seconds"} elapsed
+    </span>
+  );
+}
+
 function actionLabel(item?: Submission) {
-  if (!item || item.status === "retry") return null;
+  if (!item || item.status === "retry" || item.status === "failed") return null;
   if (item.churchId) return "Show result";
   return item.status === "offline" ? "View status" : "View progress";
 }
@@ -539,32 +560,55 @@ function DiscoveryForm({
           We couldn’t save your work in this tab. Keep this page open.
         </p>
       )}
-      <div role="status" className="space-y-3">
+      <div role="status" aria-live="polite" aria-atomic="false" className="sr-only">
+        {data.submissions.map(item => (
+          <p key={item.domain} id={"church-status-" + item.domain} aria-atomic="true">
+            {item.status !== "saved" && item.domain + ". "}{statusMessage(item)}
+          </p>
+        ))}
+      </div>
+      <div className="space-y-3">
         {data.submissions.map(item => (
           <div
             key={item.domain}
             id={"church-check-" + item.domain}
+            role="group"
+            aria-labelledby={"church-status-" + item.domain}
             tabIndex={-1}
             className="flex flex-wrap items-center gap-3 rounded-lg border bg-card p-4 text-sm text-foreground scroll-mt-24"
           >
             <div className="min-w-0 grow [overflow-wrap:anywhere]">
-              <p className="font-semibold">{item.domain}</p>
-              <p>{statusMessage(item)}</p>
+              {item.status !== "saved" && (
+                <div className="flex flex-wrap items-center gap-x-3">
+                  <p aria-hidden="true" className="font-semibold">{item.domain}</p>
+                  {item.status === "pending" && item.startedAt && (
+                    <ElapsedTime key={item.startedAt} startedAt={item.startedAt} />
+                  )}
+                </div>
+              )}
+              <p aria-hidden="true" className={item.status === "saved" ? "font-semibold" : undefined}>{statusMessage(item)}</p>
+              {(item.status === "sending" || item.status === "checking" || item.status === "pending") && (
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {item.receipt && item.startedAt && !storageError
+                    ? "You can return to Church Finder in this tab to check the result."
+                    : "We’re still waiting for a result. Keep this page open."}
+                </p>
+              )}
             </div>
             {item.churchId && (
               <Button type="button" className="min-h-11" onClick={event => onChurchView(item.churchId!, event.currentTarget)}>
                 {item.status === "existing" ? "View existing church" : "View church"}
               </Button>
             )}
-            {(item.status === "offline" || item.status === "retry") && (
+            {(item.status === "offline" || item.status === "retry" || item.status === "failed") && (
               <Button type="button" className="min-h-11" onClick={() => {
                 focusDomain.current = item.domain;
                 discovery.retry(item);
               }}>
-                {item.status === "retry" ? "Try again" : "Check again"}
+                {item.status === "offline" ? "Check again" : "Try again"}
               </Button>
             )}
-            {(item.churchId || item.status === "retry") && (
+            {(item.churchId || item.status === "retry" || item.status === "failed") && (
               <Button type="button" className="min-h-11" variant="outline" onClick={() => {
                 discovery.dismiss(item);
                 focusForm.current = true;

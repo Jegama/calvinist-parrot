@@ -121,16 +121,20 @@ export async function searchChurches(params: {
 }
 
 const listing = z.object({ exists: z.literal(true), churchId: z.string().trim().min(1) });
-const pending = z.object({ exists: z.literal(false), pending: z.literal(true), operationId: z.string().trim().min(1) });
+const pending = z.object({
+  exists: z.literal(false), pending: z.literal(true),
+  operationId: z.string().trim().min(1), receipt: z.uuidv4().optional(),
+});
 const conflict = z.union([listing, pending]);
 const checkResult = z.union([conflict, z.object({ exists: z.literal(false), pending: z.literal(false).optional() })]);
 
-export async function checkChurchExists(website: string): Promise<ChurchCheck> {
+export async function checkChurchExists(website: string, progress?: "join"): Promise<ChurchCheck> {
   const searchParams = new URLSearchParams();
   searchParams.set("website", website);
 
   const response = await fetch(`/api/churches/check?${searchParams.toString()}`, {
     cache: "no-store",
+    headers: progress ? { "X-Church-Progress": progress } : undefined,
     signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) throw new Error("Failed to check church existence");
@@ -143,13 +147,42 @@ export class ChurchConflict extends Error {
   }
 }
 
-export async function createChurch(payload: {
-  website: string;
-  forceReEvaluate?: boolean;
-}): Promise<ChurchDetail> {
+const operation = z.object({ operationId: z.uuidv4(), startedAt: z.iso.datetime() });
+export const pendingProgress = operation.extend({
+  status: z.literal("pending"),
+  stage: z.enum(["reading", "reviewing", "saving"]).nullable(),
+});
+const accepted = pendingProgress.extend({ receipt: z.uuidv4() });
+const progress = z.discriminatedUnion("status", [
+  pendingProgress,
+  operation.extend({ status: z.literal("saved"), churchId: z.string().trim().min(1) }),
+  operation.extend({ status: z.literal("failed") }),
+]);
+
+export async function fetchChurchProgress(domain: string, operationId: string, receipt: string) {
+  const query = new URLSearchParams({ operationId, website: domain });
+  const response = await fetch(`/api/web/churches/status?${query}`, {
+    cache: "no-store",
+    headers: { "X-Church-Receipt": receipt },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error("Unable to check evaluation progress.");
+  const result = progress.parse(await response.json());
+  if (result.operationId !== operationId) throw new Error("Could not confirm the evaluation.");
+  return result;
+}
+
+type ChurchCreation = { website: string; forceReEvaluate?: boolean };
+
+export function createChurch(payload: ChurchCreation): Promise<ChurchDetail>;
+export function createChurch(payload: { website: string }, prefer: "respond-async"): Promise<ChurchDetail | z.infer<typeof accepted>>;
+export async function createChurch(payload: ChurchCreation, prefer?: "respond-async") {
   const response = await fetch(`/api/web/churches`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(prefer && { Prefer: prefer }) },
+    // Only bound the acknowledgment. Synchronous admin requests wait for the evaluation itself.
+    signal: prefer ? AbortSignal.timeout(15_000) : undefined,
     body: JSON.stringify(payload),
   });
 
@@ -163,6 +196,7 @@ export async function createChurch(payload: {
   }
 
   const church = await response.json();
+  if (prefer && response.status === 202) return accepted.parse(church);
   if (typeof church?.id !== "string" || !church.id.trim() || typeof church.website !== "string" ||
       normalizeChurchWebsite(church.website)?.domain !== normalizeChurchWebsite(payload.website)?.domain) {
     throw new Error("Could not confirm the saved church.");

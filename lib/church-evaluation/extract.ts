@@ -211,6 +211,7 @@ type ChurchEvaluationDependencies = {
   crawl?: typeof crawlChurchSite;
   extractPage?: typeof extractChurchPage;
   operation?: ChurchEvaluationOperation;
+  onStage?: (stage: "reading" | "reviewing") => Promise<void>;
 };
 
 function contentCharacterCount(pages: ChurchSourcePage[]): number {
@@ -230,6 +231,7 @@ export async function extractChurchEvaluation(
   const extractPage = dependencies.extractPage ?? ((url: string) =>
     extractChurchPage(url, undefined, undefined, operation));
   const deadlineAt = createEvaluationDeadline();
+  await dependencies.onStage?.("reading");
   const crawl = await runEvaluationStage({
     stage: "tavily_crawl",
     deadlineAt,
@@ -291,6 +293,9 @@ export async function extractChurchEvaluation(
   contentBlocks =
     `Base URL: ${crawl.base_url ?? website}\n\n${toChurchContentBlocks(pages)}`;
 
+  // Optional page enrichment is still site reading. All five assessments
+  // start together and make up a single review, regardless of completion order.
+  await dependencies.onStage?.("reviewing");
   const [
     coreDoctrinesRaw,
     secondaryRaw,

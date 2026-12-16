@@ -212,13 +212,16 @@ describe("extractChurchEvaluation", () => {
       usageMetadata: { promptTokenCount: 31, candidatesTokenCount: 2 },
     }));
     const operation = { operationId: "failed-evaluation", channel: "web", expectedUsageAttempts: 0 } as const;
+    const onStage = vi.fn(async () => {});
     const options = {
+      onStage,
       client: { models: { generateContent } } as unknown as GoogleGenAI, operation,
       crawl: async () => ({ results: [{ url: "https://example.church", rawContent: "A private church page." }] }),
     };
     for (let i = 0; i < 2; i += 1) {
       await expect(extractChurchEvaluation("https://example.church", options)).rejects.toMatchObject({ stage: "basic_fields" });
     }
+    expect(onStage.mock.calls).toEqual([["reading"], ["reading"]]);
     const receipts = vi.mocked(recordUsageAttempt).mock.calls;
     expect(receipts.map(([, outcome]) => outcome)).toEqual([
       "started", "received", "invalid_output", "started", "received", "invalid_output",
@@ -234,7 +237,7 @@ describe("extractChurchEvaluation", () => {
     expect(EVALUATION_PROMPT_VERSION).toBe("2026-10-31-affiliation");
   });
 
-  it.each(["explicit", "mention", "failed_fetch"] as const)(
+  it.each(["explicit", "mention", "failed_fetch", "skipped_fetch"] as const)(
     "fetches a model-selected affiliation page before classification (%s)", async (scenario) => {
       vi.spyOn(console, "info").mockImplementation(() => undefined);
       vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -250,7 +253,7 @@ describe("extractChurchEvaluation", () => {
         name: "Iglesia Ejemplo", website: base, addresses: [],
         contacts: { phone: null, email: null }, service_times: [],
         best_pages_for: { beliefs: null, confession: null, about: null, leadership: null },
-        affiliation_pages: [target, target],
+        affiliation_pages: scenario === "skipped_fetch" ? [] : [target, target],
       };
       const responses = new Map<unknown, unknown>([
         [BASIC_FIELDS_SCHEMA, basic],
@@ -287,12 +290,23 @@ describe("extractChurchEvaluation", () => {
       });
       const result = await extractChurchEvaluation(base, {
         client: { models: { generateContent } } as unknown as GoogleGenAI,
-        crawl: async () => ({ base_url: base, results: [{ url: base, rawContent: `[${organization}](${target})` }] }),
+        onStage: async stage => { events.push(stage); },
+        crawl: async () => {
+          events.push("crawl");
+          return { base_url: base, results: [{ url: base, rawContent: `[${organization}](${target})` }] };
+        },
         extractPage,
       });
 
+      const skipped = scenario === "skipped_fetch";
+      expect(events).toEqual([
+        "reading", "crawl", "discovery", ...(skipped ? [] : ["fetch"]), "reviewing", ...Array(5).fill("classification"),
+      ]);
+      if (skipped) {
+        expect(extractPage).not.toHaveBeenCalled();
+        return;
+      }
       expect(extractPage).toHaveBeenCalledExactlyOnceWith(target);
-      expect(events).toEqual(["discovery", "fetch", ...Array(5).fill("classification")]);
       expect(result.church.affiliation_pages).toEqual([target]);
       expect(result.church.badges.includes(affiliationBadge)).toBe(scenario === "explicit");
       expect(result.church.notes).toEqual(scenario === "explicit" ? [{

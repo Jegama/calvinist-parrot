@@ -5,7 +5,9 @@ import { ChurchEvaluationTimeoutError } from "@/lib/church-evaluation/runtime";
 
 const mocks = vi.hoisted(() => {
   const transactionClient = {
+    $queryRaw: vi.fn(),
     $executeRaw: vi.fn(),
+    churchSubmissionProgress: { create: vi.fn() },
     church: {
       update: vi.fn(),
       create: vi.fn(),
@@ -113,7 +115,11 @@ describe("POST /api/churches", () => {
     mocks.prisma.$queryRaw.mockResolvedValue([]);
     mocks.prisma.churchSubmission.deleteMany.mockResolvedValue({ count: 1 });
     mocks.prisma.church.findUnique.mockResolvedValue(persistedChurch);
+    mocks.transactionClient.$queryRaw.mockReset().mockResolvedValueOnce([{ startedAt: new Date() }]).mockResolvedValue([]);
     mocks.transactionClient.$executeRaw.mockResolvedValue(1);
+    mocks.transactionClient.churchSubmissionProgress.create.mockResolvedValue({
+      startedAt: new Date(), receipt: "fixture",
+    });
     mocks.transactionClient.church.create.mockResolvedValue({ id: "church-1" });
     mocks.transactionClient.churchAddress.create.mockResolvedValue(persistedChurch.addresses[0]);
     mocks.extractChurchEvaluation.mockResolvedValue(rawEvaluation);
@@ -188,14 +194,15 @@ describe("POST /api/churches", () => {
   });
 
   it("returns an existing church without starting another evaluation", async () => {
-    mocks.prisma.$queryRaw.mockResolvedValueOnce([{ id: "church-1", website: "https://example.church/" }]);
+    mocks.transactionClient.$queryRaw.mockResolvedValueOnce([{ id: "church-1", website: "https://example.church/" }]);
     const response = await webPost(new Request("http://localhost/api/web/churches", {
       method: "POST",
       body: JSON.stringify({ website: "https://example.church" }),
     }));
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ exists: true, churchId: "church-1" });
-    expect(mocks.prisma.churchSubmission.deleteMany).toHaveBeenCalledOnce();
+    expect(mocks.transactionClient.$executeRaw).toHaveBeenCalledOnce();
+    expect(mocks.transactionClient.churchSubmissionProgress.create).not.toHaveBeenCalled();
     expect(mocks.extractChurchEvaluation).not.toHaveBeenCalled();
     expect(mocks.transactionClient.churchEvaluation.create).not.toHaveBeenCalled();
     expect(mocks.after).not.toHaveBeenCalled();
@@ -228,5 +235,28 @@ describe("POST /api/churches", () => {
 
   it("configures a five-minute route duration", () => {
     expect(maxDuration).toBe(300);
+  });
+
+  it("keeps a public request synchronous and redacts unexpected upstream errors", async () => {
+    mocks.extractChurchEvaluation.mockRejectedValueOnce(new Error("private provider message"));
+    const response = await POST(new Request("http://localhost/api/churches", {
+      method: "POST", body: JSON.stringify({ website: "example.church" }),
+      headers: { Prefer: "respond-async" },
+    }));
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "Unable to evaluate church at this time" });
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+
+  it("releases the claim if scheduling fails before acceptance", async () => {
+    mocks.after.mockImplementationOnce(() => { throw new Error("private runtime failure"); });
+    const response = await webPost(new Request("http://localhost/api/web/churches", {
+      method: "POST", body: JSON.stringify({ website: "example.church" }),
+      headers: { Prefer: "respond-async" },
+    }));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "Unable to start church evaluation" });
+    expect(mocks.prisma.churchSubmission.deleteMany).toHaveBeenCalledOnce();
+    expect(mocks.extractChurchEvaluation).not.toHaveBeenCalled();
   });
 });

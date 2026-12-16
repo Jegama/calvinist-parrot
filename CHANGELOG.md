@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.11.0 — December 16, 2026
+
+- Follow a Church Finder check as it reads the website, reviews beliefs and saves the listing. Return in the same tab to see the result without losing a newer draft. [#215](https://github.com/Jegama/calvinist-parrot/pull/215)
+- Apply the Prisma migration `20261216010000_church_submission_progress` before deployment.
+
 ## 4.10.0 — December 16, 2026
 
 - Resume an unfinished Church Finder submission after leaving the page. City results and pasted websites now share one check per domain, and a finished check keeps any newer draft intact. [#214](https://github.com/Jegama/calvinist-parrot/pull/214)

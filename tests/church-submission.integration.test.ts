@@ -5,7 +5,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { GET as check } from "@/app/api/churches/check/route";
 import { POST as publicPost } from "@/app/api/churches/route";
 import { POST as webPost } from "@/app/api/web/churches/route";
-import { claimSubmission } from "@/lib/church-evaluation/submission";
+import { GET as status } from "@/app/api/web/churches/status/route";
+import * as submission from "@/lib/church-evaluation/submission";
 import { createAppPrismaClient } from "@/lib/prisma-client";
 import { normalizedCore, rawEvaluation } from "@/tests/fixtures/church-evaluation";
 
@@ -14,7 +15,8 @@ const databaseUrl = process.env.CI ? process.env.DATABASE_URL
   : process.env.RUN_DATABASE_INTEGRATION_TESTS === "1" ? process.env.TEST_DATABASE_URL : undefined;
 
 let db: ReturnType<typeof createAppPrismaClient>;
-const { extract, admin } = vi.hoisted(() => ({ extract: vi.fn(), admin: vi.fn() }));
+const { extract, admin, after } = vi.hoisted(() => ({ extract: vi.fn(), admin: vi.fn(), after: vi.fn() }));
+vi.mock("next/server", async load => ({ ...await load<typeof import("next/server")>(), after }));
 vi.mock("@/lib/prisma", () => ({ get default() { return db; } }));
 vi.mock("@/lib/auth", () => ({ getAuthenticatedUser: async () => null }));
 vi.mock("@/lib/admin", () => ({ isServerAdminUser: admin }));
@@ -29,15 +31,31 @@ const cityUrl = `http://www.${domain}/visit?city=Austin`;
 const direct = domain.toUpperCase();
 const result = { ...rawEvaluation, church: { ...rawEvaluation.church, website: cityUrl, addresses: [] } };
 
-function post(website: string, forceReEvaluate = false) {
+function post(website: string, forceReEvaluate = false, background = false) {
   return new Request("https://app.example/api/churches", {
     method: "POST", body: JSON.stringify({ website, forceReEvaluate }),
+    headers: background ? { Prefer: "respond-async" } : {},
   });
 }
 
-async function lookup(website: string) {
-  const response = await check(new Request(`https://app.example/api/churches/check?website=${encodeURIComponent(website)}`));
+async function lookup(website: string, join = false) {
+  const response = await check(new Request(`https://app.example/api/churches/check?website=${encodeURIComponent(website)}`, {
+    headers: join ? { "X-Church-Progress": "join" } : {},
+  }));
   expect(response.status).toBe(200);
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
+  return response.json();
+}
+
+async function readStatus(operationId: string, receipt?: string, website = direct, expected = 200) {
+  const url = new URL("https://app.example/api/web/churches/status");
+  url.searchParams.set("operationId", operationId);
+  url.searchParams.set("website", website);
+  const response = await status(new Request(url, {
+    headers: receipt ? { "X-Church-Receipt": receipt } : {},
+  }));
+  expect(response.status).toBe(expected);
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
   return response.json();
 }
 
@@ -45,16 +63,93 @@ describe.skipIf(!databaseUrl)("Church Finder submission across clients", () => {
   beforeAll(() => { db = createAppPrismaClient(databaseUrl!); });
   beforeEach(() => {
     extract.mockReset().mockResolvedValue(result);
+    after.mockReset();
     admin.mockReturnValue(false);
     vi.spyOn(console, "info").mockImplementation(() => undefined);
     vi.spyOn(console, "error").mockImplementation(() => undefined);
   });
   afterEach(async () => {
     vi.restoreAllMocks();
-    await db.churchSubmission.deleteMany({ where: { domain } });
+    const where = { domain: { in: [domain, `www.${domain}`] } };
+    await db.churchSubmission.deleteMany({ where });
+    await db.churchSubmissionProgress.deleteMany({ where });
     await db.church.deleteMany({ where: { website: { contains: domain } } });
   });
   afterAll(async () => { await db.$disconnect(); });
+
+  it("reads an already-normalized domain without stripping a second www prefix", async () => {
+    const canonical = `www.${domain}`;
+    const response = await webPost(post(`https://www.${canonical}/`, false, true));
+    const { operationId, receipt } = await response.json();
+    expect(await readStatus(operationId, receipt, canonical)).toMatchObject({ status: "pending" });
+    await readStatus(operationId, receipt, domain, 404);
+  });
+
+  it("publishes actual work after acceptance and grants a receipt only to active participants", async () => {
+    const response = await webPost(post(cityUrl, false, true));
+    expect(response.status).toBe(202);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    const accepted = await response.json();
+    const { operationId, receipt, startedAt } = accepted;
+    const base = { operationId, startedAt };
+    const pending = { exists: false, pending: true, operationId };
+    expect(receipt).not.toBe(operationId);
+    expect(accepted).toEqual({ ...base, status: "pending", stage: null, receipt });
+    expect(extract).not.toHaveBeenCalled();
+    expect(await lookup(direct)).toEqual(pending);
+    expect(await lookup(direct, true)).toEqual({ ...pending, receipt });
+    const conflict = await webPost(post(direct, false, true));
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toEqual({ ...pending, error: expect.any(String) });
+    expect(after).toHaveBeenCalledOnce();
+    expect(await readStatus(operationId, receipt)).toEqual({ ...base, status: "pending", stage: null });
+    const hidden = { error: "Church evaluation not found" };
+    expect(await readStatus(operationId, undefined, direct, 404)).toEqual(hidden);
+    expect(await readStatus(operationId, operationId, direct, 404)).toEqual(hidden);
+    expect(await readStatus(operationId, receipt, "other.example", 404)).toEqual(hidden);
+    expect(await readStatus(randomUUID(), receipt, direct, 404)).toEqual(hidden);
+    expect(await readStatus("bad-id", receipt, direct, 404)).toEqual(hidden);
+
+    const stages: unknown[] = [];
+    const report = submission.reportStage;
+    vi.spyOn(submission, "reportStage").mockImplementation(async (id, stage) => {
+      await report(id, stage);
+      stages.push(await readStatus(id, receipt));
+    });
+    extract.mockImplementationOnce(async (_, { onStage }) => {
+      await onStage("reading");
+      await onStage("reviewing");
+      return result;
+    });
+    await after.mock.calls[0][0]();
+    expect(stages).toEqual(["reading", "reviewing", "saving"].map(stage => ({ ...base, status: "pending", stage })));
+    const listing = await lookup(direct, true);
+    expect(listing).toEqual({ exists: true, churchId: expect.any(String) });
+    expect(await readStatus(operationId, receipt)).toEqual({ ...base, status: "saved", churchId: listing.churchId });
+    expect(await readStatus(operationId, randomUUID(), direct, 404)).toEqual(hidden);
+    expect(await db.churchEvaluation.count({ where: { id: operationId, churchId: listing.churchId } })).toBe(1);
+    expect(await db.churchSubmissionProgress.findFirst({ where: { operationId } })).toMatchObject({
+      domain, startedAt: new Date(startedAt),
+    });
+  });
+
+  it("remembers a failed attempt across retry without returning its provider message or a newer result", async () => {
+    const first = await webPost(post(direct, false, true));
+    const { operationId, startedAt, receipt } = await first.json();
+    extract.mockRejectedValueOnce(new Error("private provider response"));
+    await after.mock.calls[0][0]();
+    const failed = { operationId, startedAt, status: "failed" };
+    expect(await lookup(direct, true)).toEqual({ exists: false });
+    expect(await readStatus(operationId, receipt)).toEqual(failed);
+    const next = await webPost(post(cityUrl, false, true));
+    const retry = await next.json();
+    expect(retry.operationId).not.toBe(operationId);
+    expect(retry.receipt).not.toBe(receipt);
+    expect(await readStatus(operationId, receipt)).toEqual(failed);
+    await after.mock.calls[1][0]();
+    expect(await readStatus(retry.operationId, retry.receipt)).toMatchObject({ status: "saved" });
+    expect(await readStatus(operationId, receipt)).toEqual(failed);
+  });
 
   it("shares the accepted operation between both routes and recovers the result after a lost reply", async () => {
     const ready = Promise.withResolvers<typeof result>();
@@ -95,9 +190,11 @@ describe.skipIf(!databaseUrl)("Church Finder submission across clients", () => {
     const replacement = randomUUID();
     try {
       await vi.waitFor(() => expect(extract).toHaveBeenCalledOnce(), { timeout: 3000 });
+      const joined = await lookup(direct, true);
       await db.churchSubmission.update({ where: { domain }, data: { startedAt: new Date(0) } });
-      expect(await lookup(direct)).toEqual({ exists: false });
-      expect(await claimSubmission(domain, replacement)).toBe(1);
+      expect(await lookup(direct, true)).toEqual({ exists: false });
+      expect(await readStatus(joined.operationId, joined.receipt)).toMatchObject({ status: "failed" });
+      expect(await submission.claimSubmission({ url: cityUrl, domain }, replacement, false)).toBeTruthy();
     } finally {
       ready.resolve(result);
       await stale;
@@ -117,7 +214,7 @@ describe.skipIf(!databaseUrl)("Church Finder submission across clients", () => {
     expect((await webPost(post(cityUrl, true))).status).toBe(403);
     expect(extract).not.toHaveBeenCalled();
     admin.mockReturnValue(true);
-    const forced = await webPost(post(cityUrl, true));
+    const forced = await webPost(post(cityUrl, true, true));
     expect(forced.status).toBe(200);
     expect(await forced.json()).toMatchObject({ id: b.id, website: cityUrl });
     expect(extract.mock.calls[0][0]).toBe(cityUrl);

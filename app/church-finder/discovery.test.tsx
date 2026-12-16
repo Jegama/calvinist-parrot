@@ -24,6 +24,7 @@ const found = { exists: true, churchId: listing.id };
 const candidate = { ...listing, id: "city-1", address: { city: "Harbor", state: "North" } };
 const check = vi.fn(async () => Response.json({ exists: false }));
 const submit = vi.fn(async () => Response.json(listing));
+const progress = vi.fn<typeof fetch>();
 const search = vi.fn(async () => Response.json([candidate]));
 const directory = vi.fn(async () => Response.json({ items: [], total: 0 }));
 const field = (name = "Church website") => document.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!;
@@ -49,16 +50,17 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   window.history.replaceState(null, "", "/church-finder");
   Object.assign(auth, { identityUnavailable: false, user: { $id: "robin" }, loading: false, draftGeneration: "one" });
-  vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
     if (path.startsWith("/api/churches/search?")) return search();
     if (path.startsWith("/api/churches/check?")) return check();
     if (path === "/api/web/churches" && init?.method === "POST") return submit();
+    if (path.startsWith("/api/web/churches/status?")) return progress(path, init);
     if (path === "/api/churches/meta") return Response.json({ states: [], denominations: [] });
     if (path === "/api/churches/listed") return Response.json(listing);
     if (path === "/api/churches/gone") return new Response(null, { status: 404 });
     if (path.startsWith("/api/churches?")) return directory();
     throw new Error("Unexpected request " + path);
-  });
+  }));
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -70,9 +72,259 @@ afterEach(async () => {
   client.clear();
   host.remove();
   sessionStorage.clear();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.resetAllMocks();
   vi.unstubAllGlobals();
+});
+
+const operation = {
+  operationId: "c1d36b57-956f-4da5-9a39-13d5b6b2ce26",
+  startedAt: "2026-12-13T10:00:00.000Z",
+};
+const receipt = "46dd6280-c774-4f0a-b096-1d454bd6eb29";
+const acceptance = () => Response.json({ ...operation, status: "pending", stage: null, receipt }, { status: 202 });
+const stage = (stage: string | null) => Response.json({ ...operation, status: "pending", stage });
+const advance = (seconds: number) => act(async () => { await vi.advanceTimersByTimeAsync(seconds * 1000); });
+const status = () => host.querySelector('[role="status"]')!;
+const timer = () => host.querySelector('[role="timer"]');
+
+it.each(["city", "website"])("keeps one server-reported check and a separate clock from the %s form", async path => {
+  const toggle = "Add a church to our directory";
+  await click(toggle);
+  if (path === "city") {
+    await type("Harbor", "City name");
+    await click("Search");
+    await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
+  } else {
+    await type(site);
+  }
+
+  vi.useFakeTimers({ now: new Date(operation.startedAt) });
+  submit.mockResolvedValueOnce(acceptance());
+  progress.mockImplementation(async () => stage("reading"));
+  await click(path === "city" ? "Evaluate" : "Evaluate & add");
+  const checks = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).startsWith("/api/churches/check?"));
+  if (path === "city") expect(new Headers(checks[0][1]?.headers).has("X-Church-Progress")).toBe(false);
+  expect(new Headers(checks.at(-1)![1]?.headers).get("X-Church-Progress")).toBe("join");
+  const post = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "POST");
+  expect(new Headers(post?.[1]?.headers).get("Prefer")).toBe("respond-async");
+  const [url, request] = progress.mock.calls[0];
+  expect(String(url)).toBe(`/api/web/churches/status?operationId=${operation.operationId}&website=grace.example`);
+  expect(new Headers(request?.headers).get("X-Church-Receipt")).toBe(receipt);
+  expect(request?.cache).toBe("no-store");
+  expect(status().getAttribute("aria-live")).toBe("polite");
+  expect(status().textContent).toContain("Reading the church website");
+  expect(host.textContent).toContain("return to Church Finder in this tab");
+  await type(next);
+  await click(toggle);
+  const card = document.getElementById("church-check-grace.example")!;
+  const live = status();
+  const changes = vi.fn();
+  const observer = new MutationObserver(changes);
+  observer.observe(live, { childList: true, subtree: true, characterData: true });
+  let elapsed = 0;
+  for (const [width, seconds] of [[360, 5], [768, 30], [1024, 120], [360, 120]]) {
+    vi.stubGlobal("innerWidth", width);
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+    await advance(seconds - elapsed);
+    elapsed = seconds;
+    expect(document.getElementById(card.id)).toBe(card);
+    expect(card.closest("[hidden]")).toBeNull();
+    expect(card.textContent).toContain("Reading the church website");
+    expect(host.querySelectorAll('[role="status"]')).toHaveLength(1);
+    expect(status()).toBe(live);
+    expect(live.contains(timer())).toBe(false);
+    expect(timer()?.getAttribute("aria-live")).toBe("off");
+    expect(timer()?.textContent).toBe(`${seconds} seconds elapsed`);
+  }
+  observer.disconnect();
+  expect(changes).not.toHaveBeenCalled();
+  progress.mockImplementation(async () => stage("reviewing"));
+  await advance(4);
+  expect(status().textContent).toContain("Reviewing beliefs");
+  visit++;
+  await render();
+  expect(status().textContent).toContain("Reviewing beliefs");
+  expect(timer()?.textContent).toBe("124 seconds elapsed");
+  progress.mockImplementation(async () => stage("saving"));
+  await advance(8);
+  expect(status().textContent).toContain("Saving the listing");
+  progress.mockResolvedValueOnce(Response.json({ ...operation, status: "saved", churchId: listing.id }));
+  await advance(3);
+  expect(status().textContent).toContain("grace.example is ready.");
+  expect(timer()).toBeNull();
+  const reads = progress.mock.calls.length;
+  await advance(12);
+  expect(progress).toHaveBeenCalledTimes(reads);
+  expect(submit).toHaveBeenCalledOnce();
+  expect(JSON.stringify(sessionStorage)).not.toContain(receipt);
+  await click("Resume draft");
+  expect(field().value).toBe(next);
+  await click("View church");
+  expect(window.location.search).toBe("?church=listed");
+  expect(field().value).toBe(next);
+});
+
+it("joins a dropped acknowledgment, distinguishes offline from failure, and rechecks before retry", async () => {
+  vi.useFakeTimers({ now: new Date(operation.startedAt) });
+  submit.mockRejectedValueOnce(new Error("Interrupted"));
+  check.mockResolvedValueOnce(Response.json({ exists: false })).mockResolvedValueOnce(Response.json({
+    exists: false, pending: true, operationId: operation.operationId, receipt,
+  }));
+  progress.mockRejectedValueOnce(new Error("Disconnected"));
+  await type(site);
+  await click("Evaluate & add");
+  expect(status().textContent).toContain("lost the connection");
+  expect(button("Check again")).toBeDefined();
+  expect(button("Try again")).toBeUndefined();
+  await type(next);
+  const delayed = Promise.withResolvers<Response>();
+  progress.mockReturnValueOnce(delayed.promise);
+  await act(async () => { window.dispatchEvent(new Event("online")); });
+  expect(status().textContent).toContain("Checking for an update");
+  await act(async () => delayed.resolve(Response.json({ ...operation, status: "failed", error: "private diagnostics" })));
+  expect(status().textContent).toContain("couldn’t complete the evaluation");
+  expect(host.textContent).not.toContain("private diagnostics");
+  expect(button("Check again")).toBeUndefined();
+  await advance(12);
+  expect(progress).toHaveBeenCalledTimes(2);
+  check.mockResolvedValueOnce(Response.json(found));
+  await click("Try again");
+  expect(button("View existing church")).toBeDefined();
+  expect(field().value).toBe(next);
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+it("recovers a hanging acknowledgment with reads only", async () => {
+  vi.useFakeTimers({ now: new Date(operation.startedAt) });
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+    const controller = new AbortController();
+    window.setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  });
+  const lost = Promise.withResolvers<Response>();
+  submit.mockReturnValueOnce(lost.promise);
+  check.mockResolvedValueOnce(Response.json({ exists: false })).mockResolvedValueOnce(Response.json({
+    exists: false, pending: true, operationId: operation.operationId, receipt,
+  }));
+  progress.mockResolvedValueOnce(stage("reading"));
+  await type(site);
+  await click("Evaluate & add");
+  const post = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "POST");
+  post?.[1]?.signal?.addEventListener("abort", () => lost.reject(new Error("Timed out")));
+  await advance(14);
+  expect(host.textContent).toContain("Keep this page open.");
+  expect(progress).not.toHaveBeenCalled();
+  await advance(1);
+  expect(status().textContent).toContain("Reading the church website");
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+it("keeps a completed link through another website's failed preflight and reload", async () => {
+  submit.mockResolvedValueOnce(acceptance());
+  progress.mockResolvedValueOnce(Response.json({ ...operation, status: "saved", churchId: listing.id }));
+  await type(site);
+  await click("Evaluate & add");
+  expect(button("View church")).toBeDefined();
+
+  check.mockRejectedValueOnce(new Error("Disconnected")).mockRejectedValueOnce(new Error("Disconnected"));
+  await type(next);
+  await click("Evaluate & add");
+  expect(button("Check again")).toBeDefined();
+  expect(button("View church")).toBeDefined();
+
+  visit++;
+  await render();
+  await click("Resume draft");
+  expect(field().value).toBe(next);
+  await click("View church");
+  expect(window.location.search).toBe("?church=listed");
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+it("preflights and submits a corrected URL on the same host after a failed evaluation", async () => {
+  submit.mockResolvedValueOnce(acceptance());
+  progress.mockResolvedValueOnce(Response.json({ ...operation, status: "failed" }));
+  await type(site + "bad");
+  await click("Evaluate & add");
+  expect(button("Try again")).toBeDefined();
+  await type(site + "good");
+  await click("Evaluate & add");
+  const checks = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).startsWith("/api/churches/check?"));
+  const posts = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST");
+  expect(checks).toHaveLength(2);
+  expect(new URL(String(checks[1][0]), location.href).searchParams.get("website")).toBe(site + "good");
+  expect(posts).toHaveLength(2);
+  expect(JSON.parse(String(posts[1][1]?.body))).toEqual({ website: site + "good" });
+  expect(button("View church")).toBeDefined();
+  expect(button("Try again")).toBeUndefined();
+});
+
+it("checks by website after an unavailable receipt and never displays another operation's result", async () => {
+  vi.useFakeTimers({ now: new Date(operation.startedAt) });
+  submit.mockResolvedValueOnce(acceptance());
+  progress.mockResolvedValueOnce(Response.json({
+    ...operation, operationId: "03b54724-f5ef-47a0-91f4-b50721d5f775", status: "saved", churchId: "unrelated",
+  }));
+  await type(site);
+  await click("Evaluate & add");
+  expect(button("View church")).toBeUndefined();
+  expect(button("Try again")).toBeUndefined();
+  progress.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  check.mockResolvedValueOnce(Response.json(found));
+  await advance(3);
+  await click("View existing church");
+  expect(window.location.search).toBe("?church=listed");
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+it("joins a pending conflict without promising recovery when this tab cannot save the receipt", async () => {
+  vi.useFakeTimers({ now: new Date(operation.startedAt) });
+  vi.spyOn(Object.getPrototypeOf(sessionStorage) as Storage, "setItem").mockImplementation(() => { throw new Error("Disabled"); });
+  const pending = { exists: false, pending: true, operationId: operation.operationId };
+  submit.mockResolvedValueOnce(Response.json(pending, { status: 409 }));
+  check.mockResolvedValueOnce(Response.json({ exists: false })).mockResolvedValueOnce(Response.json({ ...pending, receipt }));
+  progress.mockImplementation(async () => stage(null));
+  await type(site);
+  await click("Evaluate & add");
+  await advance(30);
+  expect(status().textContent).toContain("Checking this website");
+  expect(timer()?.textContent).toBe("30 seconds elapsed");
+  expect(host.textContent).toContain("Keep this page open.");
+  expect(host.textContent).not.toContain("return to Church Finder");
+  expect(host.textContent).not.toContain("Reading the church website");
+  progress.mockResolvedValueOnce(stage("saving"));
+  await advance(3);
+  expect(status().textContent).toContain("Saving the listing");
+  expect(status().textContent).not.toContain("Reviewing beliefs");
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+it("restores the same receipt only for its owner and ignores a late status from the prior visit", async () => {
+  submit.mockResolvedValueOnce(acceptance());
+  const delayed = Promise.withResolvers<Response>();
+  progress.mockReturnValueOnce(delayed.promise);
+  await type(site);
+  await click("Evaluate & add");
+  await type(next);
+  auth.user = { $id: "taylor" };
+  await render();
+  expect(status().textContent).toBe("");
+  expect(button("Resume draft")).toBeUndefined();
+  expect(progress).toHaveBeenCalledOnce();
+  progress.mockResolvedValueOnce(Response.json({ ...operation, status: "saved", churchId: listing.id }));
+  auth.user = { $id: "robin" };
+  await render();
+  await act(async () => delayed.resolve(Response.json({ ...operation, status: "failed" })));
+  expect(button("View church")).toBeDefined();
+  expect(button("Try again")).toBeUndefined();
+  expect(progress).toHaveBeenCalledTimes(2);
+  expect(new Headers(progress.mock.calls[1][1]?.headers).get("X-Church-Receipt")).toBe(receipt);
+  await click("Resume draft");
+  expect(field().value).toBe(next);
+  expect(submit).toHaveBeenCalledOnce();
 });
 
 it("shares one check between a city result and an equivalent domain, including a collapsed panel", async () => {
