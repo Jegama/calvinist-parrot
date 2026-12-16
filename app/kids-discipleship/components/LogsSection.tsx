@@ -2,7 +2,7 @@
 // Section C: Nurture & Admonition Log
 "use client";
 
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useMemo, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { useAutoGrowingTextarea } from "@/hooks/use-auto-growing-textarea";
@@ -210,6 +210,7 @@ function keepWritingFieldVisible(panel: HTMLDivElement | null) {
 
 export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props) {
   const queryClient = useQueryClient();
+  const logTitle = useRef<HTMLHeadingElement>(null);
   const draft = useJournalDraft({ userId, memberId, kind: "log", schema: logDraftSchema });
   const fields = draft.fields ?? emptyLog;
   const { category: selectedCategory, entryText, gospelConnection } = fields;
@@ -763,15 +764,21 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
             <DialogContent
               className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-32px)] max-w-lg flex-col gap-0 scroll-py-2 overflow-y-auto overscroll-contain rounded-2xl p-0 [overflow-wrap:anywhere] sm:max-h-[90dvh]"
               onOpenAutoFocus={(event) => {
-                if (draft.dirty && entryTextareaRef.current) {
+                // A long introduction can put the first category below the fold.
+                const target = draft.dirty ? entryTextareaRef.current : logTitle.current;
+                if (target) {
                   event.preventDefault();
-                  entryTextareaRef.current.focus();
+                  target.focus();
                 }
               }}
               onCloseAutoFocus={draft.focusResume}
             >
               <DialogHeader className="shrink-0 pl-[min(1.25rem,20px)] pt-5 pr-10 pb-2 text-left sm:pl-6 sm:pt-6 sm:pr-12">
-                <DialogTitle className="max-h-[max(20dvh,4em)] overflow-y-auto [overflow-wrap:anywhere]">
+                <DialogTitle
+                  ref={logTitle}
+                  tabIndex={-1}
+                  className="max-h-[max(20dvh,4em)] overflow-y-auto [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
                   Log a Parenting Moment for {childName}
                 </DialogTitle>
               </DialogHeader>

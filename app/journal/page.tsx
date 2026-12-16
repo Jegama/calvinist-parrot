@@ -236,14 +236,21 @@ function failedStagesMessage(stages?: JournalGenerationStage[]) {
 
 const personalDraft = z.object({ entryText: z.string() });
 
-// Rotation and text zoom can hide a focused action without another focus event.
-function keepDraftActionVisible(panel: HTMLDivElement | null) {
+// Rotation and text zoom can hide the focused control without another focus event.
+function keepDraftFocusVisible(panel: HTMLDivElement | null) {
   if (!panel || typeof ResizeObserver === "undefined") return;
   const observer = new ResizeObserver(() => {
-    const action = document.activeElement;
-    if (action instanceof HTMLButtonElement && panel.contains(action)) {
-      action.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const control = document.activeElement;
+    if (!panel.contains(control)) return;
+    if (control instanceof HTMLTextAreaElement) {
+      // Leave the writer's scroll position alone while the field is visible.
+      const bounds = panel.getBoundingClientRect();
+      const field = control.getBoundingClientRect();
+      if (field.bottom > bounds.top && field.top < bounds.bottom) return;
+    } else if (!(control instanceof HTMLButtonElement)) {
+      return;
     }
+    control.scrollIntoView({ block: "nearest", inline: "nearest" });
   });
   observer.observe(panel);
   return () => observer.disconnect();
@@ -295,6 +302,7 @@ function JournalContent() {
   const streamProgress = activeEntry?.progress;
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
+  const submissionAlert = useRef<HTMLDivElement>(null);
   const [pendingDeleteEntry, setPendingDeleteEntry] = useState<JournalEntry | null>(null);
   const [deletingEntryId, setDeletingEntryId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -336,6 +344,14 @@ function JournalContent() {
     enabled: !!user?.$id,
     staleTime: 1000 * 60 * 5, // 5 minutes
   });
+
+  useEffect(() => {
+    // The disabled Save button can lose focus while the error is above the editor.
+    if (!submissionError) return;
+    const alert = submissionAlert.current;
+    alert?.focus({ preventScroll: true });
+    alert?.scrollIntoView?.({ block: "start", inline: "nearest" });
+  }, [submissionError]);
 
   const startEntry = () => {
     setSubmissionError(null);
@@ -1226,6 +1242,13 @@ function JournalContent() {
         >
           <DialogContent
             className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-32px)] max-w-2xl flex-col gap-0 scroll-py-2 overflow-y-auto overscroll-contain rounded-2xl p-0 [overflow-wrap:anywhere] sm:max-h-[90dvh]"
+            onOpenAutoFocus={event => {
+              // Native focus scrolls past the introduction when text is enlarged.
+              const field = journalEntryTextareaRef.current;
+              if (!field) return;
+              event.preventDefault();
+              field.focus();
+            }}
             onCloseAutoFocus={draft.focusResume}
           >
             <DialogHeader className="shrink-0 pl-[min(1.25rem,20px)] pt-5 pr-10 pb-2 text-left sm:pl-6 sm:pt-6 sm:pr-12">
@@ -1236,7 +1259,7 @@ function JournalContent() {
 
             {/* Let the dialog scroll too if enlarged text leaves no room for the editor. */}
             <div
-              ref={keepDraftActionVisible}
+              ref={keepDraftFocusVisible}
               className="min-h-24 flex-1 scroll-py-2 overflow-y-auto px-[min(1.25rem,20px)] pt-2 pb-4 sm:px-6"
             >
               <DialogDescription className="mb-4 text-sm leading-relaxed">
@@ -1246,7 +1269,9 @@ function JournalContent() {
               </DialogDescription>
               {submissionError && (
                 <div
-                  className="status--warning mb-4 flex items-start gap-3 rounded-lg p-3"
+                  ref={submissionAlert}
+                  tabIndex={-1}
+                  className="status--warning mb-4 flex items-start gap-3 rounded-lg p-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                   role="alert"
                 >
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />

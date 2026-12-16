@@ -125,9 +125,9 @@ function DiscardDraft({ draft, disabled, past }: { draft: Controls; disabled?: b
       <DialogTrigger asChild>
         <Button type="button" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal" disabled={disabled}>Discard draft</Button>
       </DialogTrigger>
-      <DialogContent className="max-w-md rounded-2xl">
+      <DialogContent className="max-h-[calc(100dvh-1rem)] max-w-md overflow-y-auto rounded-2xl p-[min(1.5rem,24px)]">
         <DialogHeader>
-          <DialogTitle>Discard draft?</DialogTitle>
+          <DialogTitle className="px-6 sm:pl-0">Discard draft?</DialogTitle>
           <DialogDescription>
             {draft.failed && warning + " "}Discarding permanently removes your unsaved changes.
           </DialogDescription>

@@ -153,6 +153,14 @@ describe("LogsSection recovery", () => {
     });
   }
 
+  it("opens a new log on the visible heading without adding a tab stop", async () => {
+    await click("New Log");
+    const title = document.querySelector('[role="dialog"] h2')!;
+    expect(title.textContent).toContain("Log a Parenting Moment");
+    expect(title.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(title);
+  });
+
   it("shows the household audience and counts only What happened for log word limits", async () => {
     await click("New Log");
     const dialog = document.querySelector('[role="dialog"]')!;
