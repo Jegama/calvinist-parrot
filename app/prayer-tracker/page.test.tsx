@@ -775,3 +775,58 @@ it.each(["draft", "save"])("keeps the draft and handles focus on %s when a reque
     expect(button("Save changes", sheet).disabled).toBe(true);
   });
 });
+
+it.each([true, false])("pairs an answer replay with its saved details when refresh fails (household %s)", async household => {
+  const { item, fetchList } = requestFixture();
+  Object.assign(item, {
+    familyId: household ? null : "two", familyName: household ? null : "Reeds", notes: "Earlier notes",
+    linkedJournalEntryId: "entry", linkedEntryType: "PERSONAL",
+  });
+  const actions: object[] = [];
+  await withTracker(async (path, init) => {
+    if (path.endsWith("/requests") && actions.length) return new Response(null, { status: 503 });
+    if (!path.endsWith("/requests/move")) return fetchList(path, init);
+    actions.push(JSON.parse(String(init!.body)));
+    return Response.json({
+      id: item.id, ...(household ? { spaceId: "home" } : { familyId: "two" }),
+      requestText: "Rivera relocation", notes: household ? null : "New notes",
+      status: "ANSWERED", dateUpdated: "new", answeredAt: "2026-12-12T12:30:00Z",
+    });
+  }, async showTab => {
+    await showTab("requests");
+    await act(async () => button("Mark Answered").click());
+    expect(document.body.textContent).toContain("Rivera relocation was marked answered.");
+    await act(async () => button("View answered stories").click());
+    const card = document.activeElement!.closest("[data-request-id]")!;
+    expect(card.textContent).toContain("Rivera relocation");
+    expect(card.textContent).not.toContain("Earlier notes");
+    if (!household) expect(card.textContent).toContain("New notes");
+    expect(card.textContent).toContain(household ? "Our Family" : "Reeds");
+    expect(card.querySelector('a[href="/journal"]')?.textContent).toBe("From Journal");
+    expect(actions).toEqual([{ markAnswered: true, expectedUpdatedAt: "initial", isHouseholdRequest: household }]);
+  });
+});
+
+it("keeps details from a newer poll when an older answer replay arrives late", async () => {
+  const { item, partner, fetchList } = requestFixture();
+  const pending = Promise.withResolvers<Response>();
+  let unavailable = false;
+  await withTracker(async (path, init) => {
+    if (path.endsWith("/requests/move")) return pending.promise;
+    if (path.endsWith("/requests") && unavailable) return new Response(null, { status: 503 });
+    return fetchList(path, init);
+  }, async showTab => {
+    await showTab("requests");
+    await act(async () => button("Mark Answered").click());
+    Object.assign(item, { requestText: "Rivera latest", notes: "Latest notes" });
+    await partner("ACTIVE");
+    unavailable = true;
+    await act(async () => pending.resolve(Response.json({
+      id: item.id, status: "ANSWERED", dateUpdated: "older", requestText: "Old reply", notes: null,
+    })));
+    expect(document.body.textContent).toContain("Rivera latest");
+    expect(document.body.textContent).toContain("Latest notes");
+    expect(document.body.textContent).not.toContain("Old reply");
+    expect(button("Mark Answered")).toBeDefined();
+  });
+});

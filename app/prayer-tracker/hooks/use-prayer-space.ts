@@ -36,10 +36,11 @@ export function usePrayerSpace({ user, authLoading }: UsePrayerSpaceOptions) {
   }, []);
 
   const showSavedStatus = useCallback((before: UnifiedRequest, saved: UnifiedRequest) => {
-    // Keep the confirmed status on a failed refresh, but don't replace a
-    // newer result from polling or lose the private link on the list item.
+    // A replay can return a partner’s newer wording. Keep the details with
+    // their revision, preserving list-only links and any newer poll result.
     setRequests(current => current.map(item => item.id === before.id && item.dateUpdated === before.dateUpdated
-      ? { ...item, status: saved.status, answeredAt: saved.answeredAt, lastPrayedAt: saved.lastPrayedAt,
+      ? { ...item, requestText: saved.requestText, notes: saved.notes, status: saved.status,
+          answeredAt: saved.answeredAt, lastPrayedAt: saved.lastPrayedAt,
           dateUpdated: saved.dateUpdated, reopenId: saved.reopenId }
       : item));
   }, []);
