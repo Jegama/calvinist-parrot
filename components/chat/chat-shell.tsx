@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 
 import { AppSidebar } from "@/components/chat-sidebar";
 import { Separator } from "@/components/ui/separator";
@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/sidebar";
 import type { ChatHistory, ChatSummary } from "@/hooks/use-chat-list";
 import { cn } from "@/lib/utils";
+import styles from "./thread.module.css";
 
 type ChatShellProps = {
   chats: ChatSummary[];
@@ -23,6 +24,7 @@ type ChatShellProps = {
   onRename: (chatId: string, conversationName: string, version: string) => Promise<void>;
   onDeleted?: (chatId: string) => void;
   contentClassName?: string;
+  writing?: boolean;
 };
 
 export function ChatShell({
@@ -36,10 +38,33 @@ export function ChatShell({
   onRename,
   onDeleted,
   contentClassName,
+  writing = false,
 }: ChatShellProps) {
+  const shell = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+    const element = shell.current;
+    if (!writing || !viewport || !element) return;
+    // A phone can pan the visual viewport as well as shorten it for the keyboard.
+    const measure = () => {
+      element.style.setProperty("--visible-height", `${viewport.height}px`);
+      element.style.setProperty("--visible-top", `${viewport.offsetTop}px`);
+    };
+    measure();
+    viewport.addEventListener("resize", measure);
+    viewport.addEventListener("scroll", measure);
+    return () => {
+      viewport.removeEventListener("resize", measure);
+      viewport.removeEventListener("scroll", measure);
+    };
+  }, [writing]);
+
   return (
     <SidebarProvider
-      style={{ minHeight: "calc(100vh - var(--app-header-height))" }}
+      ref={shell}
+      style={{ minHeight: writing
+        ? "calc(var(--visible-height, 100dvh) + var(--visible-top, 0px) - var(--app-header-height))"
+        : "calc(100vh - var(--app-header-height))" }}
     >
       <AppSidebar
         key={history.ownerKey}
@@ -50,8 +75,10 @@ export function ChatShell({
         onRename={onRename}
         onDeleted={onDeleted}
       />
-      <SidebarInset className="h-[calc(100vh-var(--app-header-height))] min-h-[calc(100vh-var(--app-header-height))] overflow-hidden bg-transparent!">
-        <div className="flex h-full min-h-0 flex-col">
+      <SidebarInset className={cn("overflow-hidden bg-transparent!", writing
+        ? styles.frame
+        : "h-[calc(100vh-var(--app-header-height))] min-h-[calc(100vh-var(--app-header-height))]")}>
+        <div className={cn("flex h-full min-h-0 flex-col", writing && styles.layout)}>
           <header className="z-20 flex min-h-14 shrink-0 items-center gap-2 border-b border-sidebar-border bg-card/95 px-3 py-2 shadow-[0_2px_8px_hsl(var(--foreground)/0.06)] backdrop-blur-sm supports-backdrop-filter:bg-card/85 sm:px-4">
             <SidebarTrigger aria-label="History" title="History" className="size-11 shrink-0" />
             <Separator orientation="vertical" className="h-5" />

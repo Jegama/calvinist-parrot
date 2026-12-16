@@ -15,6 +15,7 @@ import { ChatComposer } from "@/components/chat/chat-composer";
 import { ChatShell } from "@/components/chat/chat-shell";
 import { ResponseList, ResponseRail } from "@/components/chat/response-navigation";
 import { useTranscriptPosition } from "@/components/chat/use-transcript-position";
+import styles from "@/components/chat/thread.module.css";
 import { ChatSessionCheck } from "@/components/chat/chat-session-check";
 import { ChatTurn } from "@/components/chat/chat-turn";
 import { DenominationContextMenu } from "@/components/chat/denomination-context-menu";
@@ -681,6 +682,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
 
   const currentDenomination =
     chat?.effectiveDenomination || chat?.denomination || "reformed-baptist";
+  const writing = !readOnly && turns.length > 0;
 
   if (suspended) return <ChatSessionCheck retry={retrySession} />;
   if (ownerChanged) return <ChatSessionCheck retry={reverify} />;
@@ -688,6 +690,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
   return (
     <>
       <ChatShell
+        writing={writing}
         chats={chats}
         history={history}
         currentChatId={params.chatId}
@@ -720,15 +723,17 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
           renameChat.mutateAsync({ chatId, conversationName, version }).then(() => undefined)
         }
       >
-        <div className="flex h-full min-h-0 flex-col">
+        <div className={`flex h-full min-h-0 flex-col ${writing ? styles.thread : ""}`}>
           <div className="relative flex min-h-0 flex-1">
             {canWrite && !isLoading && (
               <button type="button"
                 className="sr-only focus:not-sr-only focus:absolute focus:start-3 focus:top-3 focus:z-20 focus:rounded-md focus:bg-primary focus:px-4 focus:py-3 focus:text-primary-foreground focus:shadow-lg"
                 onClick={event => {
                   reading.save(event.currentTarget);
-                  composerContainer.current?.querySelector<HTMLElement>("form textarea:enabled, form button:enabled")
-                    ?.focus({ preventScroll: true });
+                  const reply = composerContainer.current?.querySelector<HTMLElement>("form textarea:enabled, form button:enabled");
+                  // On short screens the toolbar can scroll the submit row out of view.
+                  if (writing) reply?.closest("form")?.scrollIntoView?.({ block: "nearest" });
+                  reply?.focus({ preventScroll: true });
                 }}
               >
                 Jump to reply
@@ -737,7 +742,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
             {responses.length > 0 && <ResponseRail {...navigation} />}
             <div
               ref={messagesContainerRef}
-              className="relative min-w-0 flex-1 overflow-y-auto overscroll-contain px-3 py-5 [overflow-anchor:none] sm:px-6 sm:py-7"
+              className={`relative min-w-0 flex-1 overflow-y-auto overscroll-contain px-3 py-5 [overflow-anchor:none] sm:px-6 sm:py-7 ${styles.transcript}`}
               aria-busy={busy}
               tabIndex={0}
               aria-label="Conversation messages"
@@ -805,7 +810,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
             </div>
           </div>
 
-          <div ref={composerContainer} className="shrink-0 border-t border-border/70 bg-background/95 px-3 py-3 backdrop-blur-sm supports-backdrop-filter:bg-background/80 sm:px-6">
+          <div ref={composerContainer} className={`shrink-0 border-t border-border/70 bg-background/95 px-3 py-3 backdrop-blur-sm supports-backdrop-filter:bg-background/80 sm:px-6 ${writing ? styles.footer : ""}`}>
             <div className="mx-auto w-full max-w-4xl">
               {readOnly ? (
                 <div className="text-sm">
@@ -814,6 +819,7 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
                 </div>
               ) : (
                 <ChatComposer
+                  inThread={writing}
                   {...(canWrite ? composer : { value: "", onChange: () => {} })}
                   onCheck={canWrite && status === "unknown" ? checkSend : undefined}
                   onSubmit={() => void handleSendMessage()}
