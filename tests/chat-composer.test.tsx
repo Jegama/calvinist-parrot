@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ChatComposer } from "@/components/chat/chat-composer";
 import { ChatShell } from "@/components/chat/chat-shell";
+import styles from "@/components/chat/thread.module.css";
 import { useTranscriptPosition } from "@/components/chat/use-transcript-position";
 import { groupChatMessagesIntoTurns } from "@/lib/chat-turns";
 
@@ -35,6 +36,7 @@ afterEach(async () => {
 it("fits the thread to keyboard resize and pan, and stops tracking after leaving the chat", async () => {
   const viewport = Object.assign(new EventTarget(), { height: 390, offsetTop: 0 });
   vi.stubGlobal("visualViewport", viewport);
+  vi.stubGlobal("innerHeight", 390);
   const resizeThread = vi.fn((resize: () => void) => resize());
   const history = {
     status: "ready" as const, ownerKey: "reader", searchOwner: null, transcriptOwner: null,
@@ -46,25 +48,59 @@ it("fits the thread to keyboard resize and pan, and stops tracking after leaving
     </ChatShell>,
   ));
   const shell = host.firstElementChild as HTMLElement;
-  const size = () => ["--visible-height", "--visible-top"].map(key => shell.style.getPropertyValue(key));
-  expect(size()).toEqual(["390px", "0px"]);
+  const size = () => ["--visible-height", "--visible-top", "--visible-bottom"].map(key => shell.style.getPropertyValue(key));
+  expect(size()).toEqual(["390px", "0px", "390px"]);
   viewport.height = 190;
   viewport.dispatchEvent(new Event("resize"));
-  expect(size()).toEqual(["190px", "0px"]);
+  expect(size()).toEqual(["190px", "0px", "190px"]);
+  vi.stubGlobal("scrollY", 95);
+  window.dispatchEvent(new Event("scroll"));
+  expect(size()).toEqual(["190px", "0px", "285px"]);
   viewport.offsetTop = 60;
   viewport.dispatchEvent(new Event("scroll"));
-  expect(size()).toEqual(["190px", "60px"]);
+  expect(size()).toEqual(["190px", "60px", "345px"]);
+  vi.stubGlobal("scrollY", 240);
+  window.dispatchEvent(new Event("scroll"));
+  expect(size()).toEqual(["190px", "60px", "390px"]);
+  vi.stubGlobal("innerHeight", 844);
   Object.assign(viewport, { height: 844, offsetTop: 0 });
   window.dispatchEvent(new Event("resize"));
-  expect(size()).toEqual(["844px", "0px"]);
+  expect(size()).toEqual(["844px", "0px", "844px"]);
   viewport.dispatchEvent(new Event("resize"));
-  expect(resizeThread).toHaveBeenCalledTimes(4);
+  expect(resizeThread).toHaveBeenCalledTimes(6);
   await act(async () => root.render(<ChatComposer {...props} size="hero" layout="stacked" />));
   expect(action("Expand editor")).toBeNull();
   viewport.height = 400;
   window.dispatchEvent(new Event("resize"));
+  window.dispatchEvent(new Event("scroll"));
   viewport.dispatchEvent(new Event("resize"));
-  expect(size()).toEqual(["844px", "0px"]);
+  expect(size()).toEqual(["844px", "0px", "844px"]);
+});
+
+it("uses the empty row before the next frame and grows on the first multiline paste", async () => {
+  let measure!: FrameRequestCallback;
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => {
+    measure = callback;
+    return 1;
+  });
+  const render = (value: string) => act(async () => root.render(<ChatComposer {...props} inThread value={value} />));
+  await render("");
+  const field = host.querySelector("textarea")!;
+  Object.defineProperty(field, "scrollHeight", { get: () => field.value ? 328 : 44 });
+  field.focus();
+  expect(field.classList.contains(styles.empty)).toBe(true);
+  await render(draft);
+  measure(0);
+  expect(field.classList.contains(styles.empty)).toBe(false);
+  expect(field.style.height).toBe("200px");
+  await render("");
+  expect(field.style.height).toBe("200px");
+  expect(field.classList.contains(styles.empty)).toBe(true);
+  await act(async () => action("Expand editor")!.click());
+  expect(field.classList.contains(styles.empty)).toBe(false);
+  await act(async () => action("Return to chat")!.click());
+  expect(field.classList.contains(styles.empty)).toBe(true);
+  expect(document.activeElement).toBe(field);
 });
 
 it("keeps the pin, a pending scroll, and a reading anchor through viewport clamps", async () => {

@@ -46,6 +46,14 @@
   .field { min-height: 72px; }
 }
 
+/* Keep Safari from zooming a focused landscape field. */
+@media (pointer: coarse) {
+  .field { font-size: max(16px, 1rem); }
+}
+
+/* Use the one-row minimum immediately, even before a queued measurement. */
+.empty { height: auto !important; }
+
 /* Keep the existing writing width on phones. Two icon targets take the
    same space as the normal text-and-icon Send button. */
 @container thread (width < 32rem) {

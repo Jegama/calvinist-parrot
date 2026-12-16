@@ -49,22 +49,31 @@ export function ChatShell({
     // A phone can pan the visual viewport as well as shorten it for the keyboard.
     let lastHeight: number | undefined;
     let lastTop: number | undefined;
+    let lastBottom: number | undefined;
     const measure = () => {
       const { height, offsetTop } = viewport;
-      if (height === lastHeight && offsetTop === lastTop) return;
+      // Safari may also scroll the document on focus. Only the visual pan
+      // obscures the sticky header. Don't extend the page to follow overscroll.
+      const bottom = Math.min(document.documentElement.clientHeight || window.innerHeight,
+        height + offsetTop + Math.max(0, window.scrollY));
+      if (height === lastHeight && offsetTop === lastTop && bottom === lastBottom) return;
       lastHeight = height;
       lastTop = offsetTop;
+      lastBottom = bottom;
       resizeThread(() => {
         element.style.setProperty("--visible-height", `${height}px`);
         element.style.setProperty("--visible-top", `${offsetTop}px`);
+        element.style.setProperty("--visible-bottom", `${bottom}px`);
       });
     };
     measure();
     window.addEventListener("resize", measure);
+    window.addEventListener("scroll", measure, { passive: true });
     viewport.addEventListener("resize", measure);
     viewport.addEventListener("scroll", measure);
     return () => {
       window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", measure);
       viewport.removeEventListener("resize", measure);
       viewport.removeEventListener("scroll", measure);
     };
@@ -74,7 +83,7 @@ export function ChatShell({
     <SidebarProvider
       ref={shell}
       style={{ minHeight: writing
-        ? "calc(var(--visible-height, 100dvh) + var(--visible-top, 0px) - var(--app-header-height))"
+        ? "calc(var(--visible-bottom, 100dvh) - var(--app-header-height))"
         : "calc(100vh - var(--app-header-height))" }}
     >
       <AppSidebar
