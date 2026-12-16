@@ -188,6 +188,7 @@ function DiscoveryForm({
   const discovery = useChurchDiscovery(storageKey, missingId, onChurchCreated);
   const { data, resume, storageError } = discovery;
   const [invalidWebsite, setInvalidWebsite] = useState(false);
+  const [viewedChecks, setViewedChecks] = useState<string[]>([]);
   const websiteInput = useRef<HTMLInputElement>(null);
   const cityInput = useRef<HTMLInputElement>(null);
   const resumeButton = useRef<HTMLButtonElement>(null);
@@ -197,6 +198,12 @@ function DiscoveryForm({
   const searchFailed = data.searchOutcome === "failed";
   const emptyMessage = data.searchOutcome === "empty" && !discovery.searching
     ? `No churches found in ${data.city.trim()}.` : null;
+  // Keep every visited progress card in place until resolved or dismissed.
+  // Hiding on blur can move the next control between pointer down and click.
+  const retained = viewedChecks.filter(domain =>
+    data.submissions.some(item => item.domain === domain && item.candidateId && !item.churchId)
+  );
+  if (retained.length !== viewedChecks.length) setViewedChecks(retained);
   const inlineErrors = new Map<string, Submission>();
   for (const item of data.submissions) {
     if (resume || !item.candidateId || !["retry", "failed", "offline"].includes(item.status)) continue;
@@ -230,6 +237,7 @@ function DiscoveryForm({
     }
     // A candidate can be many screens below the shared progress card.
     if (!selectedId) focusDomain.current = site.domain;
+    if (viewedChecks.includes(site.domain)) setViewedChecks(viewedChecks.filter(domain => domain !== site.domain));
     discovery.evaluate(website, selectedId);
   }
 
@@ -454,10 +462,11 @@ function DiscoveryForm({
                 {data.results.some(item => item.churchId) && <ChurchObservation step="results_viewed" />}
                 {data.results.map((result) => {
                   const error = inlineErrors.get(result.id);
+                  const shared = error && viewedChecks.includes(error.domain);
                   const previous = result.website ? submissionFor(result.website, result.churchId) : undefined;
                   let label = actionLabel(previous) ?? (result.churchId ? "View" : "Evaluate");
                   if (!result.website) label = "Add website";
-                  if (error) label = error.status === "offline" ? "Check again" : "Try again";
+                  if (error) label = shared ? "View status" : error.status === "offline" ? "Check again" : "Try again";
 
                   function activate(trigger: HTMLButtonElement) {
                     // Safari can leave a tapped button unfocused. Claim focus at
@@ -470,7 +479,8 @@ function DiscoveryForm({
                       websiteInput.current?.focus();
                     } else if (error) {
                       discovery.select(result.id);
-                      discovery.retry(error);
+                      if (shared) document.getElementById("church-check-" + error.domain)?.focus();
+                      else discovery.retry(error);
                     } else if (result.churchId && !previous) {
                       discovery.select(result.id);
                       onChurchView(result.churchId, trigger);
@@ -511,14 +521,14 @@ function DiscoveryForm({
                         <Button
                           type="button"
                           variant="outline"
-                          id={error ? "church-retry-" + error.domain : undefined}
+                          id={error && !shared ? "church-retry-" + error.domain : undefined}
                           aria-describedby={error ? "church-error-" + error.domain : undefined}
                           className="min-h-11 flex-1"
                           onClick={event => activate(event.currentTarget)}
                         >
                           {label}
                         </Button>
-                        {error && error.status !== "offline" && (
+                        {error && !shared && error.status !== "offline" && (
                           <Button type="button" className="min-h-11" variant="ghost" onClick={() => {
                             document.getElementById("church-retry-" + error.domain)?.focus();
                             discovery.dismiss(error);
@@ -669,8 +679,15 @@ function DiscoveryForm({
             role="group"
             aria-labelledby={"church-status-" + item.domain}
             tabIndex={-1}
+            onFocus={() => {
+              if (item.candidateId && !item.churchId && !viewedChecks.includes(item.domain)) {
+                setViewedChecks([...viewedChecks, item.domain]);
+              }
+            }}
             className={`flex flex-wrap items-center gap-3 rounded-lg border bg-card p-4 text-sm text-foreground scroll-mt-24 ${
-              item.candidateId && inlineErrors.get(item.candidateId) === item ? "lg:hidden [[data-state=open]_&]:hidden" : ""
+              item.candidateId && inlineErrors.get(item.candidateId) === item && !viewedChecks.includes(item.domain)
+                ? "lg:hidden [[data-state=open]_&]:hidden"
+                : ""
             }`}
           >
             <div className="min-w-0 grow [overflow-wrap:anywhere]">

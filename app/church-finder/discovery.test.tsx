@@ -287,6 +287,93 @@ it("reveals the focused candidate’s new error once without scrolling after edi
   }
 });
 
+it.each(["failed", "offline"])("keeps View progress focused and its first action reachable when a check is %s", async outcome => {
+  await click("Add a church to our directory");
+  await type("https://");
+  await type("Harbor", "City name");
+  await click("Search");
+  await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
+  const delayed = Promise.withResolvers<Response>();
+  submit.mockResolvedValueOnce(acceptance());
+  progress.mockReturnValueOnce(delayed.promise);
+  await click("Evaluate");
+  await click("View progress");
+  const card = document.getElementById("church-check-grace.example")!;
+  expect(document.activeElement).toBe(card);
+  await act(async () => {
+    if (outcome === "failed") delayed.resolve(Response.json({ ...operation, status: "failed" }));
+    else delayed.reject(new Error("Offline"));
+  });
+
+  expect(card.className).not.toContain("hidden");
+  expect(document.activeElement).toBe(card);
+  const retry = card.querySelector("button")!;
+  expect(retry.tabIndex).toBe(0);
+  expect(retry.textContent).toBe(outcome === "failed" ? "Try again" : "Check again");
+  expect(host.querySelector("li button")?.textContent).toBe("View status");
+  expect([...host.querySelectorAll("button")].filter(b => b.textContent === retry.textContent)).toEqual([retry]);
+  expect(status().textContent?.match(/grace\.example/g)).toHaveLength(1);
+  // The card cannot collapse between pointer down (focus change) and click.
+  await act(async () => button("Evaluate & add")!.focus());
+  expect(card.className).not.toContain("hidden");
+  await click("Evaluate & add");
+  expect(document.activeElement).toBe(field());
+  expect(field().getAttribute("aria-invalid")).toBe("true");
+  await click("View status");
+  expect(document.activeElement).toBe(card);
+  await act(async () => retry.focus());
+  expect(card.contains(document.activeElement)).toBe(true);
+  if (outcome === "failed") check.mockResolvedValueOnce(Response.json(found));
+  else progress.mockResolvedValueOnce(Response.json({ ...operation, status: "saved", churchId: listing.id }));
+  await act(async () => retry.click());
+  expect(document.activeElement).toBe(card);
+  expect(card.textContent).toContain(outcome === "failed" ? "View existing church" : "View church");
+  expect(submit).toHaveBeenCalledOnce();
+  await click("Dismiss");
+  expect(document.activeElement).toBe(field());
+  expect(field().value).toBe("https://");
+});
+
+it("retains separately visited cards across folding and drops only the replaced or dismissed check", async () => {
+  search.mockResolvedValueOnce(Response.json([
+    candidate, { ...candidate, website: next, id: "second" }, { ...candidate, website: site + "other", id: "third" },
+  ]));
+  const toggle = "Add a church to our directory";
+  await click(toggle);
+  await type("Harbor", "City name");
+  await click("Search");
+  await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
+  const [first, second, replacement] = host.querySelectorAll<HTMLButtonElement>("li button");
+  for (const action of [first, second]) {
+    const blocked = Promise.withResolvers<Response>();
+    submit.mockReturnValueOnce(blocked.promise);
+    await act(async () => action.click());
+    expect(action.textContent).toBe("View progress");
+    await act(async () => action.click());
+    await act(async () => blocked.reject(new Error("Interrupted")));
+    expect(action.textContent).toBe("View status");
+  }
+  await click(toggle);
+  await click(toggle);
+  const grace = document.getElementById("church-check-grace.example")!;
+  const meadow = document.getElementById("church-check-meadow.example")!;
+  for (const card of [grace, meadow]) {
+    expect(card.className).not.toContain("hidden");
+    expect(card.querySelector("button")!.textContent).toBe("Try again");
+  }
+  submit.mockRejectedValue(new Error("Interrupted"));
+  await act(async () => replacement.click());
+  expect(replacement.textContent).toBe("Try again");
+  expect(first.textContent).toBe("Evaluate");
+  expect(second.textContent).toBe("View status");
+  expect(meadow.className).not.toContain("hidden");
+  await act(async () => meadow.querySelectorAll("button")[1].click());
+  expect(second.textContent).toBe("Evaluate");
+  await act(async () => second.click());
+  expect(second.textContent).toBe("Try again");
+  expect(submit).toHaveBeenCalledTimes(4);
+});
+
 it("does not pull a reader back after scrolling away from a still-focused candidate", async () => {
   await type("Harbor", "City name");
   await click("Search");
