@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { Family, UnifiedRequest } from "../types";
+import type { RequestStatusChange } from "../hooks/use-request-manager";
 import { formatRelative, formatTimeSince, isFamilyArchived } from "../utils";
 import { FromSourceBadge } from "./FromSourceBadge";
 
@@ -12,18 +13,18 @@ type FamilyDetailDialogProps = {
   isOpen: boolean;
   family: Family | null;
   requests: UnifiedRequest[];
-  answeringRequestId: string | null;
+  statusChange: RequestStatusChange | null;
   onOpenChange: (open: boolean) => void;
   onAddRequest: (familyId: string, trigger: HTMLButtonElement) => void;
   onEditRequest: (request: UnifiedRequest, trigger: HTMLButtonElement) => void;
-  onMarkAnswered: (requestId: string) => void;
+  onMarkAnswered: (request: UnifiedRequest) => void;
 };
 
 export function FamilyDetailDialog({
   isOpen,
   family,
   requests,
-  answeringRequestId,
+  statusChange,
   onOpenChange,
   onAddRequest,
   onEditRequest,
@@ -37,7 +38,8 @@ export function FamilyDetailDialog({
   const answered = familyRequests.filter(request => request.status === "ANSWERED");
 
   function requestCard(request: UnifiedRequest) {
-    const isAnswering = answeringRequestId === request.id;
+    const change = statusChange?.id === request.id ? statusChange : null;
+    const error = request.status !== "ANSWERED" && change?.kind === "answer" ? change.error : null;
     const titleId = `family-detail-request-${request.id}`;
     return (
       <Card key={request.id}>
@@ -54,6 +56,7 @@ export function FamilyDetailDialog({
           {request.status === "ANSWERED" && request.answeredAt && (
             <p className="text-xs font-medium">Answered {formatRelative(request.answeredAt)}</p>
           )}
+          {error && <p role="alert" className="border-l-2 border-destructive pl-2 text-sm font-medium text-card-foreground">{error}</p>}
           <div className="flex flex-wrap gap-2 pt-1">
             <Button variant="outline" className="min-h-11" aria-describedby={titleId} onClick={event => onEditRequest(request, event.currentTarget)}>
               Edit
@@ -61,12 +64,14 @@ export function FamilyDetailDialog({
             {request.status !== "ANSWERED" && (
               <Button
                 variant="secondary"
-                className="h-auto min-h-11 whitespace-normal"
+                className="h-auto min-h-11 whitespace-normal aria-disabled:cursor-wait"
                 aria-describedby={titleId}
-                onClick={() => onMarkAnswered(request.id)}
-                disabled={isAnswering}
+                aria-disabled={statusChange?.pending}
+                onClick={() => {
+                  if (!statusChange?.pending) onMarkAnswered(request);
+                }}
               >
-                {isAnswering ? "Saving..." : "Mark Answered"}
+                {change?.pending ? "Saving..." : "Mark Answered"}
               </Button>
             )}
           </div>

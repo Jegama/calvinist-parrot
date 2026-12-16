@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { suggestionKey } from "@/app/prayer-tracker/suggestion-key";
 import { Prisma } from "@prisma/client";
+import { z } from "zod";
+import { currentReopen } from "../reopen-receipt";
 import prisma from "@/lib/prisma";
 import { bumpSpaceVersion } from "@/lib/householdService";
 import { requireAuthenticatedUser } from "@/lib/auth";
@@ -47,6 +49,9 @@ export async function PATCH(request: Request, context: RouteContext) {
     lastPrayedAt?: string | null;
     status?: "ACTIVE" | "ANSWERED" | "ARCHIVED";
     markAnswered?: boolean;
+    expectedUpdatedAt?: string;
+    reopenId?: string;
+    undoReopenId?: string;
     isHouseholdRequest?: boolean; // Current table location
     linkedToFamily?: string; // New family assignment (if changed)
     originalLinkedToFamily?: string; // Original family assignment
@@ -60,6 +65,9 @@ export async function PATCH(request: Request, context: RouteContext) {
     lastPrayedAt,
     status,
     markAnswered,
+    expectedUpdatedAt,
+    reopenId,
+    undoReopenId,
     isHouseholdRequest,
     linkedToFamily,
     originalLinkedToFamily,
@@ -68,11 +76,15 @@ export async function PATCH(request: Request, context: RouteContext) {
   const membership = await prisma.prayerMember.findFirst({ where: { appwriteUserId: authenticatedUserId } });
   if (!membership) return NextResponse.json({ error: "No family space found" }, { status: 404 });
 
-  // Older tabs include the status and prayer date on every save. Only an
-  // explicit status action may reopen a request that a partner just answered.
+  // Older tabs send an unconditional status. A delayed retry from one could
+  // undo a partner’s newer answer or give a reopened request a second credit.
   const editsRequest = requestText !== undefined || notes !== undefined || lastPrayedAt !== undefined ||
     linkedToFamily !== undefined || originalLinkedToFamily !== undefined;
-  if (status !== undefined && editsRequest) {
+  const actions = [markAnswered, reopenId, undoReopenId].filter(value => value !== undefined).length;
+  if (status !== undefined || actions > 1 || (actions && (editsRequest || !expectedUpdatedAt)) ||
+      (markAnswered !== undefined && markAnswered !== true) ||
+      (reopenId !== undefined && !z.string().uuid().safeParse(reopenId).success) ||
+      (undoReopenId !== undefined && !z.string().uuid().safeParse(undoReopenId).success)) {
     return NextResponse.json({
       error: "Copy your edits, then refresh Prayer Tracker and check this request before saving again.",
     }, { status: 409 });
@@ -138,6 +150,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       linkedScripture: created.linkedScripture,
       lastPrayedAt: created.lastPrayedAt?.toISOString() || null,
       dateAdded: created.dateAdded.toISOString(),
+      dateUpdated: created.dateUpdated.toISOString(),
       status: created.status,
       answeredAt: created.answeredAt?.toISOString() || null,
       familyId: destination?.id ?? null,
@@ -154,42 +167,59 @@ export async function PATCH(request: Request, context: RouteContext) {
   if (notes !== undefined) {
     data.notes = notes ? notes.trim() : null;
   }
-  if (!markAnswered && lastPrayedAt !== undefined) {
+  if (lastPrayedAt !== undefined) {
     data.lastPrayedAt = lastPrayedAt ? new Date(lastPrayedAt) : null;
   }
 
-  if (!markAnswered && status) {
-    data.status = status;
-    if (status === "ACTIVE") {
-      data.answeredAt = null;
-    }
-  }
-
-  if (Object.keys(data).length === 0 && !markAnswered) {
+  if (Object.keys(data).length === 0 && !actions) {
     return NextResponse.json({ error: "No updates provided" }, { status: 400 });
   }
 
   const updated = await prisma.$transaction(async tx => {
     const source = await lockSource(tx, scope);
-    const [previous] = await tx.$queryRaw<(PreviousRequest & { status: string })[]>`
+    const [previous] = await tx.$queryRaw<(PreviousRequest & {
+      status: string; answeredAt: Date | null; dateUpdated: Date; reopenReceipt: Prisma.JsonValue;
+    })[]>`
       SELECT r.* ${scope} FOR UPDATE OF r
     `;
     if (!previous) return null;
 
     const target = {
       where: { id: requestId },
-      omit: { linkedJournalEntryId: true, suggestionKey: true },
+      omit: { linkedJournalEntryId: true, suggestionKey: true, reopenReceipt: true },
     } as const;
-    // A second tap must preserve the original timestamps and household revision.
-    const answered = markAnswered && previous.status !== "ANSWERED";
-    if (markAnswered && !answered && !Object.keys(data).length) {
+    // Replay only the same committed action, without changing dates, shared
+    // revision, analytics or either partner’s lifetime count.
+    const receipt = currentReopen(previous, membership.id);
+    const wasAnswered = previous.status === "ANSWERED";
+    if ((markAnswered && wasAnswered) ||
+        (receipt && (wasAnswered ? undoReopenId : reopenId) === receipt.id)) {
       return isHouseholdRequest
         ? tx.prayerPersonalRequest.findUniqueOrThrow(target)
         : tx.prayerFamilyRequest.findUniqueOrThrow(target);
     }
+    if (actions && (previous.dateUpdated.toISOString() !== expectedUpdatedAt ||
+        previous.status !== (reopenId ? "ANSWERED" : "ACTIVE") ||
+        (undoReopenId && receipt?.id !== undoReopenId))) {
+      return "conflict";
+    }
 
-    const now = new Date();
-    if (answered) {
+    // Consecutive status changes can land in the same millisecond.
+    const now = new Date(Math.max(Date.now(), previous.dateUpdated.getTime() + 1));
+    data.dateUpdated = now;
+    data.reopenReceipt = Prisma.DbNull;
+    if (reopenId) {
+      data.status = "ACTIVE";
+      data.answeredAt = null;
+      data.reopenReceipt = {
+        id: reopenId, memberId: membership.id,
+        answeredAt: previous.answeredAt?.toISOString() ?? null, changedAt: now.toISOString(),
+      };
+    } else if (undoReopenId && receipt) {
+      data.status = "ANSWERED";
+      data.answeredAt = receipt.answeredAt;
+      data.reopenReceipt = { ...receipt, changedAt: now.toISOString() };
+    } else if (markAnswered) {
       data.status = "ANSWERED";
       data.answeredAt = now;
       data.lastPrayedAt = now;
@@ -208,7 +238,7 @@ export async function PATCH(request: Request, context: RouteContext) {
     // Lock prayer rows, household, then profiles in the same order as journal deletion.
     await bumpSpaceVersion(tx, membership.spaceId);
     const profiles = new Set([authenticatedUserId]);
-    if (answered) {
+    if (markAnswered) {
       const members = await tx.prayerMember.findMany({
         where: { spaceId: membership.spaceId }, select: { appwriteUserId: true },
       });
@@ -221,14 +251,19 @@ export async function PATCH(request: Request, context: RouteContext) {
       await tx.userProfile.upsert({
         where: { appwriteUserId },
         update: {
-          ...(answered && { [count]: { increment: 1 } }),
+          ...(markAnswered && { [count]: { increment: 1 } }),
           ...(appwriteUserId === authenticatedUserId && { lastSeenAt: now }),
         },
-        create: { appwriteUserId, displayName: "User", [count]: answered ? 1 : 0, lastSeenAt: now },
+        create: { appwriteUserId, displayName: "User", [count]: markAnswered ? 1 : 0, lastSeenAt: now },
       });
     }
     return saved;
   });
+  if (updated === "conflict") {
+    return NextResponse.json({
+      error: "This request changed. Check the latest details before trying again.",
+    }, { status: 409 });
+  }
   if (!updated) return NextResponse.json({ error: "Request not found" }, { status: 404 });
   return NextResponse.json(updated);
 }

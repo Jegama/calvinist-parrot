@@ -432,7 +432,7 @@ it.each(["delete", "answer from edit", "answer from details"])("isolates a pendi
   });
 });
 
-it.each(["Delete", "Save changes", "Reopen request"])("prevents competing edits during %s and retries after failure", async action => {
+it.each(["Delete", "Save changes"])("prevents competing edits during %s and retries after failure", async action => {
   const { fetchFixture } = familyFixture();
   const pending = Promise.withResolvers<Response>();
   const changes: string[] = [];
@@ -448,7 +448,8 @@ it.each(["Delete", "Save changes", "Reopen request"])("prevents competing edits 
     await act(async () => button("Edit", document.querySelector('[role="dialog"]')!).click());
     await typeInto(requestInput(), "Modified");
     const sheet = document.querySelector("[data-request-sheet]")!;
-    const controls = ["Delete", "Save changes", "Reopen request"].map(label => button(label, sheet));
+    expect(button("Reopen request", sheet)).toBeUndefined();
+    const controls = ["Delete", "Save changes"].map(label => button(label, sheet));
     await act(async () => button(action, sheet).click());
     if (action === "Delete") await act(async () => button("Delete request").click());
     for (const control of controls) {
@@ -460,5 +461,388 @@ it.each(["Delete", "Save changes", "Reopen request"])("prevents competing edits 
     expect(sheet.querySelector("[role=alert]")?.textContent).toBe("Try again.");
     expect(requestInput().value).toBe("Modified");
     for (const control of controls) expect(control.disabled).toBe(false);
+  });
+});
+
+function requestRevision(sequence: number) {
+  return new Date(Date.UTC(2026, 11, 16, 12, 0, 0, sequence)).toISOString();
+}
+
+function requestFixture() {
+  const { data, fetchFixture } = familyFixture();
+  const item = { id: "move", requestText: "Rivera move", familyId: "two", status: "ACTIVE", dateUpdated: requestRevision(1), reopenId: null as string | null };
+  const update = (status: string, reopenId: string | null = null) => {
+    data.version++;
+    Object.assign(item, { status, dateUpdated: requestRevision(data.version), reopenId });
+  };
+  const partner = async (status: string) => {
+    update(status);
+    await act(async () => window.dispatchEvent(new Event("focus")));
+  };
+  const other = Array.from({ length: 10 }, (_, index) => ({
+    id: String(index), requestText: `Earlier answer ${index}`, status: "ANSWERED",
+  }));
+  const fetchList = async (path: string, init?: RequestInit) =>
+    path.endsWith("/requests") ? Response.json([...other, item]) : fetchFixture(path, init);
+  return { item, update, partner, fetchList };
+}
+
+it("announces moves out of each filter, links to the right page and leaves unrelated focus alone", async () => {
+  const { partner, fetchList } = requestFixture();
+  await withTracker(fetchList, async showTab => {
+    await showTab("requests");
+    const draft = document.querySelector<HTMLInputElement>('input[placeholder="Request"]')!;
+    await typeInto(draft, "Keep writing");
+    button("Mark Answered").focus();
+    await partner("ANSWERED");
+    expect(document.querySelector('[role="status"]')?.textContent).toContain("Rivera move was marked answered.");
+    expect(document.activeElement?.textContent).toContain("Rivera move was marked answered.");
+    await act(async () => button("View answered stories").click());
+    expect(document.body.textContent).toContain("11-11 of 11 in Answered stories");
+    expect(document.activeElement?.textContent).toBe("Rivera move");
+    expect(button("Reopen request")).toBeDefined();
+
+    draft.focus();
+    await partner("ACTIVE");
+    expect(document.activeElement).toBe(draft);
+    expect(document.body.textContent).toContain("Rivera move was reopened.");
+    await partner("ANSWERED");
+    expect(button("View active requests")).toBeUndefined();
+    await partner("ACTIVE");
+    await act(async () => button("View active requests").click());
+    expect(document.activeElement?.textContent).toBe("Rivera move");
+    expect(draft.value).toBe("Keep writing");
+  });
+});
+
+it.each([false, true])("offers Undo for a confirmed Reopen, including interrupted responses (%s)", async interrupted => {
+  const { item, update, partner, fetchList } = requestFixture();
+  const pending = Promise.withResolvers<void>();
+  const actions: Record<string, string>[] = [];
+  await withTracker(async (path, init) => {
+    if (!path.endsWith("/requests/move")) return fetchList(path, init);
+    const body = JSON.parse(String(init!.body));
+    actions.push(body);
+    await pending.promise;
+    update(body.undoReopenId ? "ANSWERED" : "ACTIVE", body.reopenId ?? body.undoReopenId);
+    return interrupted ? new Response(null, { status: 503 }) : Response.json(item);
+  }, async showTab => {
+    await showTab("requests");
+    await partner("ANSWERED");
+    await act(async () => button("View answered stories").click());
+    const reopen = button("Reopen request");
+    reopen.focus();
+    await act(async () => { reopen.click(); reopen.click(); });
+    expect(actions).toEqual([{ expectedUpdatedAt: requestRevision(2), isHouseholdRequest: false, reopenId: expect.any(String) }]);
+    await act(async () => pending.resolve());
+    expect(document.activeElement?.textContent).toContain("Rivera move is active again.");
+    expect(button("Undo")).toBeDefined();
+    await showTab("families");
+    await showTab("requests");
+    const undo = button("Undo");
+    undo.focus();
+    await act(async () => { undo.click(); undo.click(); });
+    expect(actions[1]).toEqual({ expectedUpdatedAt: requestRevision(3), isHouseholdRequest: false, undoReopenId: actions[0].reopenId });
+    expect(actions).toHaveLength(2);
+    expect(document.activeElement?.textContent).toContain("Rivera move is back in Answered stories.");
+    expect(button("Undo")).toBeUndefined();
+    expect(item.status).toBe("ANSWERED");
+  });
+});
+
+it.each(["Try later.", null])("retries a failed Reopen with the same key and retires Undo on a partner change (server message %s)", async error => {
+  const { item, update, partner, fetchList } = requestFixture();
+  const actions: Record<string, string>[] = [];
+  await withTracker(async (path, init) => {
+    if (!path.endsWith("/requests/move")) return fetchList(path, init);
+    const body = JSON.parse(String(init!.body));
+    actions.push(body);
+    if (actions.length === 1) return error ? Response.json({ error }, { status: 503 }) : new Response(null, { status: 503 });
+    update("ACTIVE", body.reopenId);
+    return Response.json(item);
+  }, async showTab => {
+    await showTab("requests");
+    await partner("ANSWERED");
+    await act(async () => button("View answered stories").click());
+    await act(async () => button("Reopen request").click());
+    expect(document.body.textContent).toContain(error ?? "Couldn’t confirm the change. Check the latest status before trying again.");
+    await act(async () => button("Reopen request").click());
+    expect(actions[1]).toEqual(actions[0]);
+    button("Undo").focus();
+    await partner("ANSWERED");
+    expect(button("Undo")).toBeUndefined();
+    expect(document.activeElement?.textContent).toContain("Rivera move was marked answered.");
+    expect(actions).toHaveLength(2);
+  });
+});
+
+it("keeps a draft when an interrupted Mark Answered in Edit is confirmed through sync", async () => {
+  const { update, fetchList } = requestFixture();
+  const changes: object[] = [];
+  await withTracker(async (path, init) => {
+    if (!path.endsWith("/requests/move")) return fetchList(path, init);
+    changes.push(JSON.parse(String(init!.body)));
+    update("ANSWERED");
+    return Response.json({ error: "Connection lost" }, { status: 503 });
+  }, async showTab => {
+    await showTab("requests");
+    await act(async () => button("Edit").click());
+    const sheet = document.querySelector("[data-request-sheet]")!;
+    await typeInto(requestInput(), "Keep my changes");
+    expect(sheet.textContent).toContain("Mark Answered saves immediately.");
+    await act(async () => button("Mark Answered", sheet).click());
+    expect(changes).toEqual([{ isHouseholdRequest: false, markAnswered: true, expectedUpdatedAt: requestRevision(1) }]);
+    expect(sheet.textContent).toContain("Status: Answered");
+    expect(sheet.querySelector('[role="alert"]')).toBeNull();
+    expect(requestInput().value).toBe("Keep my changes");
+    await act(async () => button("Cancel", sheet).click());
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Rivera move was marked answered."));
+  });
+});
+
+it("keeps a confirmed Reopen if refresh fails, then protects a newer partner edit during Undo", async () => {
+  const { item, update, partner, fetchList } = requestFixture();
+  let unavailable = false;
+  const actions: Record<string, string>[] = [];
+  await withTracker(async (path, init) => {
+    if (path.endsWith("/requests") && unavailable) return new Response(null, { status: 503 });
+    if (!path.endsWith("/requests/move")) return fetchList(path, init);
+    const body = JSON.parse(String(init!.body));
+    actions.push(body);
+    if (body.undoReopenId) {
+      unavailable = false;
+      update("ACTIVE");
+      item.requestText = "Rivera move postponed";
+      return Response.json({ error: "This request changed. Check the latest details before trying again." }, { status: 409 });
+    }
+    unavailable = true;
+    update("ACTIVE", body.reopenId);
+    return Response.json(item);
+  }, async showTab => {
+    await showTab("requests");
+    await partner("ANSWERED");
+    await act(async () => button("View answered stories").click());
+    await act(async () => button("Reopen request").click());
+    expect(document.body.textContent).toContain("Rivera move is active again.");
+    await act(async () => button("Undo").click());
+    expect(document.body.textContent).toContain("Rivera move postponed is active. Review the latest changes.");
+    expect(button("Undo")).toBeUndefined();
+    await act(async () => button("View active requests").click());
+    expect(document.activeElement?.textContent).toBe("Rivera move postponed");
+    expect(actions).toHaveLength(2);
+  });
+});
+
+it("unlocks a synced Undo after a stalled Reopen times out, even if its follow-up read hangs", async () => {
+  const { update, partner, fetchList } = requestFixture();
+  const controller = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+  let stalled = false;
+  try {
+    await withTracker(async (path, init) => {
+      if (stalled && path.endsWith("/requests")) return new Promise<Response>(() => {});
+      if (!path.endsWith("/requests/move")) return fetchList(path, init);
+      update("ACTIVE", JSON.parse(String(init!.body)).reopenId);
+      return new Promise<Response>(resolve => {
+        init!.signal?.addEventListener("abort", () => resolve(new Response(null, { status: 503 })));
+      });
+    }, async showTab => {
+      await showTab("requests");
+      await partner("ANSWERED");
+      await act(async () => button("View answered stories").click());
+      await act(async () => button("Reopen request").click());
+      expect(timeout).toHaveBeenCalledWith(15_000);
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      expect(button("Undo").disabled).toBe(true);
+      stalled = true;
+      await act(async () => controller.abort());
+      expect(button("Undo").disabled).toBe(false);
+      expect(document.body.textContent).toContain("Rivera move is active again.");
+    });
+  } finally {
+    timeout.mockRestore();
+  }
+});
+
+it("explains a partner's conflicting note edit in family details and the request list", async () => {
+  const { item, update, fetchList } = requestFixture();
+  const changes: object[] = [];
+  const pending = Promise.withResolvers<void>();
+  await withTracker(async (path, init) => {
+    if (!path.endsWith("/requests/move")) return fetchList(path, init);
+    changes.push(JSON.parse(String(init!.body)));
+    await pending.promise;
+    update("ACTIVE");
+    Object.assign(item, { notes: "Partner's edit" });
+    return Response.json({ error: "This request changed. Check the latest details before trying again." }, { status: 409 });
+  }, async showTab => {
+    await act(async () => button("Reeds").click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const answer = button("Mark Answered", dialog);
+    answer.focus();
+    await act(async () => answer.click());
+    expect(answer.textContent).toBe("Saving...");
+    expect(answer.getAttribute("aria-disabled")).toBe("true");
+    expect(answer.disabled).toBe(false);
+    expect(document.activeElement).toBe(answer);
+    await act(async () => answer.click());
+    await act(async () => pending.resolve());
+    expect(document.activeElement).toBe(answer);
+    expect(answer.getAttribute("aria-disabled")).toBe("false");
+    expect(answer.textContent).toBe("Mark Answered");
+    expect(changes).toEqual([{ isHouseholdRequest: false, markAnswered: true, expectedUpdatedAt: requestRevision(1) }]);
+    expect(dialog.textContent).toContain("Partner's edit");
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toBe("This request changed. Check the latest details before trying again.");
+    await escapeDialog();
+    await showTab("requests");
+    expect(document.body.textContent).toContain("Rivera move is active. Review the latest changes.");
+    expect(document.body.textContent).not.toContain("was reopened");
+  });
+});
+
+it("reviews a refreshed answer revision without replacing the draft's comparison fields", async () => {
+  const { item, update, partner, fetchList } = requestFixture();
+  const changes: object[] = [];
+  await withTracker(async (path, init) => {
+    if (!path.endsWith("/requests/move")) return fetchList(path, init);
+    const body = JSON.parse(String(init!.body));
+    changes.push(body);
+    if (changes.length === 1) {
+      update("ACTIVE");
+      Object.assign(item, { requestText: "Rivera relocation", familyName: "Reeds", notes: "Partner's notes", lastPrayedAt: "2026-12-03T12:30:00Z" });
+      return Response.json({ error: "This request changed." }, { status: 409 });
+    }
+    if (body.markAnswered) update("ANSWERED");
+    return Response.json(item);
+  }, async showTab => {
+    await showTab("requests");
+    button("Edit").focus();
+    await act(async () => button("Edit").click());
+    const sheet = document.querySelector("[data-request-sheet]")!;
+    await typeInto(requestInput(), "My own wording");
+    button("Mark Answered", sheet).focus();
+    await act(async () => button("Mark Answered", sheet).click());
+    expect(sheet.querySelector('[role="alert"]')?.textContent).toBe("This request changed.");
+    const review = () => sheet.querySelector("details")!;
+    expect(review()?.querySelector("summary")?.textContent).toBe("Review latest request");
+    expect(document.activeElement).toBe(review().querySelector("summary"));
+    await act(async () => review().querySelector("summary")!.click());
+    expect(review().open).toBe(true);
+    expect(review().textContent).toContain("Rivera relocation");
+    expect(review().textContent).toContain("Partner's notes");
+    expect(review().textContent).toContain("Reeds");
+    expect(review().textContent).toContain("2026");
+    expect(requestInput().value).toBe("My own wording");
+
+    // A second change while reading requires review of that revision, too.
+    button("Mark latest as answered", review()).focus();
+    Object.assign(item, { notes: "Updated again" });
+    await partner("ACTIVE");
+    expect(review().open).toBe(false);
+    expect(document.activeElement).toBe(review().querySelector("summary"));
+    expect(review().textContent).toContain("Updated again");
+    await act(async () => review().querySelector("summary")!.click());
+    const retry = button("Mark latest as answered", review());
+    retry.focus();
+    await act(async () => { retry.click(); retry.click(); });
+    expect(document.activeElement).toBe(sheet.querySelector('[role="status"]'));
+    expect(sheet.textContent).toContain("Status: Answered");
+    expect(sheet.querySelector('[role="alert"]')).toBeNull();
+    expect(requestInput().value).toBe("My own wording");
+    await act(async () => button("Save changes", sheet).click());
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe("request-notice-move"));
+    expect(changes).toEqual([
+      { isHouseholdRequest: false, markAnswered: true, expectedUpdatedAt: requestRevision(1) },
+      { isHouseholdRequest: false, markAnswered: true, expectedUpdatedAt: requestRevision(3) },
+      { isHouseholdRequest: false, linkedToFamily: "two", originalLinkedToFamily: "two", requestText: "My own wording" },
+    ]);
+  });
+});
+
+it.each(["draft", "save"])("keeps the draft and handles focus on %s when a request moves away", async target => {
+  const { item, partner, fetchList } = requestFixture();
+  await withTracker(fetchList, async showTab => {
+    await showTab("requests");
+    await act(async () => button("Edit").click());
+    const sheet = document.querySelector("[data-request-sheet]")!;
+    await typeInto(requestInput(), "Keep this draft");
+    const save = button("Save changes", sheet);
+    (target === "draft" ? requestInput() : save).focus();
+    item.id = "moved";
+    await partner("ACTIVE");
+    expect(requestInput().value).toBe("Keep this draft");
+    const alert = sheet.querySelector('[role="alert"]');
+    expect(document.activeElement).toBe(target === "draft" ? requestInput() : alert);
+    expect(alert?.textContent).toContain("moved or was removed");
+    expect(button("Mark Answered", sheet)).toBeUndefined();
+    expect(button("Mark latest as answered", sheet)).toBeUndefined();
+    expect(button("Save changes", sheet).disabled).toBe(true);
+  });
+});
+
+it.each([true, false])("pairs an answer replay with its saved details when refresh fails (household %s)", async household => {
+  const { item, fetchList } = requestFixture();
+  Object.assign(item, {
+    familyId: household ? null : "two", familyName: household ? null : "Reeds", notes: "Earlier notes",
+    linkedJournalEntryId: "entry", linkedEntryType: "PERSONAL",
+  });
+  const actions: object[] = [];
+  await withTracker(async (path, init) => {
+    if (path.endsWith("/requests") && actions.length) return new Response(null, { status: 503 });
+    if (!path.endsWith("/requests/move")) return fetchList(path, init);
+    actions.push(JSON.parse(String(init!.body)));
+    return Response.json({
+      id: item.id, ...(household ? { spaceId: "home" } : { familyId: "two" }),
+      requestText: "Rivera relocation", notes: household ? null : "New notes",
+      status: "ANSWERED", dateUpdated: requestRevision(2), answeredAt: "2026-12-12T12:30:00Z",
+    });
+  }, async showTab => {
+    await showTab("requests");
+    await act(async () => button("Mark Answered").click());
+    expect(document.body.textContent).toContain("Rivera relocation was marked answered.");
+    await act(async () => button("View answered stories").click());
+    const card = document.activeElement!.closest("[data-request-id]")!;
+    expect(card.textContent).toContain("Rivera relocation");
+    expect(card.textContent).not.toContain("Earlier notes");
+    if (!household) expect(card.textContent).toContain("New notes");
+    expect(card.textContent).toContain(household ? "Our Family" : "Reeds");
+    expect(card.querySelector('a[href="/journal"]')?.textContent).toBe("From Journal");
+    expect(actions).toEqual([{ markAnswered: true, expectedUpdatedAt: requestRevision(1), isHouseholdRequest: household }]);
+  });
+});
+
+it.each(["poll", "reply"])("keeps the newer %s when an answer races a poll and the follow-up read fails", async newest => {
+  const { item, update, partner, fetchList } = requestFixture();
+  const pending = Promise.withResolvers<Response>();
+  let unavailable = false;
+  await withTracker(async (path, init) => {
+    if (path.endsWith("/requests/move")) return pending.promise;
+    if (path.endsWith("/requests") && unavailable) return new Response(null, { status: 503 });
+    return fetchList(path, init);
+  }, async showTab => {
+    await showTab("requests");
+    await act(async () => button("Mark Answered").click());
+    // The poll sees either an edit before the answer or a later reopen.
+    if (newest === "poll") update("ANSWERED");
+    Object.assign(item, { requestText: "Poll title", notes: "Poll notes" });
+    await partner("ACTIVE");
+    expect(document.body.textContent).toContain("Poll notes");
+    unavailable = true;
+    await act(async () => pending.resolve(Response.json({
+      id: item.id, status: "ANSWERED", dateUpdated: requestRevision(newest === "poll" ? 2 : 3),
+      requestText: "Reply title", notes: null,
+    })));
+    if (newest === "poll") {
+      expect(document.body.textContent).toContain("Poll title");
+      expect(document.body.textContent).toContain("Poll notes");
+      expect(document.body.textContent).not.toContain("Reply title");
+      expect(button("Mark Answered")).toBeDefined();
+    } else {
+      expect(document.body.textContent).toContain("Reply title was marked answered.");
+      expect(button("Mark Answered")).toBeUndefined();
+      await act(async () => button("View answered stories").click());
+      expect(document.activeElement?.textContent).toBe("Reply title");
+      expect(document.body.textContent).not.toContain("Poll notes");
+    }
   });
 });

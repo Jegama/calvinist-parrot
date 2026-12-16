@@ -61,6 +61,8 @@ export type FamilyRequest = {
 // Unified request type that can be either household or family-specific
 export type UnifiedRequest = {
   suggestionKey?: string | null;
+  dateUpdated?: string;
+  reopenId?: string | null;
   id: string;
   requestText: string;
   notes?: string | null;
@@ -112,7 +114,7 @@ export type PersonalSheetState = {
   id: string;
   requestText: string;
   notes: string;
-  status: "ACTIVE" | "ANSWERED" | "ARCHIVED";
+  originalUpdatedAt?: string;
   linkedToFamily: string; // "household" or a familyId
   originalLinkedToFamily?: string; // Track original value to detect changes
   lastPrayedAt: string;

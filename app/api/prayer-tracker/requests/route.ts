@@ -1,3 +1,4 @@
+import { currentReopen } from "./reopen-receipt";
 import { NextResponse } from "next/server";
 import { ARCHIVED_CATEGORY } from "@/app/prayer-tracker/constants";
 import { suggestionKey } from "@/app/prayer-tracker/suggestion-key";
@@ -85,6 +86,8 @@ export async function GET() {
         linkedScripture: req.linkedScripture,
         lastPrayedAt: req.lastPrayedAt?.toISOString() || null,
         dateAdded: req.dateAdded.toISOString(),
+        dateUpdated: req.dateUpdated.toISOString(),
+        reopenId: currentReopen(req, membership.id)?.id ?? null,
         status: req.status,
         answeredAt: req.answeredAt?.toISOString() || null,
         familyId: null,
@@ -106,6 +109,8 @@ export async function GET() {
         linkedScripture: req.linkedScripture,
         lastPrayedAt: req.lastPrayedAt?.toISOString() || null,
         dateAdded: req.dateAdded.toISOString(),
+        dateUpdated: req.dateUpdated.toISOString(),
+        reopenId: currentReopen(req, membership.id)?.id ?? null,
         status: req.status,
         answeredAt: req.answeredAt?.toISOString() || null,
         familyId: req.familyId,
@@ -276,6 +281,7 @@ export async function POST(request: Request) {
       linkedScripture: created.linkedScripture,
       lastPrayedAt: created.lastPrayedAt?.toISOString() || null,
       dateAdded: created.dateAdded.toISOString(),
+      dateUpdated: created.dateUpdated.toISOString(),
       status: created.status,
       answeredAt: created.answeredAt?.toISOString() || null,
       familyId: "familyId" in created ? created.familyId : null,
@@ -319,6 +325,7 @@ export async function POST(request: Request) {
       linkedScripture: created.linkedScripture,
       lastPrayedAt: created.lastPrayedAt?.toISOString() || null,
       dateAdded: created.dateAdded.toISOString(),
+      dateUpdated: created.dateUpdated.toISOString(),
       status: created.status,
       answeredAt: created.answeredAt?.toISOString() || null,
       familyId: created.familyId,

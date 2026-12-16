@@ -69,7 +69,7 @@ export function normalizeChildren(input: string) {
     .filter(Boolean);
 }
 
-export async function readErrorMessage(response: Response) {
+export async function readErrorMessage(response: Response, fallback?: string) {
   try {
     const data = await response.json();
     if (data && typeof data.error === "string" && data.error.trim().length) {
@@ -78,6 +78,7 @@ export async function readErrorMessage(response: Response) {
   } catch {
     // ignore json parse issues
   }
+  if (fallback) return fallback;
   if (response.status >= 500) return "Unexpected server error. Please try again.";
   return "Unable to process this request right now.";
 }

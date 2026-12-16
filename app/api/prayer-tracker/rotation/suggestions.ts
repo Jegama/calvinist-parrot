@@ -40,7 +40,7 @@ export async function suggestRotation(db: Prisma.TransactionClient, spaceId: str
       },
       requests: {
         where: { status: "ACTIVE" },
-        omit: { linkedJournalEntryId: true, suggestionKey: true },
+        omit: { linkedJournalEntryId: true, suggestionKey: true, reopenReceipt: true },
         orderBy: [{ lastPrayedAt: { sort: "asc", nulls: "first" } }, { dateAdded: "asc" }],
       },
     },
@@ -54,7 +54,7 @@ export async function suggestRotation(db: Prisma.TransactionClient, spaceId: str
   endOfToday.setHours(23, 59, 59, 999);
 
   const todaysPersonal = await db.prayerPersonalRequest.findMany({
-    omit: { linkedJournalEntryId: true, suggestionKey: true },
+    omit: { linkedJournalEntryId: true, suggestionKey: true, reopenReceipt: true },
     where: {
       spaceId,
       status: "ACTIVE",
@@ -68,7 +68,7 @@ export async function suggestRotation(db: Prisma.TransactionClient, spaceId: str
 
   const excludeIds = todaysPersonal.map((item) => item.id);
   const extraPersonal = await db.prayerPersonalRequest.findMany({
-    omit: { linkedJournalEntryId: true, suggestionKey: true },
+    omit: { linkedJournalEntryId: true, suggestionKey: true, reopenReceipt: true },
     where: {
       spaceId,
       status: "ACTIVE",

@@ -1,5 +1,6 @@
 "use client";
 
+import { useLayoutEffect, useRef } from "react";
 import { ConfirmAction } from "./ConfirmAction";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,36 +14,34 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { PersonalSheetState, Family } from "../types";
+import { PersonalSheetState, Family, UnifiedRequest } from "../types";
 import { isFamilyArchived } from "../utils";
 import { RequestFamilyPicker } from "./RequestFamilyPicker";
 
 type RequestSheetProps = {
-  name: string;
+  savedRequest?: UnifiedRequest;
   isOpen: boolean;
   sheetState: PersonalSheetState;
   families: Family[];
   pendingAction: "saving" | "deleting" | null;
   error: string | null;
   answeringRequestId: string | null;
-  onToggleStatus: (status: "ACTIVE" | "ANSWERED") => void | Promise<void>;
   onOpenChange: (open: boolean) => void;
   onCloseAutoFocus: (event: Event) => void;
   onUpdate: (changes: Partial<PersonalSheetState>) => void;
   onSave: () => void;
-  onMarkAnswered: () => void;
+  onMarkAnswered: (item: UnifiedRequest) => void;
   onDelete: () => void;
 };
 
 export function RequestSheet({
-  name,
+  savedRequest,
   isOpen,
   sheetState,
   families,
   pendingAction,
   error,
   answeringRequestId,
-  onToggleStatus,
   onOpenChange,
   onCloseAutoFocus,
   onUpdate,
@@ -50,19 +49,45 @@ export function RequestSheet({
   onMarkAnswered,
   onDelete,
 }: RequestSheetProps) {
-  const isLoading = pendingAction !== null;
   const creating = !sheetState.id;
   const household = sheetState.linkedToFamily === "household";
   const family = families.find(item => item.id === sheetState.linkedToFamily);
   const unavailable = creating && !household && (!family || isFamilyArchived(family));
   const destination = household ? "Our Family" : family?.familyName;
-  const isAnswered = sheetState.status === "ANSWERED";
+  const missing = !creating && !savedRequest;
+  const isAnswered = savedRequest?.status === "ANSWERED";
+  const canAnswer = savedRequest && !isAnswered;
+  const review = canAnswer && savedRequest.dateUpdated !== sheetState.originalUpdatedAt;
   const isMarking = answeringRequestId === sheetState.id;
+  const isLoading = pendingAction !== null || isMarking;
+  const focused = useRef<HTMLElement | null>(null);
+  const summary = useRef<HTMLElement>(null);
+  const status = useRef<HTMLParagraphElement>(null);
+
+  useLayoutEffect(() => {
+    // A sync can replace a focused action or leave Save disabled on removal.
+    const last = focused.current;
+    if (!isOpen || !last || (document.activeElement !== document.body && document.activeElement !== last)) return;
+    if (!last.isConnected || (missing && last.matches(":disabled"))) {
+      (summary.current ?? status.current)?.focus();
+    }
+  }, [isOpen, missing, savedRequest]);
+
+  const answer = canAnswer && (
+    <Button type="button" className="h-auto min-h-11 whitespace-normal aria-disabled:cursor-wait" variant="secondary"
+      disabled={pendingAction !== null} aria-disabled={answeringRequestId !== null}
+      onClick={() => {
+        if (answeringRequestId === null) onMarkAnswered(savedRequest);
+      }}>
+      {isMarking ? "Saving..." : review ? "Mark latest as answered" : "Mark Answered"}
+    </Button>
+  );
 
   return (
     <Sheet open={isOpen} onOpenChange={onOpenChange}>
       <SheetContent
         data-request-sheet
+        onFocusCapture={event => { focused.current = event.target; }}
         onCloseAutoFocus={onCloseAutoFocus}
         className="w-full overflow-y-auto overscroll-contain bg-card [overflow-wrap:anywhere] sm:max-w-lg [&>button]:right-2 [&>button]:top-2 [&>button]:grid [&>button]:size-11 [&>button]:place-items-center"
       >
@@ -116,36 +141,46 @@ export function RequestSheet({
                   )}
                 </div>
               </div>
-              <div className="flex flex-col gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-                <span>Status: {isAnswered ? "Answered" : "Active"}</span>
-                {isAnswered && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => onToggleStatus("ACTIVE")}
-                    disabled={isLoading || isMarking}
-                  >
-                    Reopen request
-                  </Button>
-                )}
-              </div>
+              {missing ? (
+                <p ref={status} tabIndex={-1} role="alert" className="border-l-2 border-destructive pl-2 text-sm font-medium">
+                  This request moved or was removed. Copy your edits before closing.
+                </p>
+              ) : (
+                <>
+                  <p ref={status} tabIndex={-1} role="status" className="text-sm">
+                    Status: {isAnswered ? "Answered" : "Active"}{review && ". Review the latest request before marking it answered."}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {canAnswer && "Mark Answered saves immediately. "}Cancel only discards your edits.
+                  </p>
+                </>
+              )}
             </>
           )}
           {unavailable && <p role="alert" className="text-sm text-destructive">This family is no longer available. Choose another family.</p>}
-          {error && !unavailable && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          {error && !unavailable && !missing && <p role="alert" className="border-l-2 border-destructive pl-2 text-sm font-medium">{error}</p>}
         </fieldset>
+        {review && (
+          // A newer revision closes the review so confirmation always applies to the details shown.
+          <details key={savedRequest.dateUpdated} className="mt-4 rounded-lg border bg-muted/30 px-3 text-sm">
+            <summary ref={summary} className="min-h-11 cursor-pointer py-3 font-medium">Review latest request</summary>
+            <div className="space-y-2 pb-3">
+              <p className="font-medium">{savedRequest.requestText}</p>
+              <p className="whitespace-pre-wrap">{savedRequest.notes || "No notes"}</p>
+              <p>{savedRequest.familyName || "Our Family"} · Last prayed: {savedRequest.lastPrayedAt
+                ? new Date(savedRequest.lastPrayedAt).toLocaleString() : "Never"}</p>
+              <p>Marking this saved request answered leaves your draft above unchanged.</p>
+              {answer}
+            </div>
+          </details>
+        )}
         <SheetFooter className="mt-6 gap-2 [&_button]:min-h-11">
-          {!creating && (
+          {savedRequest && (
             <div className="flex flex-1 flex-wrap gap-2">
-              {!isAnswered && (
-                <Button type="button" variant="secondary" onClick={onMarkAnswered} disabled={isLoading || isMarking}>
-                  {isMarking ? "Saving..." : "Mark Answered"}
-                </Button>
-              )}
+              {!review && answer}
               <ConfirmAction label={pendingAction === "deleting" ? "Deleting…" : "Delete"} title="Delete this prayer request?"
-                description={`“${name}” will be permanently removed for everyone in your household. This cannot be undone.`}
-                confirm="Delete request" disabled={isLoading || !name} onConfirm={onDelete} />
+                description={`“${savedRequest.requestText}” will be permanently removed for everyone in your household. This cannot be undone.`}
+                confirm="Delete request" disabled={isLoading} onConfirm={onDelete} />
             </div>
           )}
           <div className="flex flex-wrap justify-end gap-2">
@@ -154,7 +189,7 @@ export function RequestSheet({
                 Cancel
               </Button>
             </SheetClose>
-            <Button onClick={onSave} disabled={isLoading || unavailable}>
+            <Button onClick={onSave} disabled={isLoading || unavailable || missing}>
               {pendingAction === "saving" ? "Saving..." : creating ? "Add Request" : "Save changes"}
             </Button>
           </div>

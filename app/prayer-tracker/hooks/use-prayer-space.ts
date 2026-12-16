@@ -35,6 +35,18 @@ export function usePrayerSpace({ user, authLoading }: UsePrayerSpaceOptions) {
     setRequests(current => current.some(item => item.id === request.id) ? current : [request, ...current]);
   }, []);
 
+  const showSavedStatus = useCallback((before: UnifiedRequest, saved: UnifiedRequest) => {
+    // Both endpoints return UTC ISO timestamps with milliseconds. A poll
+    // may have seen an intermediate edit or an even newer status change.
+    const revision = saved.dateUpdated;
+    if (saved.id !== before.id || !revision) return;
+    setRequests(current => current.map(item => item.id === saved.id && item.dateUpdated && item.dateUpdated < revision
+      ? { ...item, requestText: saved.requestText, notes: saved.notes, status: saved.status,
+          answeredAt: saved.answeredAt, lastPrayedAt: saved.lastPrayedAt,
+          dateUpdated: revision, reopenId: saved.reopenId }
+      : item));
+  }, []);
+
   const refreshAll = useCallback(
     async (options?: { silent?: boolean }) => {
       if (!user || user.$id !== initializedForUser.current) return false;
@@ -106,6 +118,7 @@ export function usePrayerSpace({ user, authLoading }: UsePrayerSpaceOptions) {
     families,
     requests,
     showSavedRequest,
+    showSavedStatus,
     refreshAll,
     session,
     isCurrentUserSpaceLoaded,

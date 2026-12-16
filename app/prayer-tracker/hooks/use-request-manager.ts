@@ -7,14 +7,23 @@ const EMPTY_REQUEST_SHEET: PersonalSheetState = {
   id: "",
   requestText: "",
   notes: "",
-  status: "ACTIVE",
   linkedToFamily: "household",
   lastPrayedAt: "",
+};
+
+export type RequestStatusChange = {
+  id: string;
+  kind: "answer" | "reopen" | "undo";
+  expectedUpdatedAt?: string;
+  reopenId?: string;
+  pending: boolean;
+  error?: string;
 };
 
 type UseRequestManagerOptions = {
   user: AppwriteUser | null;
   refreshLists: () => Promise<boolean>;
+  showSavedStatus: (before: UnifiedRequest, saved: UnifiedRequest) => void;
   onFamilyRequestCreated: (saved: UnifiedRequest) => void;
 };
 
@@ -24,7 +33,7 @@ async function submitRequest(draft: NewPersonalFormState): Promise<api.Result<Un
   return api.createUnifiedRequest(buildPersonalRequestPayload(draft));
 }
 
-export function useRequestManager({ user, refreshLists, onFamilyRequestCreated }: UseRequestManagerOptions) {
+export function useRequestManager({ user, refreshLists, showSavedStatus, onFamilyRequestCreated }: UseRequestManagerOptions) {
   const [newRequest, setNewRequest] = useState<NewPersonalFormState>({
     text: "",
     notes: "",
@@ -36,7 +45,9 @@ export function useRequestManager({ user, refreshLists, onFamilyRequestCreated }
   const [requestSheet, setRequestSheet] = useState<PersonalSheetState>(EMPTY_REQUEST_SHEET);
   const [requestSheetAction, setRequestSheetAction] = useState<"saving" | "deleting" | null>(null);
   const [requestSheetError, setRequestSheetError] = useState<string | null>(null);
-  const [answeringRequestId, setAnsweringRequestId] = useState<string | null>(null);
+  const [answerError, setAnswerError] = useState<string | null>(null);
+  const [statusChange, setStatusChange] = useState<RequestStatusChange | null>(null);
+  const changingStatus = useRef(false);
   const original = useRef<UnifiedRequest | null>(null);
 
   const handleNewRequestChange = useCallback((changes: Partial<NewPersonalFormState>) => {
@@ -47,6 +58,7 @@ export function useRequestManager({ user, refreshLists, onFamilyRequestCreated }
   const resetRequestSheet = useCallback(() => {
     original.current = null;
     setRequestSheet(EMPTY_REQUEST_SHEET);
+    setAnswerError(null);
     setRequestSheetAction(null);
     setRequestSheetError(null);
   }, []);
@@ -89,7 +101,7 @@ export function useRequestManager({ user, refreshLists, onFamilyRequestCreated }
       id: item.id,
       requestText: item.requestText,
       notes: item.notes ?? "",
-      status: item.status ?? "ACTIVE",
+      originalUpdatedAt: item.dateUpdated,
       linkedToFamily: linkedTo,
       originalLinkedToFamily: linkedTo,
       lastPrayedAt: lastPrayedDate,
@@ -142,7 +154,7 @@ export function useRequestManager({ user, refreshLists, onFamilyRequestCreated }
     const isHouseholdRequest = (requestSheet.originalLinkedToFamily || requestSheet.linkedToFamily) === "household";
 
     const before = original.current!;
-    const changes: Partial<UnifiedRequest> = {};
+    const changes: Partial<Pick<UnifiedRequest, "requestText" | "notes" | "lastPrayedAt">> = {};
     if (trimmed !== before.requestText) changes.requestText = trimmed;
     if (requestSheet.notes !== (before.notes ?? "")) changes.notes = requestSheet.notes.trim() || null;
     if (requestSheet.lastPrayedAt !== isoToDateInput(before.lastPrayedAt)) changes.lastPrayedAt = lastPrayedAtIso;
@@ -190,67 +202,41 @@ export function useRequestManager({ user, refreshLists, onFamilyRequestCreated }
     [closeRequestSheet, refreshLists, requestSheetAction, user]
   );
 
-  const reopenRequest = useCallback(
-    async (requestId: string, isHouseholdRequest: boolean) => {
-      if (!user || requestSheetAction) return;
-      setRequestSheetAction("saving");
+  async function changeStatus(item: UnifiedRequest, kind: RequestStatusChange["kind"]) {
+    if (!user || changingStatus.current || (kind === "undo" && !item.reopenId)) return;
+    const editor = original.current;
+    // A reviewed retry uses the latest saved row. Keep the opening snapshot
+    // for draft comparisons and to isolate late responses from another editor.
+    const editing = () => editor?.id === item.id && editor === original.current;
+    const retry = statusChange?.id === item.id && statusChange.kind === kind && statusChange.expectedUpdatedAt === item.dateUpdated;
+    const reopenId = kind === "reopen" ? (retry ? statusChange.reopenId : crypto.randomUUID())
+      : kind === "undo" ? item.reopenId! : undefined;
+    const change = { id: item.id, kind, expectedUpdatedAt: item.dateUpdated, reopenId };
+
+    changingStatus.current = true;
+    setStatusChange({ ...change, pending: true });
+    if (editing()) {
+      setAnswerError(null);
       setRequestSheetError(null);
-
-      const result = await api.updateUnifiedRequest(requestId, {
-        status: "ACTIVE",
-        isHouseholdRequest,
+    }
+    try {
+      const result = await api.updateUnifiedRequest(item.id, {
+        isHouseholdRequest: !item.familyId,
+        expectedUpdatedAt: item.dateUpdated,
+        ...(kind === "answer" ? { markAnswered: true } : kind === "reopen" ? { reopenId } : { undoReopenId: reopenId }),
       });
-
-      if (!result.success) {
-        setRequestSheetError(result.error);
-        setRequestSheetAction(null);
-        return;
+      if (result.success) {
+        showSavedStatus(item, { ...result.data, reopenId });
       }
-
-      if (requestSheet.id === requestId) {
-        setRequestSheet((prev) => ({
-          ...prev,
-          status: "ACTIVE",
-        }));
-      }
-
-      await refreshLists();
-      setRequestSheetAction(null);
-    },
-    [refreshLists, requestSheet.id, requestSheetAction, user]
-  );
-
-  const markRequestAnswered = useCallback(
-    async (requestId: string, isHouseholdRequest: boolean) => {
-      if (!user) return;
-      const editor = original.current;
-      const editing = () => editor?.id === requestId && editor === original.current;
-      setAnsweringRequestId(requestId);
-      if (editing()) setRequestSheetError(null);
-
-      const result = await api.updateUnifiedRequest(requestId, {
-        markAnswered: true,
-        isHouseholdRequest,
-      });
-
-      if (!result.success) {
-        if (editing()) setRequestSheetError(result.error);
-        setAnsweringRequestId(id => id === requestId ? null : id);
-        return;
-      }
-
-      if (editing()) {
-        setRequestSheet((prev) => ({
-          ...prev,
-          status: "ANSWERED",
-        }));
-      }
-
-      await refreshLists();
-      setAnsweringRequestId(id => id === requestId ? null : id);
-    },
-    [refreshLists, user]
-  );
+      // Reconcile interrupted replies even on failure. A stalled list read
+      // must not keep Undo or a safe retry disabled after the write settles.
+      void refreshLists();
+      if (!result.success && editing()) setAnswerError(result.error);
+      setStatusChange({ ...change, pending: false, error: result.success ? undefined : result.error });
+    } finally {
+      changingStatus.current = false;
+    }
+  }
 
   return {
     newRequest,
@@ -267,8 +253,8 @@ export function useRequestManager({ user, refreshLists, onFamilyRequestCreated }
     handleRequestSheetChange,
     saveRequestSheet,
     deleteRequest,
-    reopenRequest,
-    markRequestAnswered,
-    answeringRequestId,
+    answerError,
+    statusChange,
+    changeStatus,
   } as const;
 }

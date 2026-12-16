@@ -26,7 +26,7 @@ export async function GET(request: Request, context: RouteContext) {
   if (!family) return NextResponse.json({ error: "Family not found" }, { status: 404 });
 
   const items = await prisma.prayerFamilyRequest.findMany({
-    omit: { linkedJournalEntryId: true, suggestionKey: true },
+    omit: { linkedJournalEntryId: true, suggestionKey: true, reopenReceipt: true },
     where: { familyId, status: { not: "ARCHIVED" } },
     orderBy: [{ dateUpdated: "desc" }],
   });
@@ -84,6 +84,7 @@ export async function POST(request: Request, context: RouteContext) {
 
   const [created] = await prisma.$transaction([
     prisma.prayerFamilyRequest.create({
+      omit: { reopenReceipt: true },
       data: { familyId, requestText, notes: notes || null, linkedScripture: linkedScripture || null },
     }),
     bumpSpaceVersion(prisma, membership.spaceId),

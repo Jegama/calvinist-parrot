@@ -1,4 +1,4 @@
-import { handleApiError } from "./utils";
+import { handleApiError, readErrorMessage } from "./utils";
 import type { Family, Member, PrayerSession, UnifiedRequest } from "./types";
 
 /**
@@ -227,22 +227,28 @@ export async function updateUnifiedRequest(
     requestText?: string;
     notes?: string | null;
     lastPrayedAt?: string | null;
-    status?: "ACTIVE" | "ANSWERED" | "ARCHIVED";
+    expectedUpdatedAt?: string;
+    reopenId?: string;
+    undoReopenId?: string;
     markAnswered?: boolean;
     isHouseholdRequest: boolean;
     linkedToFamily?: string;
     originalLinkedToFamily?: string;
   }
 ): Promise<Result<UnifiedRequest>> {
+  const statusFallback = payload.expectedUpdatedAt
+    ? "Couldn’t confirm the change. Check the latest status before trying again."
+    : undefined;
   try {
     const response = await fetch(`/api/prayer-tracker/requests/${requestId}`, {
+      signal: payload.expectedUpdatedAt ? AbortSignal.timeout(15_000) : undefined,
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
 
     if (!response.ok) {
-      const message = await handleApiError(response, "Unable to update this request right now.");
+      const message = await readErrorMessage(response, statusFallback);
       return { success: false, error: message };
     }
 
@@ -250,7 +256,7 @@ export async function updateUnifiedRequest(
     return { success: true, data: request };
   } catch (error) {
     console.error("Failed to update unified request", error);
-    return { success: false, error: "Unable to update this request right now." };
+    return { success: false, error: statusFallback ?? "Unable to update this request right now." };
   }
 }
 

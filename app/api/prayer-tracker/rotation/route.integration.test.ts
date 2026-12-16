@@ -221,20 +221,24 @@ describe.skipIf(!databaseUrl)("prayer rotation endpoints", () => {
       expect((await POST(mutation({ flowId }))).status).toBe(409);
       expect(await receipts()).toEqual(["rotation_shown"]);
 
-      // An ordinary save with an active status never marks a request answered.
-      expect((await patch({ status: "ACTIVE" })).status).toBe(200);
+      // Old tabs must refresh before changing status.
+      expect((await patch({ status: "ACTIVE" })).status).toBe(409);
+      expect((await patch({ markAnswered: true })).status).toBe(409);
       expect(await receipts()).toEqual(["rotation_shown"]);
       const current = await key();
       for (let replay = 0; replay < 2; replay++) {
         expect((await POST(mutation(current))).status).toBe(200);
       }
       expect(await receipts()).toEqual(["rotation_confirmed", "rotation_shown"]);
-      const simultaneous = await Promise.all([patch({ markAnswered: true }), patch({ markAnswered: true })]);
+      const active = await prisma.prayerPersonalRequest.findUniqueOrThrow({ where: { id: request.id } });
+      const answer = { markAnswered: true, expectedUpdatedAt: active.dateUpdated };
+      const simultaneous = await Promise.all([patch(answer), patch(answer)]);
       expect(simultaneous.map(response => response.status)).toEqual([200, 200]);
       const beforeRetry = await key();
-      const replay = await patch({ markAnswered: true });
+      const replay = await patch(answer);
       expect(replay.status).toBe(200);
-      expect(await replay.json()).toEqual(await simultaneous[0].json());
+      const answered = await replay.json();
+      expect(answered).toEqual(await simultaneous[0].json());
       expect(await key()).toEqual(beforeRetry);
       const profiles = { appwriteUserId: { in: [userId, member2] } };
       const answerCounts = () => prisma.userProfile.findMany({
@@ -242,8 +246,21 @@ describe.skipIf(!databaseUrl)("prayer rotation endpoints", () => {
       }).then(rows => rows.map(profile => profile.answeredPersonalCount));
       expect(await answerCounts()).toEqual([1, 1]);
       expect(await receipts()).toEqual(["request_answered", "rotation_confirmed", "rotation_shown"]);
-      expect((await patch({ status: "ACTIVE" })).status).toBe(200);
-      expect((await patch({ markAnswered: true })).status).toBe(200);
+      const reopenId = randomUUID();
+      const reopened = await (await patch({ reopenId, expectedUpdatedAt: answered.dateUpdated })).json();
+      const undo = { undoReopenId: reopenId, expectedUpdatedAt: reopened.dateUpdated };
+      const restored = await (await patch(undo)).json();
+      expect(restored).toMatchObject({ status: "ANSWERED", answeredAt: answered.answeredAt, lastPrayedAt: answered.lastPrayedAt });
+      expect(await (await patch(undo)).json()).toEqual(restored);
+      expect(await answerCounts()).toEqual([1, 1]);
+      expect(await receipts()).toEqual(["request_answered", "rotation_confirmed", "rotation_shown"]);
+      expect(await prisma.prayerLog.count({ where: { spaceId } })).toBe(1);
+
+      // A deliberate new answer still counts. A delayed answer retry does not.
+      const again = await (await patch({ reopenId: randomUUID(), expectedUpdatedAt: restored.dateUpdated })).json();
+      expect((await patch(answer)).status).toBe(409);
+      expect((await patch({ markAnswered: true, expectedUpdatedAt: again.dateUpdated })).status).toBe(200);
+      expect((await patch(undo)).status).toBe(409);
       expect(await answerCounts()).toEqual([2, 2]);
       expect(await receipts()).toEqual(["request_answered", "request_answered", "rotation_confirmed", "rotation_shown"]);
     } finally {
