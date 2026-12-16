@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { trackEngagement } from "@/lib/analytics/engagement-client";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Separator } from "@/components/ui/separator";
 import { BibleVerse } from "@/components/BibleVerse";
 import { ConfirmAction } from "./ConfirmAction";
-import { Rotation, Member, PrayerSession } from "../types";
+import type { Family, Rotation, Member, PrayerSession } from "../types";
 import { formatRelative, formatTimeSince } from "../utils";
 
 // Member color assignments for visual grouping
@@ -21,10 +21,20 @@ const MEMBER_COLORS = [
   "hsl(var(--chart-5))", // Mint Green - Refreshing and modern
 ];
 
-const getMemberColor = (memberId: string, members: Member[]): string => {
-  const index = members.findIndex((m) => m.id === memberId);
-  return index >= 0 ? MEMBER_COLORS[index % MEMBER_COLORS.length] : "transparent";
-};
+function groupFamilies(families: Family[], members: Member[], assignments: Record<string, string>) {
+  const groups = members.map(({ id, displayName }, index) => ({
+    id, displayName, color: MEMBER_COLORS[index % MEMBER_COLORS.length], families: [] as Family[],
+  }));
+  const skipped = { id: "skip", displayName: "Skip tonight", color: undefined, families: [] as Family[] };
+  for (const family of families) {
+    const group = groups.find(member => member.id === assignments[family.id]) ?? skipped;
+    group.families.push(family);
+  }
+  // One list of keyed siblings keeps the same selector mounted when its assignment changes.
+  return [...groups, skipped].flatMap(group => group.families.map((family, index) => ({
+    family, assignedMemberId: group.id, memberColor: group.color, heading: index === 0 ? group.displayName : null,
+  })));
+}
 
 type RotationCardProps = {
   rotation: Rotation | null;
@@ -124,13 +134,15 @@ export function RotationCard({
                 <p className="text-sm text-muted-foreground">No active families in this session.</p>
               ) : (
                 <div className="space-y-3">
-                  {rotation.families.map((family) => {
+                  {groupFamilies(rotation.families, members, familyAssignments).flatMap(({ family, assignedMemberId, memberColor, heading }, index) => {
                     const lastPrayedBy = members.find(member => member.id === family.lastPrayedBy?.id) ?? family.lastPrayedBy;
-                    const assignedMemberId = familyAssignments[family.id] ?? "skip";
-                    const memberColor =
-                      assignedMemberId !== "skip" ? getMemberColor(assignedMemberId, members) : undefined;
 
-                    return (
+                    return [
+                      heading !== null && (
+                        <h4 key={`member-${assignedMemberId}`} className="pt-2 text-base font-semibold">
+                          {heading}
+                        </h4>
+                      ),
                       <div
                         key={family.id}
                         className="rounded-xl border border-border/60 bg-card p-4 shadow-xs transition-colors hover:border-primary/40"
@@ -145,7 +157,7 @@ export function RotationCard({
                         }
                       >
                         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                          <div className="space-y-2">
+                          <div className="min-w-0 space-y-2">
                             <div className="flex flex-wrap items-center gap-2">
                               <p className="text-base font-serif font-semibold">{family.familyName}</p>
                               {family.categoryTag && (
@@ -178,26 +190,17 @@ export function RotationCard({
                               </div>
                             )}
                           </div>
-                          <Select
-                            disabled={isConfirming}
-                            value={familyAssignments[family.id] ?? "skip"}
-                            onValueChange={(value) => onFamilyAssignmentChange(family.id, value)}
-                          >
-                            <SelectTrigger aria-label={`Who will pray for ${family.familyName}?`} className="w-full md:w-[220px]">
-                              <SelectValue placeholder="Who is leading?" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="skip">Skip tonight</SelectItem>
-                              {members.map((member) => (
-                                <SelectItem key={member.id} value={member.id}>
-                                  {member.displayName} 🙏
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
+                          <FamilyAssignment
+                            family={family}
+                            position={index}
+                            assignedMemberId={assignedMemberId}
+                            members={members}
+                            isConfirming={isConfirming}
+                            onFamilyAssignmentChange={onFamilyAssignmentChange}
+                          />
                         </div>
-                      </div>
-                    );
+                      </div>,
+                    ];
                   })}
                 </div>
               )}
@@ -253,5 +256,62 @@ export function RotationCard({
         )}
       </CardContent>
     </Card>
+  );
+}
+
+function FamilyAssignment({
+  family, position, assignedMemberId, members, isConfirming, onFamilyAssignmentChange,
+}: Pick<RotationCardProps, "members" | "isConfirming" | "onFamilyAssignmentChange"> & {
+  family: Family;
+  position: number;
+  assignedMemberId: string;
+}) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const pending = useRef(false);
+
+  useLayoutEffect(() => {
+    if (isConfirming) return;
+    const button = trigger.current;
+    // Disabling the trigger during a save can drop focus. Don't take it back
+    // from someone who has moved to another control.
+    if (pending.current && document.activeElement === document.body) button?.focus();
+    pending.current = false;
+    // A partner may move this control while focus is on its portaled options.
+    if (button === document.activeElement || button?.getAttribute("aria-expanded") === "true") {
+      button?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [assignedMemberId, position, isConfirming]);
+
+  return (
+    <Select
+      disabled={isConfirming}
+      value={assignedMemberId}
+      onValueChange={value => {
+        pending.current = true;
+        onFamilyAssignmentChange(family.id, value);
+      }}
+    >
+      <SelectTrigger
+        ref={trigger}
+        aria-label={`Who will pray for ${family.familyName}?`}
+        className="h-11 w-full shrink-0 scroll-mt-[calc(var(--app-header-height)+1rem)] scroll-mb-2 md:w-[220px]"
+        onFocus={event => event.currentTarget.scrollIntoView?.({ block: "nearest" })}
+      >
+        <SelectValue placeholder="Who is leading?" />
+      </SelectTrigger>
+      <SelectContent
+        className="max-w-[calc(100vw-2rem)] [overflow-wrap:anywhere] [&_[role=option]]:min-h-11"
+        onCloseAutoFocus={event => {
+          if (document.activeElement !== document.body) event.preventDefault();
+        }}
+      >
+        <SelectItem value="skip">Skip tonight</SelectItem>
+        {members.map(member => (
+          <SelectItem key={member.id} value={member.id}>
+            {member.displayName} 🙏
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }

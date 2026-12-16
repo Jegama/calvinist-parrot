@@ -92,12 +92,12 @@ export function FamilySection({
   const showArchiveMetadata = categoryFilter === ARCHIVED_CATEGORY;
 
   const paginationControls = (
-    <div className="flex items-center justify-between rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
       <span>
         {Math.min((currentPage - 1) * PAGE_SIZE + 1, total)}-{Math.min(currentPage * PAGE_SIZE, total)} of {total}
-        {categoryFilter !== "all" ? ` in ${categoryFilter}` : ""}
+        {categoryFilter !== "all" ? ` in ${categoryFilter}` : ""} · Page {currentPage} / {totalPages}
       </span>
-      <div className="flex items-center gap-1.5">
+      <div className="flex max-w-full items-center gap-1 [&>button]:size-11 [&>button]:px-0">
         <Button
           size="sm"
           variant="outline"
@@ -116,9 +116,6 @@ export function FamilySection({
         >
           <ChevronLeft className="h-4 w-4" aria-hidden="true" />
         </Button>
-        <span className="px-1">
-          Page {currentPage} / {totalPages}
-        </span>
         <Button
           size="sm"
           variant="outline"
@@ -238,7 +235,7 @@ export function FamilySection({
               </span>
             </label>
             <Select value={categoryFilter} onValueChange={handleCategoryFilterChange}>
-              <SelectTrigger aria-label="Filter by category">
+              <SelectTrigger aria-label="Filter by category" className="h-11 md:h-9">
                 <SelectValue placeholder="Filter by category" />
               </SelectTrigger>
               <SelectContent>
@@ -268,7 +265,7 @@ export function FamilySection({
                   <div
                     key={family.id}
                     className={joinClassNames(
-                      "relative rounded-xl border border-border/60 bg-card p-4 shadow-xs transition-colors hover:border-primary/40",
+                      "relative rounded-xl border border-border/60 bg-card p-4 shadow-xs transition-colors [overflow-wrap:anywhere] hover:border-primary/40",
                       isArchived ? "opacity-75" : ""
                     )}
                   >

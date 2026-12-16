@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.6.1 — December 15, 2026
+
+- Prayer Tracker groups tonight’s families by who is praying and puts skipped families last. Family details now keep Close in reach on phones and separate active requests from answered ones. [#210](https://github.com/Jegama/calvinist-parrot/pull/210)
+
 ## 4.6.0 — December 15, 2026
 
 - Keep the conversation in sight when the keyboard opens or the window gets shorter. Expand the editor for a long reply and return to the same spot in the chat. [#209](https://github.com/Jegama/calvinist-parrot/pull/209)
