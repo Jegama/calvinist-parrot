@@ -2,10 +2,10 @@
 
 import { useRef } from "react";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Separator } from "@/components/ui/separator";
-import { Family, UnifiedRequest } from "../types";
-import { formatRelative, formatTimeSince } from "../utils";
+import type { Family, UnifiedRequest } from "../types";
+import { formatRelative, formatTimeSince, isFamilyArchived } from "../utils";
 import { FromSourceBadge } from "./FromSourceBadge";
 
 type FamilyDetailDialogProps = {
@@ -30,119 +30,119 @@ export function FamilyDetailDialog({
   const heading = useRef<HTMLHeadingElement>(null);
   if (!family) return null;
 
-  const familyRequests = requests.filter((req) => req.familyId === family.id);
+  const familyRequests = requests.filter(request => request.familyId === family.id);
+  const active = familyRequests.filter(request => request.status !== "ANSWERED");
+  const answered = familyRequests.filter(request => request.status === "ANSWERED");
+
+  function requestCard(request: UnifiedRequest) {
+    const isAnswering = answeringRequestId === request.id;
+    const titleId = `family-detail-request-${request.id}`;
+    return (
+      <Card key={request.id}>
+        <CardContent className="space-y-2 p-4 sm:px-6">
+          <p id={titleId} className="font-serif text-sm font-semibold">{request.requestText}</p>
+          {request.notes && <p className="text-sm text-muted-foreground">{request.notes}</p>}
+          <FromSourceBadge
+            linkedJournalEntryId={request.linkedJournalEntryId}
+            linkedEntryType={request.linkedEntryType}
+          />
+          <p className="text-xs text-muted-foreground">
+            Last prayed {formatTimeSince(request.lastPrayedAt)} · Added {formatRelative(request.dateAdded)}
+          </p>
+          {request.status === "ANSWERED" && request.answeredAt && (
+            <p className="text-xs font-medium">Answered {formatRelative(request.answeredAt)}</p>
+          )}
+          <div className="flex flex-wrap gap-2 pt-1">
+            <Button variant="outline" className="min-h-11" aria-describedby={titleId} onClick={() => onEditRequest(request)}>
+              Edit
+            </Button>
+            {request.status !== "ANSWERED" && (
+              <Button
+                variant="secondary"
+                className="h-auto min-h-11 whitespace-normal"
+                aria-describedby={titleId}
+                onClick={() => onMarkAnswered(request.id)}
+                disabled={isAnswering}
+              >
+                {isAnswering ? "Saving..." : "Mark Answered"}
+              </Button>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
       <DialogContent
-        className="sm:max-w-2xl max-h-[85vh] overflow-y-auto bg-card"
+        className="flex max-h-[min(90dvh,calc(100dvh-2*max(1rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))] w-[calc(100%-2*max(0.75rem,env(safe-area-inset-left),env(safe-area-inset-right)))] flex-col gap-0 overflow-hidden rounded-2xl p-0 [overflow-wrap:anywhere] sm:max-w-2xl sm:rounded-2xl [&>button]:right-2 [&>button]:top-2 [&>button]:grid [&>button]:size-11 [&>button]:place-items-center"
+        closeLabel="Close family details"
         aria-describedby={undefined}
         onOpenAutoFocus={event => {
           event.preventDefault();
           heading.current?.focus();
         }}
-        onCloseAutoFocus={() => document.getElementById(`family-title-${family.id}`)?.focus()}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          document.getElementById(`family-title-${family.id}`)?.focus();
+        }}
       >
-        <DialogHeader>
-          <DialogTitle ref={heading} tabIndex={-1} className="mr-8 text-xl [overflow-wrap:anywhere]">
+        <DialogHeader className="shrink-0 border-b bg-card px-4 py-4 pr-14 text-left sm:pl-6">
+          <DialogTitle ref={heading} tabIndex={-1} className="max-h-[30dvh] overflow-y-auto font-serif text-xl leading-snug">
             {family.familyName}
           </DialogTitle>
         </DialogHeader>
 
-        <div className="space-y-6 py-4">
-          {/* Family Details */}
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label="Family members and prayer requests"
+          className="space-y-5 overflow-y-auto overscroll-contain p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:p-6"
+        >
           <div className="space-y-2">
             {family.categoryTag && (
-              <div>
-                <span className="text-sm text-muted-foreground">Category: </span>
-                <span className="inline-block rounded-full bg-secondary/80 border border-border px-2 py-1 text-xs font-medium">
-                  {family.categoryTag}
-                </span>
-              </div>
+              <span className="inline-block rounded-full border bg-card px-2 py-0.5 text-xs font-medium">
+                {family.categoryTag}
+              </span>
             )}
-            {family.parents && (
-              <p className="text-sm">
-                <span className="font-semibold">Parents:</span> {family.parents}
-              </p>
-            )}
-            {Array.isArray(family.children) && family.children.length > 0 && (
-              <p className="text-sm">
-                <span className="font-semibold">Children:</span> {family.children.join(", ")}
-              </p>
-            )}
-            <p className="text-xs text-muted-foreground">
-              Last prayed: {formatRelative(family.lastPrayedAt)} ({formatTimeSince(family.lastPrayedAt)})
-              {family.lastPrayedBy?.displayName && ` - by ${family.lastPrayedBy.displayName}`}
+            <p className="text-sm text-muted-foreground">
+              Last prayed for: {formatRelative(family.lastPrayedAt)}
+              {family.lastPrayedAt && ` (${formatTimeSince(family.lastPrayedAt)})`}
+              {family.lastPrayedBy?.displayName && ` by ${family.lastPrayedBy.displayName}`}
             </p>
           </div>
-
-          <Separator />
-
-          {/* Prayer Requests Section */}
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold">Prayer Requests</h3>
-              <span className="text-sm text-muted-foreground">
-                {familyRequests.length} {familyRequests.length === 1 ? "request" : "requests"}
-              </span>
-            </div>
-
-            {familyRequests.length === 0 ? (
-              <p className="text-sm text-muted-foreground py-4">
-                No specific prayer requests for this family yet. Add one from the Requests section.
+          {(family.parents || family.children?.length > 0) && (
+            <dl className="grid gap-3 text-sm sm:grid-cols-2">
+              {family.parents && (
+                <div>
+                  <dt className="font-semibold">Parents</dt>
+                  <dd>{family.parents}</dd>
+                </div>
+              )}
+              {family.children?.length > 0 && (
+                <div>
+                  <dt className="font-semibold">Children</dt>
+                  <dd>{family.children.join(", ")}</dd>
+                </div>
+              )}
+            </dl>
+          )}
+          <section className="space-y-3">
+            <h3 className="text-lg font-semibold">Active requests</h3>
+            {active.length ? active.map(requestCard) : (
+              <p className="text-sm text-muted-foreground">
+                No active requests for {family.familyName}.
+                {!isFamilyArchived(family) && " To add one, choose this family in Requests."}
               </p>
-            ) : (
-              <div className="space-y-3">
-                {familyRequests.map((request) => {
-                  const isAnswering = answeringRequestId === request.id;
-                  const isAnswered = request.status === "ANSWERED";
-
-                  return (
-                    <div key={request.id} className="rounded-lg border border-border bg-card p-4 shadow-xs">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex-1 space-y-1">
-                          <p className="text-sm font-semibold">{request.requestText}</p>
-                          {request.notes && <p className="text-xs text-muted-foreground">{request.notes}</p>}
-                          {request.linkedJournalEntryId && (
-                            <div className="mt-1">
-                              <FromSourceBadge
-                                linkedJournalEntryId={request.linkedJournalEntryId}
-                                linkedEntryType={request.linkedEntryType}
-                              />
-                            </div>
-                          )}
-                          <p className="text-xs text-muted-foreground">
-                            Last prayed: {formatTimeSince(request.lastPrayedAt)} - Added{" "}
-                            {formatRelative(request.dateAdded)}
-                          </p>
-                          {isAnswered && request.answeredAt && (
-                            <p className="text-xs font-medium text-green-700 dark:text-green-400">
-                              ✓ Answered {formatRelative(request.answeredAt)}
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex flex-col gap-2">
-                          <Button size="sm" variant="outline" onClick={() => onEditRequest(request)}>
-                            Edit
-                          </Button>
-                          {!isAnswered && (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={() => onMarkAnswered(request.id)}
-                              disabled={isAnswering}
-                            >
-                              {isAnswering ? "Saving..." : "Mark Answered"}
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
             )}
-          </div>
+          </section>
+          {answered.length > 0 && (
+            <section className="space-y-3">
+              <h3 className="text-lg font-semibold">Answered requests</h3>
+              {answered.map(requestCard)}
+            </section>
+          )}
         </div>
       </DialogContent>
     </Dialog>

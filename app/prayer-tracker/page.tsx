@@ -165,7 +165,7 @@ function PrayerTrackerContent() {
           />
 
           <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full">
-            <TabsList className="grid w-full grid-cols-3 bg-primary/5 dark:bg-muted/50 p-1">
+            <TabsList className="grid h-auto w-full grid-cols-3 bg-primary/5 p-1 dark:bg-muted/50 [&>button]:min-h-11 [&>button]:whitespace-normal [&>button]:px-1 [&>button]:[overflow-wrap:anywhere]">
               <TabsTrigger 
                 value="overview" 
                 className="flex items-center gap-2 data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:shadow-none dark:data-[state=active]:bg-background dark:data-[state=active]:text-foreground"

@@ -22,7 +22,10 @@ it("opens family details from the name, separately from Edit, and returns focus 
       case "/api/prayer-tracker/spaces": return Response.json({ space: { id: "space", spaceName: "Home", members: [] } });
       case "/api/prayer-tracker/sync":
       case "/api/prayer-tracker/rotation/session": return Response.json({ spaceId: "space", version: "first" });
-      case "/api/prayer-tracker/requests": return Response.json([]);
+      case "/api/prayer-tracker/requests": return Response.json([
+        { id: "one", familyId: "Jones", requestText: "Travel", status: "ACTIVE" },
+        { id: "two", familyId: "Rivers", requestText: "Housing", status: "ANSWERED" },
+      ]);
       case "/api/prayer-tracker/families": return Response.json(families);
       default: throw new Error(`Unexpected request: ${path}`);
     }
@@ -40,10 +43,22 @@ it("opens family details from the name, separately from Edit, and returns focus 
     await act(async () => title.click());
     expect(document.activeElement).toBe(document.querySelector('[role="dialog"] h2'));
     expect(document.activeElement?.textContent).toBe("Rivers");
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("No active requests for Rivers.");
+    expect(dialog.textContent).toContain("Answered requests");
+    expect(dialog.textContent).toContain("Housing");
+    expect(dialog.textContent).not.toContain("Travel");
+    expect(dialog.textContent).not.toContain("Mark Answered");
+    await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="Close family details"]')!.click());
+    await vi.waitFor(() => expect(document.activeElement).toBe(title));
+    const jones = container.querySelector<HTMLButtonElement>('[aria-label="View details for Jones"]')!;
+    await act(async () => jones.click());
+    expect(document.activeElement?.textContent).toBe("Jones");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Mark Answered");
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
-    await vi.waitFor(() => expect(document.activeElement).toBe(title));
+    await vi.waitFor(() => expect(document.activeElement).toBe(jones));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
