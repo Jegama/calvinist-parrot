@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { normalizeChurchWebsite, type ChurchCheck } from "@/lib/church-evaluation/website";
 import type { ChurchDetail, ChurchListResponse, ChurchMetaResponse, ChurchSearchResult } from "@/types/church";
 
 export type ChurchFilters = {
@@ -78,8 +80,11 @@ export async function fetchChurches(
   };
 }
 
+export class ChurchNotFound extends Error {}
+
 export async function fetchChurchDetail(id: string): Promise<ChurchDetail> {
   const response = await fetch(`/api/churches/${id}`, { cache: "no-store" });
+  if (response.status === 404) throw new ChurchNotFound("Church not found");
   if (!response.ok) {
     throw new Error("Failed to load church details");
   }
@@ -115,19 +120,27 @@ export async function searchChurches(params: {
   return (await response.json()) as ChurchSearchResult[];
 }
 
-export async function checkChurchExists(website: string): Promise<{ exists: boolean; churchId?: string }> {
+const listing = z.object({ exists: z.literal(true), churchId: z.string().trim().min(1) });
+const pending = z.object({ exists: z.literal(false), pending: z.literal(true), operationId: z.string().trim().min(1) });
+const conflict = z.union([listing, pending]);
+const checkResult = z.union([conflict, z.object({ exists: z.literal(false), pending: z.literal(false).optional() })]);
+
+export async function checkChurchExists(website: string): Promise<ChurchCheck> {
   const searchParams = new URLSearchParams();
   searchParams.set("website", website);
 
   const response = await fetch(`/api/churches/check?${searchParams.toString()}`, {
     cache: "no-store",
+    signal: AbortSignal.timeout(15_000),
   });
+  if (!response.ok) throw new Error("Failed to check church existence");
+  return checkResult.parse(await response.json());
+}
 
-  if (!response.ok) {
-    throw new Error("Failed to check church existence");
+export class ChurchConflict extends Error {
+  constructor(readonly check: z.infer<typeof conflict>) {
+    super(check.exists ? "Church already exists" : "An evaluation is already in progress.");
   }
-
-  return (await response.json()) as { exists: boolean; churchId?: string };
 }
 
 export async function createChurch(payload: {
@@ -142,10 +155,19 @@ export async function createChurch(payload: {
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({ error: "Unknown error" }));
+    if (response.status === 409) {
+      const result = conflict.safeParse(error);
+      if (result.success) throw new ChurchConflict(result.data);
+    }
     throw new Error(error?.error ?? "Unable to create church");
   }
 
-  return (await response.json()) as ChurchDetail;
+  const church = await response.json();
+  if (typeof church?.id !== "string" || !church.id.trim() || typeof church.website !== "string" ||
+      normalizeChurchWebsite(church.website)?.domain !== normalizeChurchWebsite(payload.website)?.domain) {
+    throw new Error("Could not confirm the saved church.");
+  }
+  return church as ChurchDetail;
 }
 
 export async function deleteChurch(id: string): Promise<{ ok: true; id: string }> {

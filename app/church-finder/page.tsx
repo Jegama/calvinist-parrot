@@ -16,7 +16,7 @@ import { ChurchObservation, ChurchView } from "./components/church-observation";
 import { ChurchList } from "./components/church-list";
 import { ChurchMap } from "./components/church-map";
 import type { ChurchFilters } from "./api";
-import { fetchChurchDetail, fetchChurches, fetchChurchMeta } from "./api";
+import { ChurchNotFound, fetchChurchDetail, fetchChurches, fetchChurchMeta } from "./api";
 
 type ViewMode = "list" | "map";
 
@@ -58,10 +58,12 @@ function ChurchFinderClient() {
   const [requestedPage, setListPage] = useState(1);
   const [viewMode, setViewMode] = useState<ViewMode>("list");
   const [explicitSelection, setExplicitSelection] = useState<string | null>(null);
+  const [deletedChurch, setDeletedChurch] = useState<string | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
   const filtersContainerRef = useRef<HTMLDivElement | null>(null);
   const discoveryRef = useRef<HTMLDivElement | null>(null);
+  const discoveryTrigger = useRef<HTMLButtonElement | null>(null);
   const [mapHeight, setMapHeight] = useState<number | null>(null);
   const selectedChurchId = useSearchParams().get("church");
   const detailOpen = !!selectedChurchId;
@@ -147,6 +149,7 @@ function ChurchFinderClient() {
   const detailQuery = useQuery({
     queryKey: ["church-detail", selectedChurchId],
     queryFn: () => fetchChurchDetail(selectedChurchId!),
+    retry: (attempt, error) => !(error instanceof ChurchNotFound) && attempt < 3,
     enabled: !!selectedChurchId && detailOpen,
     staleTime: 1000 * 60 * 60, // 1 hour - evaluations don't change often
     gcTime: 1000 * 60 * 60 * 24, // Keep in cache for 24 hours
@@ -201,33 +204,18 @@ function ChurchFinderClient() {
     [setListPage]
   );
 
-  const handleChurchCreated = useCallback(
-    (church: ChurchDetail) => {
-      setExplicitSelection(null);
-      setListPage(1);
+  // An evaluation can finish while someone is typing the next website.
+  // Refresh the directory without changing the filters, page or open detail.
+  const handleChurchCreated = (church?: ChurchDetail) => {
+    if (church) queryClient.setQueryData(["church-detail", church.id], church);
+    void queryClient.invalidateQueries({ queryKey: ["churches"], refetchType: "active" });
+  };
 
-      // Invalidate and refetch both church list and metadata
-      void queryClient.invalidateQueries({ queryKey: ["churches"], refetchType: "active" });
-      void queryClient.invalidateQueries({ queryKey: ["churches", "meta"], refetchType: "active" });
-
-      // Cache the newly created church detail
-      queryClient.setQueryData(["church-detail", church.id], church);
-
-      setChurchInUrl(church.id);
-    },
-    [queryClient, setListPage]
-  );
-
-  const handleChurchView = useCallback(
-    (church: ChurchDetail, explicitlyOpened: boolean) => {
-      setExplicitSelection(explicitlyOpened ? church.id : null);
-      // Cache the church detail
-      queryClient.setQueryData(["church-detail", church.id], church);
-
-      setChurchInUrl(church.id);
-    },
-    [queryClient]
-  );
+  const handleChurchView = (id: string, trigger: HTMLButtonElement) => {
+    discoveryTrigger.current = trigger;
+    setExplicitSelection(id);
+    setChurchInUrl(id);
+  };
 
   const handleChurchUpdated = useCallback(
     (church: ChurchDetail) => {
@@ -242,6 +230,7 @@ function ChurchFinderClient() {
 
   const handleChurchDeleted = useCallback(
     (churchId: string) => {
+      setDeletedChurch(churchId);
       queryClient.removeQueries({ queryKey: ["church-detail", churchId], exact: true });
       void queryClient.invalidateQueries({ queryKey: ["churches"], refetchType: "active" });
       void queryClient.invalidateQueries({ queryKey: ["churches", "meta"], refetchType: "active" });
@@ -380,12 +369,12 @@ function ChurchFinderClient() {
               <ChevronDown className={`h-4 w-4 transition-transform ${discoveryOpen ? "rotate-180" : ""}`} />
             </Button>
           </CollapsibleTrigger>
-          <CollapsibleContent forceMount className="hidden lg:block">
-            <ChurchDiscoveryPanel onChurchCreated={handleChurchCreated} onChurchView={handleChurchView} />
-          </CollapsibleContent>
-          <CollapsibleContent className="lg:hidden">
-            <ChurchDiscoveryPanel onChurchCreated={handleChurchCreated} onChurchView={handleChurchView} />
-          </CollapsibleContent>
+          <ChurchDiscoveryPanel
+            missingId={detailQuery.error instanceof ChurchNotFound ? selectedChurchId : deletedChurch}
+            onChurchCreated={handleChurchCreated}
+            onChurchView={handleChurchView}
+            onExpand={() => setDiscoveryOpen(true)}
+          />
         </Collapsible>
       </div>
 
@@ -401,6 +390,18 @@ function ChurchFinderClient() {
           }
         }}
         church={detailQuery.data ?? null}
+        onCloseAutoFocus={event => {
+          const trigger = discoveryTrigger.current;
+          discoveryTrigger.current = null;
+          if (!trigger) return;
+          event.preventDefault();
+          trigger.focus();
+          // A deletion or a narrower layout can remove or hide the trigger.
+          if (document.activeElement !== trigger) {
+            const fallback = discoveryRef.current?.querySelectorAll<HTMLElement>("button, input");
+            Array.from(fallback ?? []).find(el => el.getClientRects().length && !el.matches(":disabled"))?.focus();
+          }
+        }}
         onChurchUpdated={handleChurchUpdated}
         onChurchDeleted={handleChurchDeleted}
       />

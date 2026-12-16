@@ -99,6 +99,7 @@ type ChurchDetailDialogProps = {
   church: ChurchDetail | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
   onChurchUpdated?: (church: ChurchDetail) => void;
   onChurchDeleted?: (churchId: string) => void;
 };
@@ -107,6 +108,7 @@ export function ChurchDetailDialog({
   church,
   open,
   onOpenChange,
+  onCloseAutoFocus,
   onChurchUpdated,
   onChurchDeleted,
 }: ChurchDetailDialogProps) {
@@ -232,7 +234,7 @@ export function ChurchDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] max-w-[95vw] overflow-x-hidden overflow-y-auto rounded-lg p-4 sm:max-w-2xl sm:p-6 lg:max-w-4xl">
+      <DialogContent onCloseAutoFocus={onCloseAutoFocus} className="max-h-[90vh] max-w-[95vw] overflow-x-hidden overflow-y-auto rounded-lg p-4 sm:max-w-2xl sm:p-6 lg:max-w-4xl">
         <TooltipProvider delayDuration={0}>
           {church ? (
             <div className="space-y-6 overflow-x-hidden">
