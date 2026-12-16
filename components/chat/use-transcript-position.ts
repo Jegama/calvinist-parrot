@@ -160,6 +160,20 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
     setCurrentTurn(position.current?.turn.dataset.turnKey);
   }, []);
 
+  // A viewport change can clamp scrollTop before compact styles settle.
+  // Only preserve a known pin, never a pending scroll or a reading selection.
+  const resizeThread = useCallback((resize: () => void) => {
+    const container = ref.current;
+    const tracked = container && container.scrollTop === trackedTop.current;
+    const pinned = tracked && !position.current && atEnd(container) && !visibleSelection(container);
+    resize();
+    if (tracked) {
+      if (pinned) container.scrollTop = container.scrollHeight;
+      // Preserve the existing reading anchor for the observer to restore.
+      trackedTop.current = container.scrollTop;
+    }
+  }, [ref]);
+
   // Opening sources is an intentional change to the page. Even at the end,
   // keep the passage above the disclosure in place as its contents appear.
   const onSourcesToggle = useCallback(() => {
@@ -273,6 +287,6 @@ export function useTranscriptPosition(ref: RefObject<HTMLDivElement | null>, tur
     ?? turns.find(turn => turn.assistant);
   return {
     current: current?.assistant?.id,
-    away, latest, save, back, showResponse, onSourcesToggle, canReturn: Boolean(saved),
+    away, latest, save, back, showResponse, onSourcesToggle, resizeThread, canReturn: Boolean(saved),
   };
 }

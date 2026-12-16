@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.6.0 — December 15, 2026
+
+- Keep the conversation in sight when the keyboard opens or the window gets shorter. Expand the editor for a long reply and return to the same spot in the chat. [#209](https://github.com/Jegama/calvinist-parrot/pull/209)
+
 ## 4.5.0 — December 15, 2026
 
 - Jump to a Parrot response by its opening words, skip straight to your reply, or return to the passage you were reading. Chat keeps your place when you resize the window or a new answer arrives. [#208](https://github.com/Jegama/calvinist-parrot/pull/208)

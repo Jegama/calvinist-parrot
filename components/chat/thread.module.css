@@ -1,0 +1,117 @@
+.slot, .viewport {
+  height: calc(100dvh - var(--app-header-height));
+}
+
+/* Reserve the header's normal space while it follows the keyboard layout. */
+.slot[data-reduced] { height: 100dvh; }
+:global(.app-header):has(~ .slot[data-reduced]) {
+  position: fixed;
+  inset-inline: 0;
+}
+
+/* The optional prompt returns when the keyboard closes, without dismissal. */
+:global(aside[aria-label="Profile reminder"]):has(+ .slot[data-reduced]) {
+  display: none;
+}
+
+.slot[data-reduced] .viewport {
+  --start: max(var(--app-header-height), var(--visible-top));
+  position: fixed;
+  inset-inline: 0;
+  top: var(--start);
+  height: calc(var(--visible-height) + var(--visible-top) - var(--start));
+}
+
+.frame {
+  container: chat-frame / size;
+  height: 100%;
+}
+
+/* Keep the toolbar reachable above the thread when both won't fit. */
+@container chat-frame (height < 250px) {
+  .layout {
+    flex-direction: column-reverse;
+    overflow-y: auto;
+  }
+
+  .layout > header { order: 1; }
+  .layout > main { flex: 0 0 100%; }
+}
+
+/* The flex layout already accounts for the toolbar. Container units below
+   use just the remaining writing and reading space, excluding the safe area. */
+.thread {
+  container: thread / size;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.footer {
+  /* Allow the disclaimer and recovery controls to scroll below the form
+     before sacrificing the last line of the answer. */
+  max-height: max(58px, 2.75rem + 8px, 100% - 90px);
+  overflow-y: auto;
+}
+
+.footer:has(.expanded) {
+  max-height: max(68px, 2.75rem + 8px, 100% - 56px);
+}
+
+.field {
+  min-width: 0;
+  min-height: max(3rem, 1lh + 1rem + 2px);
+  max-height: min(200px, max(32cqh, 100cqh - 19rem));
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+}
+
+@media (width >= 40rem) {
+  .field { min-height: 72px; }
+}
+
+/* Keep Safari from zooming a focused landscape field. */
+@media (pointer: coarse) {
+  .field { font-size: max(16px, 1rem); }
+}
+
+/* Use the one-row minimum immediately, even before a queued measurement. */
+.empty { height: auto !important; }
+
+/* Keep the existing writing width on phones. Two icon targets take the
+   same space as the normal text-and-icon Send button. */
+@container thread (width < 32rem) {
+  .send {
+    margin-inline-start: -10px;
+    width: 44px;
+    min-width: 44px;
+    padding-inline: 0;
+  }
+
+  .send > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+.expanded {
+  height: max(50cqh, 100cqh - 12rem) !important;
+  max-height: none;
+}
+
+@container thread (height < 28rem) {
+  .transcript { padding-block: 4px; }
+  .transcript > div { padding-bottom: 0; }
+  .footer { padding-block: 4px; }
+  .composer { padding: 4px 8px; }
+  .composer > p { margin-top: 4px; }
+  .field {
+    min-height: max(44px, 1lh + 10px);
+    padding-block: 4px;
+  }
+}
+
+@container thread (height < 12rem) {
+  .footer { padding-block: 0; }
+}

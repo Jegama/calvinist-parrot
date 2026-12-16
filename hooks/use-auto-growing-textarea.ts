@@ -12,6 +12,7 @@ type AutoGrowingTextareaOptions = {
   maxHeight: number;
   maxViewportRatio?: number;
   enabled?: boolean;
+  reserveFormHeight?: boolean;
 };
 
 export function useAutoGrowingTextarea(
@@ -21,6 +22,7 @@ export function useAutoGrowingTextarea(
     maxHeight,
     maxViewportRatio = 0.6,
     enabled = true,
+    reserveFormHeight = false,
   }: AutoGrowingTextareaOptions,
 ) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -42,8 +44,14 @@ export function useAutoGrowingTextarea(
         Math.min(maxHeight, viewportHeight * maxViewportRatio),
       );
 
+      // Reading scrollHeight forces layout. A transient one-line composer can
+      // enlarge the transcript and clamp its scroll position away from the end.
+      const form = reserveFormHeight ? textarea.form : null;
+      const previousMinimum = form?.style.minHeight;
+      if (form) form.style.minHeight = `${form.offsetHeight}px`;
       textarea.style.height = "auto";
       const contentHeight = textarea.scrollHeight;
+      if (form) form.style.minHeight = previousMinimum ?? "";
       const nextHeight = Math.min(
         Math.max(contentHeight, minimum),
         responsiveMaximum,
@@ -52,7 +60,7 @@ export function useAutoGrowingTextarea(
       textarea.style.overflowY =
         contentHeight > responsiveMaximum ? "auto" : "hidden";
     },
-    [enabled, maxHeight, maxViewportRatio, minHeight],
+    [enabled, maxHeight, maxViewportRatio, minHeight, reserveFormHeight],
   );
 
   const scheduleResize = useCallback(() => {
