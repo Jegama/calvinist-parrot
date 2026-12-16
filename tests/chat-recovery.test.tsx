@@ -998,7 +998,11 @@ it.each([true, false])("rechecks a changed session before allowing a fresh creat
     chats: [{ id: "old", conversationName: "Old title", modifiedAt: timestamp }],
   }, { headers: user ? {} : { "x-parrot-guest-scope": guest } });
   await visit("home");
-  expect(container.textContent).toContain("Old title");
+  // The query can finish before React renders the history for the first account.
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(container.textContent).toContain("Old title");
+  });
   await write("Private question");
   user = signedIn ? null : "account-two";
   let verify!: () => void;

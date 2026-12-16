@@ -23,13 +23,16 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", vi.fn(async () => Response.json(reading)));
   window.history.replaceState(entry, "", "/devotional");
+  const header = document.body.appendChild(document.createElement("header"));
+  header.className = "app-header";
+  vi.spyOn(header, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 360, 49));
   root = createRoot(document.body.appendChild(document.createElement("div")));
   navigation = "navigate";
   y = 0;
   verseHeight = 120;
   vi.spyOn(performance, "getEntriesByType").mockImplementation(() => [{ type: navigation } as PerformanceNavigationTiming]);
   vi.spyOn(window, "scrollY", "get").mockImplementation(() => y);
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(() => verseHeight);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 170 - y, 320, verseHeight));
   vi.stubGlobal("scrollTo", scroll);
   // On a cached departure Chromium can run the account mask first.
   window.addEventListener("pagehide", event => {
@@ -78,6 +81,69 @@ it("restores a cached reading after the account mask lifts without interfering w
   expect(history.state).toEqual(entry);
   expect(fetch).toHaveBeenCalledOnce();
 });
+
+it.each([
+  { position: "title", start: 80, height: 24, cached: false, final: 120, expected: 80 },
+  { position: "title before failed verse", start: 80, height: 120, cached: false, final: 24, expected: 80 },
+  { position: "start of the verse", start: 127, height: 120, cached: false, final: 120, expected: 127 },
+  // At y=145 the whole 24px placeholder starting at 170 is behind the 49px header.
+  { position: "partially visible verse", start: 144, height: 24, cached: true, final: 120, expected: 144 },
+  { position: "verse entirely behind the header", start: 145, height: 24, cached: false, final: 120, expected: 241 },
+])("returns to the $position on Back when the verse changes", async ({ start, height, cached, final, expected }) => {
+  y = start;
+  verseHeight = height;
+  window.dispatchEvent(new Event("scroll"));
+  leave(cached);
+  if (cached) {
+    document.body.hidden = false;
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    await vi.waitFor(() => expect(y).toBe(start));
+  } else {
+    await act(async () => root.render(null));
+    verseHeight = 24;
+    navigation = "back_forward";
+    await render();
+  }
+  expect(y).toBe(start);
+  verseHeight = final;
+  await act(async () => {
+    document.querySelector("span")!.textContent = final === 24 ? "Error loading verse" : "The longer verse has arrived.";
+  });
+  expect(y).toBe(expected);
+});
+
+it.each(["restored", "cached", "scrolled", "shorter", "failed", "clamped"])(
+  "keeps the verse visible when returning deep into a long passage (%s)", async scenario => {
+    y = 378;
+    verseHeight = 1464;
+    window.dispatchEvent(new Event("scroll"));
+    const cached = scenario === "cached";
+    leave(cached);
+    if (cached) {
+      document.body.hidden = false;
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      await vi.waitFor(() => expect(y).toBe(378));
+      return;
+    }
+    await act(async () => root.render(null));
+    verseHeight = 24;
+    navigation = "back_forward";
+    // A short document may not have enough scroll range until the text arrives.
+    if (scenario === "clamped") scroll.mockImplementationOnce(options => { y = Math.min(90, options.top!); });
+    await render();
+    // Keep the short placeholder at the reading edge. Otherwise browsers
+    // anchor to the paragraph below, skipping the verse when it arrives.
+    expect(y).toBe(scenario === "clamped" ? 90 : 170 - 49);
+    if (scenario === "scrolled") y = 60;
+    verseHeight = scenario === "failed" ? 24 : scenario === "shorter" ? 120 : 1464;
+    await act(async () => {
+      document.querySelector("span")!.textContent = scenario === "failed" ? "Error loading verse" : "The verse is here.";
+    });
+    if (scenario === "scrolled") expect(y).toBe(60);
+    else if (scenario === "failed" || scenario === "shorter") expect(y).toBe(170 - 49);
+    else expect(y).toBe(378);
+  },
+);
 
 it.each(["same", "scrolled", "changed", "reload", "moved during verse", "failed verse", "slow first verse", "native adjustment"])(
   "handles a delayed devotional and verse on return (%s)", async scenario => {

@@ -67,20 +67,32 @@ export default function DevotionalPage() {
 
         let frame = 0;
         let pendingVerse: MutationObserver | undefined;
+        const header = document.querySelector("header.app-header");
+        const readingEdge = () => header?.getBoundingClientRect().bottom ?? 0;
         const restore = (back: boolean, start: number) => {
             const { devotionalPosition: saved, ...state } = window.history.state ?? {};
             if (!saved) return;
             window.history.replaceState(state, "");
             if (!back || saved.readingId !== readingId || window.scrollY !== start) return;
 
-            // The verse can still be loading on either visit. Recheck its
-            // height when the text arrives unless the reader has moved.
             const alignText = () => {
-                const top = saved.y + passage.offsetHeight - saved.verseHeight;
-                window.scrollTo({ top: Math.max(0, top), behavior: "instant" });
+                const { top, height } = passage.getBoundingClientRect();
+                let target = saved.y;
+                if (saved.verseHeight != null) {
+                    // A change in verse height moves only the text below it.
+                    target += height - saved.verseHeight;
+                } else {
+                    // If the placeholder is too short to reach the saved line,
+                    // keep it visible so the browser anchors to the verse.
+                    const verseStart = window.scrollY + top - readingEdge();
+                    if (target >= verseStart + height) target = verseStart;
+                }
+                window.scrollTo({ top: Math.max(0, target), behavior: "instant" });
             };
             alignText();
             const restored = window.scrollY;
+            if (saved.verseHeight == null && restored === saved.y) return;
+            // Recheck once when the verse arrives unless the reader has moved.
             pendingVerse = new MutationObserver(() => {
                 pendingVerse?.disconnect();
                 if (window.scrollY === restored) alignText();
@@ -88,13 +100,15 @@ export default function DevotionalPage() {
             pendingVerse.observe(passage, { childList: true, characterData: true, subtree: true });
         };
 
+        const currentPosition = () => {
+            const { bottom, height } = passage.getBoundingClientRect();
+            return { readingId, y: window.scrollY, verseHeight: bottom <= readingEdge() ? height : undefined };
+        };
         // The account provider can hide the body before pagehide reaches
         // this listener, making both scroll and height read as zero.
-        let devotionalPosition = { readingId, y: window.scrollY, verseHeight: passage.offsetHeight };
+        let devotionalPosition = currentPosition();
         const measure = () => {
-            if (!document.body.hidden) {
-                devotionalPosition = { readingId, y: window.scrollY, verseHeight: passage.offsetHeight };
-            }
+            if (!document.body.hidden) devotionalPosition = currentPosition();
         };
         const remember = () => {
             pendingVerse?.disconnect();
