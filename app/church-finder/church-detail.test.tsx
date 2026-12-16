@@ -59,6 +59,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  // Radix defers focus restoration and removal from its focus stack by one task.
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   document.body.replaceChildren();
   client.clear();
   vi.unstubAllGlobals();
