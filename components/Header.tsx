@@ -143,11 +143,11 @@ export function Header() {
       >
         {/* Left side: Logo and Navigation */}
         <div className="flex min-w-0 items-center gap-[4px] @[36rem]:gap-2">
-          <Link href="/" prefetch={prefetch} className={cn("flex shrink-0 items-center gap-1 hover:opacity-70 transition-opacity sm:gap-2", compact && "min-h-[44px] min-w-[44px] justify-center")}>
+          <Link href="/" prefetch={prefetch} className={cn("flex shrink-0 items-center gap-1 hover:underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring sm:gap-2", compact && "min-h-[44px] min-w-[44px] justify-center")}>
             <Image
               src="/Logo.png"
               alt="Calvinist Parrot"
-              className="transition-all duration-700 ease-in-out @max-[18rem]:max-h-[44px] @max-[18rem]:max-w-[44px]"
+              className="transition-[width,height] duration-700 ease-in-out motion-reduce:transition-none @max-[18rem]:max-h-[44px] @max-[18rem]:max-w-[44px]"
               style={{
                 width: logoSize,
                 height: logoSize,
@@ -190,7 +190,7 @@ export function Header() {
                 href={href}
                 prefetch={prefetch}
                 aria-current={current(href)}
-                className={cn("flex min-h-11 items-center transition-opacity hover:opacity-70", currentStyle)}
+                className={cn("flex min-h-11 items-center hover:underline focus-visible:outline-2 focus-visible:outline-ring", currentStyle)}
               >
                 {label}
               </Link>
@@ -199,7 +199,7 @@ export function Header() {
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
-                  className={cn("min-h-11 transition-opacity hover:opacity-70", labsLinks.some(({ href }) => current(href)) && "underline decoration-2 underline-offset-4")}
+                  className={cn("min-h-11 hover:underline focus-visible:outline-2 focus-visible:outline-ring", labsLinks.some(({ href }) => current(href)) && "underline decoration-2 underline-offset-4")}
                 >
                   Labs
                 </button>

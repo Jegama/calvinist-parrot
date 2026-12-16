@@ -226,7 +226,7 @@ function HeritageJournal() {
 
   return (
     <>
-      <div className="container mx-auto px-4 sm:px-6 py-8 min-h-[calc(100vh-var(--app-header-height))]">
+      <div className="container mx-auto px-4 sm:px-6 py-8 min-h-[calc(100vh-var(--app-header-height))] [overflow-wrap:anywhere]">
         {/* Header */}
         <header className="mb-8">
           <div className="flex flex-col gap-4 mb-4 sm:flex-row sm:items-start sm:justify-between">
@@ -302,7 +302,7 @@ function HeritageJournal() {
             className="following-child:mt-6"
           >
             {/* Child tabs */}
-            <TabsList className="flex flex-nowrap overflow-x-auto h-auto gap-3 bg-transparent p-0 mb-8 w-full justify-start pb-2 -mx-4 px-4 sm:mx-0 sm:px-0">
+            <TabsList className="flex flex-nowrap overflow-x-auto h-auto gap-3 bg-transparent p-1 mb-8 w-full justify-start pb-2 -mx-4 px-4 sm:mx-0 sm:px-1">
               {children.map((child) => {
                 const bracketInfo = getChildBracketInfo(child);
                 return (
@@ -310,20 +310,20 @@ function HeritageJournal() {
                     key={child.id}
                     ref={child.id === currentChildId ? activeTab : undefined}
                     value={child.id}
-                    className="group shrink-0 flex flex-col items-start gap-1.5 px-5 py-3 h-auto min-w-[140px] rounded-xl border border-transparent bg-muted/30 hover:bg-muted/60 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md transition-all ease-in-out duration-200"
+                    className="group shrink-0 scroll-mx-1 flex flex-col items-start gap-1.5 px-5 py-3 h-auto min-w-[140px] max-w-full whitespace-normal text-left rounded-xl border border-input bg-muted/30 hover:bg-muted/60 data-[state=active]:border-primary data-[state=active]:bg-primary data-[state=active]:hover:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md"
                   >
-                    <div className="flex items-center gap-2">
-                      <span className="font-serif font-bold text-lg tracking-tight">{child.displayName}</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-serif font-bold text-lg tracking-tight group-data-[state=active]:underline underline-offset-4">{child.displayName}</span>
                       {child.birthdate && (
-                        <span className="text-xs font-sans font-normal text-muted-foreground group-data-[state=active]:text-primary-foreground/90">
+                        <span className="text-xs font-sans font-normal text-muted-foreground group-data-[state=active]:text-primary-foreground">
                           {formatAge(child.birthdate)}
                         </span>
                       )}
                     </div>
                     {bracketInfo && (
-                      <Badge 
-                        variant="secondary" 
-                        className="text-[10px] h-5 font-bold tracking-wide border-0 bg-accent/10 text-accent group-data-[state=active]:bg-white/20 group-data-[state=active]:text-white"
+                      <Badge
+                        variant="outline"
+                        className="text-[10px] min-h-5 font-bold tracking-wide border-0 bg-card text-accent"
                       >
                         {bracketInfo.label}
                       </Badge>

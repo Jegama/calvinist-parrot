@@ -225,7 +225,7 @@ export function RotationCard({
                       <input
                         disabled={isConfirming}
                         type="checkbox"
-                        className="mt-1 h-4 w-4"
+                        className="mt-1 h-4 w-4 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                         checked={personalSelections[item.id] ?? false}
                         onChange={(event) => onPersonalSelectionChange(item.id, event.target.checked)}
                       />

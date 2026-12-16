@@ -26,14 +26,14 @@
   border: 1px solid hsl(var(--border));
 }
 
-.mapShell :global(.leaflet-popup-close-button) {
+.mapShell :global(.leaflet-container a.leaflet-popup-close-button) {
   color: hsl(var(--card-foreground));
   font-size: 0.95rem;
   margin: 0.2rem 0.3rem;
 }
 
 .mapShell :global(.leaflet-control-zoom) {
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--input));
   border-radius: 0.75rem;
   overflow: hidden;
   box-shadow: 0 20px 35px -25px rgba(15, 23, 42, 0.55);
@@ -44,9 +44,27 @@
   color: hsl(var(--card-foreground));
 }
 
-.mapShell :global(.leaflet-control-zoom a:hover) {
+.mapShell :global(.leaflet-control-zoom a:hover),
+.mapShell :global(.leaflet-control-zoom a:focus-visible) {
   background-color: hsl(var(--primary));
   color: hsl(var(--primary-foreground));
+}
+
+/* The map can contain arbitrary imagery. Keep the credits on an opaque surface. */
+.mapShell :global(.leaflet-container .leaflet-control-attribution) {
+  background-color: hsl(var(--card));
+  color: hsl(var(--card-foreground));
+}
+
+.mapShell :global(.leaflet-control-attribution a) {
+  color: inherit;
+  text-decoration: underline;
+}
+
+.mapShell :global(.leaflet-control-zoom a:focus-visible),
+.mapShell :global(.leaflet-popup-close-button:focus-visible) {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
 }
 
 :global(.leaflet-pane) {

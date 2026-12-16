@@ -93,11 +93,11 @@ export function OverviewSection({ userId }: { userId: string }) {
 
   if (isLoading) {
     return (
-      <div className="grid gap-6 md:grid-cols-3">
+      <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
         {[1, 2, 3].map((i) => (
           <Card key={i}>
             <CardHeader>
-              <Skeleton className="h-6 w-32" />
+              <Skeleton className="h-6 w-32 max-w-full" />
             </CardHeader>
             <CardContent>
               <Skeleton className="h-24 w-full" />
@@ -134,31 +134,18 @@ export function OverviewSection({ userId }: { userId: string }) {
     return labels[category] || category;
   };
 
-  // Helper to get category color
-  const getCategoryColor = (category: string): string => {
-    const colors: Record<string, string> = {
-      heartIssue: "text-warning-foreground",
-      rulingDesire: "text-destructive",
-      virtue: "text-success",
-      circumstance: "text-primary",
-      theologicalTheme: "text-chart-3",
-      meansOfGrace: "text-chart-2",
-    };
-    return colors[category] || "text-muted-foreground";
-  };
-
   return (
-    <Card>
-      <CardHeader className="space-y-2">
+    <Card className="@container [overflow-wrap:anywhere]">
+      <CardHeader className="space-y-2 @max-[24rem]:p-3">
         <CardTitle className="text-2xl font-serif">Spiritual Health Overview</CardTitle>
         <CardDescription>
           A snapshot of your household&apos;s prayer, reflection, and discipleship activity.
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-6">
+      <CardContent className="space-y-6 @max-[24rem]:px-3">
         {/* Household Recurring Themes - LLM-identified patterns */}
         {householdPrayerFocus.recurringThemes.length > 0 && (
-          <div className="space-y-3 rounded-2xl border border-primary/10 bg-muted/30 p-4">
+          <div className="space-y-3 rounded-2xl border border-primary/10 bg-muted/30 p-4 @max-[24rem]:p-2">
             <div className="space-y-1">
               <div className="flex items-center gap-2">
                 <Heart className="h-4 w-4 text-primary" />
@@ -173,13 +160,13 @@ export function OverviewSection({ userId }: { userId: string }) {
                 <Badge
                   key={theme}
                   variant="secondary"
-                  className="px-3 py-1.5 text-sm border border-border/50"
+                  className="max-w-full flex-wrap gap-x-1.5 px-3 py-1.5 text-sm border border-border/50"
                 >
-                  <span className={getCategoryColor(category)}>{formatTagLabel(theme)}</span>
-                  <span className="ml-1.5 text-xs text-muted-foreground">
+                  <span>{formatTagLabel(theme)}</span>
+                  <span className="text-xs font-medium">
                     ({count})
                   </span>
-                  <span className="ml-1.5 text-xs text-muted-foreground opacity-60">
+                  <span className="text-xs font-medium">
                     {getCategoryLabel(category)}
                   </span>
                 </Badge>
@@ -188,17 +175,17 @@ export function OverviewSection({ userId }: { userId: string }) {
           </div>
         )}
 
-        <div className="grid gap-6 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-6 @[48rem]:grid-cols-3">
           {/* Prayer Stats */}
-          <Card className="bg-muted/10 border-border/60 shadow-xs">
-            <CardHeader className="pb-3 border-b">
+          <Card className="@container min-w-0 bg-muted/10 border-border/60 shadow-xs">
+            <CardHeader className="pb-3 border-b @max-[20rem]:p-3">
               <CardTitle className="flex items-center gap-2 text-base font-medium">
                 <HandHeart className="h-4 w-4 text-primary" />
                 Prayer Tracker
               </CardTitle>
             </CardHeader>
-            <CardContent className="space-y-4 pt-4">
-              <div className="grid grid-cols-2 gap-4">
+            <CardContent className="space-y-4 pt-4 @max-[20rem]:p-3">
+              <div className="grid grid-cols-1 gap-4 @[15rem]:grid-cols-2">
                 <div className="space-y-1">
                   <p className="text-3xl font-bold text-primary">{prayer.totalActive}</p>
                   <p className="text-xs text-muted-foreground">Active requests</p>
@@ -210,15 +197,15 @@ export function OverviewSection({ userId }: { userId: string }) {
               </div>
 
               <div className="space-y-2 text-sm">
-                <div className="flex justify-between">
+                <div className="flex flex-wrap justify-between gap-x-2">
                   <span className="text-muted-foreground">Household requests</span>
                   <span className="font-medium">{prayer.householdActive}</span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex flex-wrap justify-between gap-x-2">
                   <span className="text-muted-foreground">Family requests</span>
                   <span className="font-medium">{prayer.familyActive}</span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex flex-wrap justify-between gap-x-2">
                   <span className="text-muted-foreground">Last prayed</span>
                   <span className="font-medium">{formatRelativeDate(prayer.lastPrayedAt)}</span>
                 </div>
@@ -247,22 +234,22 @@ export function OverviewSection({ userId }: { userId: string }) {
           </Card>
 
           {/* Journal Stats */}
-          <Card className="bg-muted/10 border-border/60 shadow-xs">
-            <CardHeader className="pb-3 border-b">
+          <Card className="@container min-w-0 bg-muted/10 border-border/60 shadow-xs">
+            <CardHeader className="pb-3 border-b @max-[20rem]:p-3">
               <CardTitle className="flex items-center gap-2 text-base font-medium">
                 <BookOpen className="h-4 w-4 text-accent" />
                 Personal Journal
               </CardTitle>
             </CardHeader>
-            <CardContent className="space-y-4 pt-4">
-              <div className="grid grid-cols-2 gap-4">
+            <CardContent className="space-y-4 pt-4 @max-[20rem]:p-3">
+              <div className="grid grid-cols-1 gap-4 @[15rem]:grid-cols-2">
                 <div className="space-y-1">
                   <p className="text-3xl font-bold text-accent">{journal.totalEntries}</p>
                   <p className="text-xs text-muted-foreground">Total entries</p>
                 </div>
                 <div className="space-y-1">
                   <div className="flex items-center gap-1">
-                    <Flame className="h-5 w-5 text-amber-600 dark:text-amber-400" />
+                    <Flame className="h-5 w-5 text-warning" />
                     <p className="text-3xl font-bold">{journal.streakDays}</p>
                   </div>
                   <p className="text-xs text-muted-foreground">Day streak</p>
@@ -270,11 +257,11 @@ export function OverviewSection({ userId }: { userId: string }) {
               </div>
 
               <div className="space-y-2 text-sm">
-                <div className="flex justify-between">
+                <div className="flex flex-wrap justify-between gap-x-2">
                   <span className="text-muted-foreground">This month</span>
                   <span className="font-medium">{journal.entriesThisMonth} entries</span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex flex-wrap justify-between gap-x-2">
                   <span className="text-muted-foreground">Last entry</span>
                   <span className="font-medium">{formatRelativeDate(journal.lastEntryAt)}</span>
                 </div>
@@ -296,15 +283,15 @@ export function OverviewSection({ userId }: { userId: string }) {
           </Card>
 
           {/* Kids Stats */}
-          <Card className="bg-muted/10 border-border/60 shadow-xs">
-            <CardHeader className="pb-3 border-b">
+          <Card className="@container min-w-0 bg-muted/10 border-border/60 shadow-xs">
+            <CardHeader className="pb-3 border-b @max-[20rem]:p-3">
               <CardTitle className="flex items-center gap-2 text-base font-medium">
                 <Baby className="h-4 w-4 text-primary" />
                 Heritage Journal
               </CardTitle>
             </CardHeader>
-            <CardContent className="space-y-4 pt-4">
-              <div className="grid grid-cols-2 gap-4">
+            <CardContent className="space-y-4 pt-4 @max-[20rem]:p-3">
+              <div className="grid grid-cols-1 gap-4 @[15rem]:grid-cols-2">
                 <div className="space-y-1">
                   <p className="text-3xl font-bold text-primary">{kids.totalLogs}</p>
                   <p className="text-xs text-muted-foreground">Total logs</p>
@@ -316,11 +303,11 @@ export function OverviewSection({ userId }: { userId: string }) {
               </div>
 
               <div className="space-y-2 text-sm">
-                <div className="flex justify-between">
+                <div className="flex flex-wrap justify-between gap-x-2">
                   <span className="text-muted-foreground">This month</span>
                   <span className="font-medium">{kids.logsThisMonth} logs</span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex flex-wrap justify-between gap-x-2">
                   <span className="text-muted-foreground">Last log</span>
                   <span className="font-medium">{formatRelativeDate(kids.lastLogAt)}</span>
                 </div>
@@ -328,14 +315,14 @@ export function OverviewSection({ userId }: { userId: string }) {
 
               <div className="pt-2 border-t text-sm mt-auto">
                 <p className="text-xs text-muted-foreground mb-2">Log breakdown:</p>
-                <div className="flex gap-4">
+                <div className="flex flex-wrap gap-x-4 gap-y-2">
                   <div className="flex items-center gap-1.5">
                     <Heart className="h-3 w-3 text-success" />
                     <span className="font-medium">{kids.nurtureCount}</span>
                     <span className="text-muted-foreground">Nurture</span>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <Flame className="h-3 w-3 text-amber-500" />
+                    <Flame className="h-3 w-3 text-warning" />
                     <span className="font-medium">{kids.admonitionCount}</span>
                     <span className="text-muted-foreground">Admonition</span>
                   </div>
@@ -354,21 +341,21 @@ export function OverviewSection({ userId }: { userId: string }) {
             <h3 className="text-base font-serif text-foreground">Quick Shortcuts</h3>
           </div>
           <div className="flex flex-wrap gap-3">
-            <Button asChild variant="outline" className="h-9">
+            <Button asChild variant="outline" className="h-auto min-h-11 max-w-full whitespace-normal px-2">
               <Link href="/journal">
-                <BookOpen className="h-4 w-4 mr-2 text-accent" />
+                <BookOpen className="h-4 w-4" />
                 New Journal Entry
               </Link>
             </Button>
-            <Button asChild variant="outline" className="h-9">
+            <Button asChild variant="outline" className="h-auto min-h-11 max-w-full whitespace-normal px-2">
               <Link href="/kids-discipleship">
-                <Baby className="h-4 w-4 mr-2 text-primary" />
+                <Baby className="h-4 w-4" />
                 Log Parenting Moment
               </Link>
             </Button>
-            <Button asChild variant="outline" className="h-9">
+            <Button asChild variant="outline" className="h-auto min-h-11 max-w-full whitespace-normal px-2">
               <Link href="/devotional">
-                <Flame className="h-4 w-4 mr-2 text-amber-600 dark:text-amber-400" />
+                <Flame className="h-4 w-4" />
                 Today&apos;s Devotional
               </Link>
             </Button>

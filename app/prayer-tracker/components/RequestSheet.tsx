@@ -157,8 +157,11 @@ export function RequestSheet({
               )}
             </>
           )}
-          {unavailable && <p role="alert" className="text-sm text-destructive">This family is no longer available. Choose another family.</p>}
-          {error && !unavailable && !missing && <p role="alert" className="border-l-2 border-destructive pl-2 text-sm font-medium">{error}</p>}
+          {(unavailable || (error && !missing)) && (
+            <p role="alert" className="border-l-2 border-destructive pl-2 text-sm font-medium text-card-foreground">
+              {unavailable ? "This family is no longer available. Choose another family." : error}
+            </p>
+          )}
         </fieldset>
         {review && (
           // A newer revision closes the review so confirmation always applies to the details shown.

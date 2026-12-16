@@ -236,6 +236,19 @@ function failedStagesMessage(stages?: JournalGenerationStage[]) {
 
 const personalDraft = z.object({ entryText: z.string() });
 
+// Rotation and text zoom can hide a focused action without another focus event.
+function keepDraftActionVisible(panel: HTMLDivElement | null) {
+  if (!panel || typeof ResizeObserver === "undefined") return;
+  const observer = new ResizeObserver(() => {
+    const action = document.activeElement;
+    if (action instanceof HTMLButtonElement && panel.contains(action)) {
+      action.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  });
+  observer.observe(panel);
+  return () => observer.disconnect();
+}
+
 export default function JournalPage() {
   return <JournalSession><JournalContent /></JournalSession>;
 }
@@ -799,7 +812,7 @@ function JournalContent() {
                     Your entry was saved. We couldn’t finish the reflection.
                   </p>
                   {activeEntry.error && (
-                    <p className="mt-1 text-xs opacity-90">{activeEntry.error}</p>
+                    <p className="mt-1 text-xs">{activeEntry.error}</p>
                   )}
                 </div>
                 <Button
@@ -918,7 +931,7 @@ function JournalContent() {
   return (
     <div className="flex flex-col min-h-[calc(100vh-var(--app-header-height))] bg-background">
       {!showMobileDetail && <JournalRemovalWarning />}
-      <main className="flex-1 container mx-auto px-4 sm:px-6 py-8 max-w-6xl">
+      <main className="@container flex-1 container mx-auto px-4 sm:px-6 py-8 max-w-6xl [overflow-wrap:anywhere]">
         {/* Page Header */}
         <header className="mb-8">
           <div className="flex flex-col gap-4 mb-4 sm:flex-row sm:items-start sm:justify-between">
@@ -930,7 +943,7 @@ function JournalContent() {
               <Button
                 onClick={startEntry}
                 disabled={isSubmitting}
-                className="gap-2 w-full sm:w-auto"
+                className="h-auto min-h-9 gap-2 w-full whitespace-normal sm:w-auto"
               >
                 <Plus className="h-4 w-4" />
                 Write Today&apos;s Entry
@@ -945,7 +958,7 @@ function JournalContent() {
         </header>
 
         {/* Dashboard Stats */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+        <div className="grid grid-cols-1 @2xs:grid-cols-2 @2xl:grid-cols-4 gap-4 mb-6">
           <Card>
             <CardContent className="pt-4">
               <div className="flex items-center gap-2">
@@ -977,8 +990,8 @@ function JournalContent() {
         </div>
 
         {/* Search and Filters */}
-        <div className="flex gap-2 mb-6">
-          <div className="relative min-w-0 flex-1">
+        <div className="flex flex-wrap gap-2 mb-6">
+          <div className="relative min-w-0 flex-1 basis-40">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
               ref={searchInput}
@@ -989,7 +1002,7 @@ function JournalContent() {
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              className="h-11 pl-10 bg-card border-border shadow-xs"
+              className="h-11 pl-10 bg-card shadow-xs"
             />
           </div>
           {(search || selectedTags.length > 0) && (
@@ -1027,7 +1040,7 @@ function JournalContent() {
                 </CardContent>
               </Card>
             ) : data?.entries.length === 0 && data.total > 0 ? (
-              <Button variant="outline" onClick={() => setPage(1)}>Return to the first page</Button>
+              <Button variant="outline" className="h-auto min-h-9 whitespace-normal" onClick={() => setPage(1)}>Return to the first page</Button>
             ) : data?.entries.length === 0 && filtered ? (
               <p role="status" className="py-8 text-center text-sm">No entries match your search.</p>
             ) : data?.entries.length === 0 && !activeEntry && !view.reflections.size ? (
@@ -1039,7 +1052,7 @@ function JournalContent() {
                     Write about your day, struggles, or growth—get gentle, pastoral reflection to help you see your heart and grow in grace.
                   </p>
                   {!draft.available && (
-                    <Button onClick={startEntry} disabled={isSubmitting} variant="default">
+                    <Button onClick={startEntry} disabled={isSubmitting} className="h-auto min-h-9 max-w-full whitespace-normal">
                       Start Your First Entry
                     </Button>
                   )}
@@ -1063,7 +1076,7 @@ function JournalContent() {
 
                 {/* Pagination */}
                 {data && data.totalPages > 1 && (
-                  <div className="flex justify-between items-center pt-4">
+                  <div className="flex flex-wrap justify-between items-center gap-2 pt-4">
                     <Button
                       variant="outline"
                       size="sm"
@@ -1212,21 +1225,25 @@ function JournalContent() {
           }}
         >
           <DialogContent
-            className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-2xl flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-h-[90dvh]"
+            className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-32px)] max-w-2xl flex-col gap-0 scroll-py-2 overflow-y-auto overscroll-contain rounded-2xl p-0 [overflow-wrap:anywhere] sm:max-h-[90dvh]"
             onCloseAutoFocus={draft.focusResume}
           >
-            <DialogHeader className="shrink-0 space-y-4 px-5 pb-0 pt-5 pr-12 text-left sm:px-6 sm:pt-6 sm:pr-12">
+            <DialogHeader className="shrink-0 pl-[min(1.25rem,20px)] pt-5 pr-10 pb-2 text-left sm:pl-6 sm:pt-6 sm:pr-12">
               <DialogTitle className="font-serif">
                 New Journal Entry
               </DialogTitle>
-              <DialogDescription className="text-sm leading-relaxed">
+            </DialogHeader>
+
+            {/* Let the dialog scroll too if enlarged text leaves no room for the editor. */}
+            <div
+              ref={keepDraftActionVisible}
+              className="min-h-24 flex-1 scroll-py-2 overflow-y-auto px-[min(1.25rem,20px)] pt-2 pb-4 sm:px-6"
+            >
+              <DialogDescription className="mb-4 text-sm leading-relaxed">
                 What is on your heart today? Reflect on circumstances,
                 emotions, struggles, or thanksgivings. Consider: What happened?
                 How did you respond? What might God be teaching you?
               </DialogDescription>
-            </DialogHeader>
-
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6">
               {submissionError && (
                 <div
                   className="status--warning mb-4 flex items-start gap-3 rounded-lg p-3"
@@ -1235,7 +1252,7 @@ function JournalContent() {
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                   <div>
                     <p className="text-sm font-medium">We couldn’t confirm the save.</p>
-                    <p className="mt-1 text-xs opacity-90">{submissionError}</p>
+                    <p className="mt-1 text-xs">{submissionError}</p>
                   </div>
                 </div>
               )}
@@ -1248,7 +1265,7 @@ function JournalContent() {
                 value={newEntryText}
                 onInput={handleJournalEntryInput}
                 onChange={(e) => draft.update({ entryText: e.target.value })}
-                className="min-h-[200px] max-h-[42dvh] resize-none overflow-y-hidden"
+                className="mb-4 min-h-[200px] max-h-[42dvh] resize-none overflow-y-hidden"
                 disabled={isSubmitting}
               />
               <JournalDraftStatus draft={draft} disabled={isSubmitting} />
@@ -1258,7 +1275,7 @@ function JournalContent() {
               </p>
               {newEntryText.length === 0 && (
                 <details className="mt-4 text-sm">
-                  <summary className="cursor-pointer text-muted-foreground transition-colors hover:text-foreground">
+                  <summary className="cursor-pointer rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
                     Need help getting started?
                   </summary>
                   <ul className="ml-4 mt-2 list-disc space-y-1 text-muted-foreground">
@@ -1272,17 +1289,17 @@ function JournalContent() {
             </div>
 
             <JournalSaveInfo id="entry-save-info" error={wordError} audience="Your journal entry stays private." />
-            <DialogFooter className="shrink-0 flex-row justify-end gap-2 bg-background px-5 py-3 sm:px-6 sm:space-x-0">
+            <DialogFooter className="shrink-0 flex-row flex-wrap justify-end gap-2 bg-background px-[min(1.25rem,20px)] py-3 sm:px-6 sm:space-x-0">
               <Button
                 variant="outline"
-                className="flex-1 sm:flex-none"
+                className="flex-auto px-2 sm:flex-none sm:px-4"
                 onClick={() => draft.close()}
                 disabled={isSubmitting}
               >
                 Close
               </Button>
               <Button
-                className="flex-1 sm:flex-none"
+                className="h-auto min-h-9 flex-auto whitespace-normal px-2 sm:flex-none sm:px-4"
                 onClick={handleSubmitEntry}
                 aria-describedby="entry-save-info"
                 disabled={!!wordError || isSubmitting}

@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.12.2 — December 16, 2026
+
+- Read labels, links and errors more easily in both themes and see which control has keyboard focus. The Personal Journal now leaves space between your writing and Discard draft, even when the controls wrap. [#219](https://github.com/Jegama/calvinist-parrot/pull/219)
+
 ## 4.12.1 — December 16, 2026
 
 - Read API examples and evaluation rules on narrow screens, keep navigation in reach and return to your place in a devotional. Find saved answers from the retired Counsel of Three page, request private beta access from a restricted report and get back to chat from a missing page. [#218](https://github.com/Jegama/calvinist-parrot/pull/218)

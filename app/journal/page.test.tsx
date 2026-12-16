@@ -135,6 +135,35 @@ describe("Personal Journal draft recovery", () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it("reveals the focused discard action after a resize without moving focus or scrolling while writing", async () => {
+    const observers = new Map<Element, () => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly resize: () => void) {}
+      observe(element: Element) { observers.set(element, this.resize); }
+      disconnect() {
+        for (const [element, resize] of observers) if (resize === this.resize) observers.delete(element);
+      }
+    });
+    await click("Write Today's Entry");
+    await write("A short draft.");
+    const field = editor();
+    const panel = field.parentElement!;
+    const discard = panel.querySelector("button")!;
+    field.scrollIntoView = vi.fn();
+    discard.scrollIntoView = vi.fn();
+    field.focus();
+    observers.get(panel)!();
+    expect(field.scrollIntoView).not.toHaveBeenCalled();
+    expect(discard.scrollIntoView).not.toHaveBeenCalled();
+    discard.focus();
+    observers.get(panel)!();
+    expect(discard.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    expect(document.activeElement).toBe(discard);
+    expect(field.value).toBe("A short draft.");
+    await escape();
+    expect(observers.has(panel)).toBe(false);
+  });
+
   it("keeps the exact long entry after Escape and a remount until deliberate discard", async () => {
     await click("Start Your First Entry");
     await write();

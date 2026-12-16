@@ -123,7 +123,7 @@ function DiscardDraft({ draft, disabled, past }: { draft: Controls; disabled?: b
   return (
     <Dialog open={draft.discarding} onOpenChange={open => open ? draft.askDiscard() : draft.cancelDiscard()}>
       <DialogTrigger asChild>
-        <Button type="button" variant="outline" disabled={disabled}>Discard draft</Button>
+        <Button type="button" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal" disabled={disabled}>Discard draft</Button>
       </DialogTrigger>
       <DialogContent className="max-w-md rounded-2xl">
         <DialogHeader>
@@ -151,8 +151,8 @@ export function JournalDraftPrompt({ draft, title }: { draft: Controls; title: s
   return (
     <section className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border bg-card p-4">
       <h3 className="grow font-medium" role="status">{title}</h3>
-      <div className="flex flex-wrap gap-2">
-        <Button id={draft.resumeId} onClick={draft.resume}>Resume draft</Button>
+      <div className="flex max-w-full flex-wrap gap-2">
+        <Button id={draft.resumeId} className="h-auto min-h-9 max-w-full whitespace-normal" onClick={draft.resume}>Resume draft</Button>
         <DiscardDraft draft={draft} />
       </div>
     </section>

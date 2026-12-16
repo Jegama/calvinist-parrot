@@ -9,6 +9,7 @@ import { LoginForm } from "@/components/LoginForm";
 import { RegisterForm } from "@/components/RegisterForm";
 import ForgotPasswordPage from "@/app/forgot-password/page";
 import ResetPasswordPage from "@/app/reset-password/page";
+import VerifyEmailPage from "@/app/verify-email/page";
 import { AccountCredentials } from "@/app/profile/components/account-credentials";
 import { ProfileCard } from "@/app/profile/components/profile-card";
 
@@ -100,6 +101,32 @@ async function submit(values: Record<string, string>) {
   expect(form.checkValidity()).toBe(true);
   await act(async () => form.requestSubmit());
 }
+
+it.each(["missing", "expired"])("points an unverified reader to Profile for a %s verification link", async (reason) => {
+  history.replaceState(null, "", reason === "expired" ? "/verify-email?userId=reader&secret=fixture" : "/verify-email");
+  await renderWithSession(<VerifyEmailPage />, { ...signedIn, user: { ...providerUser, emailVerification: false } });
+  if (reason === "expired") {
+    transport.mockResolvedValueOnce(Response.json({ error: "The link is no longer valid." }, { status: 400 }));
+    await submit({});
+  }
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("This verification link is invalid or has expired.");
+  expect(container.querySelector('a[href="/profile"]')?.textContent).toBe("Request a new link in Profile");
+  expect(container.querySelector("form")).toBeNull();
+  expect(transport.mock.calls.filter(([url]) => url === "/api/auth/verification")).toHaveLength(reason === "expired" ? 1 : 0);
+});
+
+it("keeps verification available after an outage and confirms success after retry", async () => {
+  history.replaceState(null, "", "/verify-email?userId=reader&secret=fixture");
+  await renderWithSession(<VerifyEmailPage />);
+  transport.mockResolvedValueOnce(Response.json({ error: "Try again later." }, { status: 503 }));
+  await submit({});
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("Try again later.");
+  transport.mockResolvedValueOnce(Response.json({ message: "Verified." })).mockResolvedValueOnce(Response.json(signedIn));
+  await submit({});
+  expect(container.querySelector('[role="status"]')?.textContent).toBe("Your email has been verified.");
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.querySelector('a[href="/profile"]')?.textContent).toBe("Go to Profile");
+});
 
 it("registers with exactly the five labeled identity and credential fields", async () => {
   await followColdConsentLink({ grant_id: "fixture" });

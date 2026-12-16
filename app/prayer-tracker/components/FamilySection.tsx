@@ -10,11 +10,6 @@ import { categoryOption, formatRelative, isFamilyArchived, resolveCategoryTag, w
 import { ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { ARCHIVED_CATEGORY } from "../constants";
 
-const joinClassNames = (base: string, extra?: string) => {
-  if (!extra) return base;
-  return [base, extra].filter(Boolean).join(" ");
-};
-
 // A two-column grid can shrink enough to clamp scrollY on rotation. Keep
 // the same card and offset, including the second column of an open detail.
 function keepFamilyInView(grid: HTMLDivElement | null) {
@@ -189,7 +184,7 @@ export function FamilySection({
   );
 
   return (
-    <Card className={joinClassNames("", className)}>
+    <Card className={className}>
       <CardHeader className="space-y-2">
         <CardTitle className="text-2xl font-serif">Family Cards</CardTitle>
         <CardDescription>
@@ -320,10 +315,7 @@ export function FamilySection({
                 return (
                   <div
                     key={family.id}
-                    className={joinClassNames(
-                      "relative rounded-xl border border-border/60 bg-card p-4 shadow-xs transition-colors [overflow-wrap:anywhere] hover:border-primary/40",
-                      isArchived ? "opacity-75" : ""
-                    )}
+                    className="relative rounded-xl border border-border/60 bg-card p-4 shadow-xs transition-colors [overflow-wrap:anywhere] hover:border-primary"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1 space-y-2">
@@ -332,6 +324,7 @@ export function FamilySection({
                           <h4 className="min-w-0 flex-1 text-base font-serif font-semibold">
                             <CardTitleButton
                               id={`family-title-${family.id}`}
+                              className="underline underline-offset-4"
                               aria-label={`View details for ${family.familyName}`}
                               aria-haspopup="dialog"
                               onClick={() => onViewFamilyDetail(family)}
@@ -347,7 +340,7 @@ export function FamilySection({
                             </span>
                           )}
                           {isArchived && (
-                            <span className="inline-flex items-center rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-destructive">
+                            <span className="inline-flex items-center rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-foreground">
                               Archived
                             </span>
                           )}

@@ -147,7 +147,7 @@ export function MonthlyReviewSection({ userId, memberId, childName }: Props) {
   }
 
   return (
-    <Card className="[overflow-wrap:anywhere]">
+    <Card className="@container [overflow-wrap:anywhere]">
       <CardHeader>
         <CardTitle role="heading" aria-level={2} className="flex items-center gap-2">
           <BarChart3 className="h-5 w-5 shrink-0 text-accent" />
@@ -156,7 +156,7 @@ export function MonthlyReviewSection({ userId, memberId, childName }: Props) {
         <CardDescription>Summary of the last 30 days</CardDescription>
       </CardHeader>
 
-      <CardContent>
+      <CardContent className="@max-2xs:px-2">
         {!hasData && !notes ? (
           <div className="text-center py-8 text-muted-foreground">
             <BarChart3 className="h-8 w-8 mx-auto mb-3 opacity-50" />
@@ -165,20 +165,20 @@ export function MonthlyReviewSection({ userId, memberId, childName }: Props) {
         ) : (
           <div className="space-y-6">
             {/* Win/Struggle counts */}
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 @2xs:grid-cols-2 gap-4">
               <div className="p-4 rounded-xl bg-success/10 border border-success/20 text-center">
                 <div className="flex items-center justify-center gap-2 mb-1">
                   <TrendingUp className="h-5 w-5 text-success" />
                   <span className="text-2xl font-bold text-success">{stats.nurtureCount}</span>
                 </div>
-                <p className="text-xs font-medium uppercase tracking-wider text-success/80">Nurture Moments</p>
+                <p className="text-xs font-medium uppercase tracking-wider text-success">Nurture Moments</p>
               </div>
               <div className="p-4 rounded-xl bg-destructive/10 border border-destructive/20 text-center">
                 <div className="flex items-center justify-center gap-2 mb-1">
                   <TrendingDown className="h-5 w-5 text-destructive" />
                   <span className="text-2xl font-bold text-destructive">{stats.admonitionCount}</span>
                 </div>
-                <p className="text-xs font-medium uppercase tracking-wider text-destructive/80">Admonition Moments</p>
+                <p className="text-xs font-medium uppercase tracking-wider text-destructive">Admonition Moments</p>
               </div>
             </div>
 
@@ -186,13 +186,13 @@ export function MonthlyReviewSection({ userId, memberId, childName }: Props) {
             <div className="grid gap-4 sm:grid-cols-2">
               {stats.topHeartIssues.length > 0 && (
                 <div className="p-5 rounded-xl border border-warning/30 bg-warning/5">
-                  <h4 className="text-xs font-bold uppercase tracking-wider flex items-center gap-2 mb-3 text-warning-foreground">
+                  <h4 className="text-xs font-bold uppercase tracking-wider flex items-center gap-2 mb-3 text-warning">
                     <AlertCircle className="h-4 w-4" aria-hidden="true" />
                     Top Heart Issues
                   </h4>
                   <div className="flex flex-wrap gap-2" role="list" aria-label="Top heart issues observed">
                     {stats.topHeartIssues.map((issue) => (
-                      <Badge key={issue} variant="outline" className="border-warning/30 bg-warning/10 hover:bg-warning/20 text-warning-foreground" role="listitem">
+                      <Badge key={issue} variant="outline" className="border-warning/30 bg-warning/5 text-warning" role="listitem">
                         {issue}
                       </Badge>
                     ))}
@@ -208,7 +208,7 @@ export function MonthlyReviewSection({ userId, memberId, childName }: Props) {
                   </h4>
                   <div className="flex flex-wrap gap-2" role="list" aria-label="Top virtues observed">
                     {stats.topVirtues.map((virtue) => (
-                      <Badge key={virtue} variant="outline" className="border-success/30 bg-success/10 hover:bg-success/20 text-success" role="listitem">
+                      <Badge key={virtue} variant="outline" className="border-success/30 bg-success/5 text-success" role="listitem">
                         {virtue}
                       </Badge>
                     ))}
@@ -227,7 +227,7 @@ export function MonthlyReviewSection({ userId, memberId, childName }: Props) {
                       <Badge
                         key={area}
                         variant="outline"
-                        className="border-primary/30 bg-primary/10 hover:bg-primary/20 text-primary"
+                        className="border-primary/30 bg-primary/5 text-primary"
                         role="listitem"
                       >
                         {area}
@@ -242,15 +242,15 @@ export function MonthlyReviewSection({ userId, memberId, childName }: Props) {
             {hasData && (
               <div className="p-5 rounded-xl border bg-card/50">
                 <h4 className="text-sm font-medium mb-3">Nurture/Admonition Ratio</h4>
-                <div className="h-4 rounded-full bg-destructive/30 overflow-hidden flex">
+                <div className="h-4 rounded-full bg-destructive overflow-hidden flex">
                   <div
-                    className="h-full bg-success"
+                    className="h-full bg-success ring-2 ring-card"
                     style={{
                       width: `${(stats.nurtureCount / totalLogs) * 100}%`,
                     }}
                   />
                 </div>
-                <div className="flex justify-between text-xs text-muted-foreground mt-2">
+                <div className="flex flex-wrap justify-between text-xs text-muted-foreground mt-2">
                    <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-success"></span> {Math.round((stats.nurtureCount / totalLogs) * 100)}% nurture</span>
                    <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-destructive"></span> {Math.round((stats.admonitionCount / totalLogs) * 100)}% admonition</span>
                 </div>
@@ -295,7 +295,7 @@ export function MonthlyReviewSection({ userId, memberId, childName }: Props) {
                     {saveNotesMutation.isPending ? (
                       <Loader2 className="h-4 w-4 animate-spin mr-2" />
                     ) : notesSaved ? (
-                      <Check className="h-4 w-4 mr-2 text-green-600" />
+                      <Check className="h-4 w-4 mr-2 text-success" />
                     ) : (
                       <Save className="h-4 w-4 mr-2" />
                     )}

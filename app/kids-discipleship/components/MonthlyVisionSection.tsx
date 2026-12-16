@@ -230,7 +230,7 @@ export function MonthlyVisionSection({ userId, memberId, childName, childBirthda
                   />
                 </div>
                 <div className="p-5 rounded-xl border border-warning/40 bg-warning/10 following-child:mt-3">
-                  <Label htmlFor="watchFor" className="text-xs font-bold uppercase tracking-wider text-warning-foreground/80">Watch For</Label>
+                  <Label htmlFor="watchFor" className="text-xs font-bold uppercase tracking-wider text-warning">Watch For</Label>
                   <Textarea
                     id="watchFor"
                     placeholder="Signs of growth or struggle..."
@@ -328,7 +328,7 @@ export function MonthlyVisionSection({ userId, memberId, childName, childBirthda
               )}
               {currentVision.watchFor && (
                 <div className="p-5 rounded-xl border border-warning/40 bg-warning/10 shadow-xs">
-                  <span className="text-xs font-bold uppercase tracking-wider text-warning-foreground/80 mb-2 block">Watch For</span>
+                  <span className="text-xs font-bold uppercase tracking-wider text-warning mb-2 block">Watch For</span>
                   <p className="text-sm leading-relaxed">{currentVision.watchFor}</p>
                 </div>
               )}
@@ -367,7 +367,7 @@ export function MonthlyVisionSection({ userId, memberId, childName, childBirthda
                 </div>
 
                 {/* Show previous month's content as reference */}
-                <div className="opacity-75">
+                <div>
                   <p className="text-xs text-muted-foreground mb-3 flex items-center gap-1">
                     <History className="h-3 w-3" />
                     From {formatMonthLabel(previousMonthVision.yearMonth)}:
@@ -418,7 +418,7 @@ export function MonthlyVisionSection({ userId, memberId, childName, childBirthda
                       </div>
                     )}
                     {previousMonthVision.correct && (
-                      <div className="p-3 rounded-lg bg-warning/30 border border-warning/50">
+                      <div className="p-3 rounded-lg bg-warning/10 border border-warning/50">
                         <span className="text-xs font-medium text-muted-foreground">Correct</span>
                         <p className="text-sm">{previousMonthVision.correct}</p>
                       </div>
@@ -428,7 +428,7 @@ export function MonthlyVisionSection({ userId, memberId, childName, childBirthda
                   {previousMonthVision.reviewNotes && (
                     <div className="mt-4 p-3 rounded-lg border border-muted bg-muted/20">
                       <span className="text-xs font-medium text-muted-foreground">Review Notes:</span>
-                      <p className="text-sm italic text-muted-foreground/80">{previousMonthVision.reviewNotes}</p>
+                      <p className="text-sm italic text-muted-foreground">{previousMonthVision.reviewNotes}</p>
                     </div>
                   )}
                 </div>
@@ -464,7 +464,7 @@ export function MonthlyVisionSection({ userId, memberId, childName, childBirthda
               {pastVisions.map((vision) => (
                 <Collapsible key={vision.id}>
                   <CollapsibleTrigger asChild>
-                    <Button variant="ghost" size="sm" className="w-full justify-between p-3 h-auto rounded-lg bg-muted/30 border hover:bg-muted/50">
+                    <Button variant="ghost" size="sm" className="w-full justify-between p-3 h-auto rounded-lg bg-muted/30 border border-input hover:bg-muted/50 hover:text-foreground">
                       <div className="flex items-center gap-2">
                         <Badge variant="secondary">{formatMonthLabel(vision.yearMonth)}</Badge>
                         {vision.characterFocus && (
@@ -524,7 +524,7 @@ export function MonthlyVisionSection({ userId, memberId, childName, childBirthda
                     {vision.reviewNotes && (
                       <div className="mt-3 pt-3 border-t border-muted">
                         <span className="text-xs text-muted-foreground">Review Notes:</span>
-                        <p className="text-sm italic text-muted-foreground/80">{vision.reviewNotes}</p>
+                        <p className="text-sm italic text-muted-foreground">{vision.reviewNotes}</p>
                       </div>
                     )}
                   </CollapsibleContent>

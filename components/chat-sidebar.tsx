@@ -329,10 +329,11 @@ export function AppSidebar({
                         asChild
                         isActive={chat.id === currentChatId}
                         size="lg"
-                        className="sidebar-button h-auto min-h-12 pe-11"
+                        className="sidebar-button h-auto min-h-12 pe-11 data-[active=true]:underline underline-offset-2"
                       >
                         <Link
                           href={`/${chat.id}`}
+                          aria-current={chat.id === currentChatId ? "page" : undefined}
                           prefetch={false}
                           title={chat.modifiedAt
                             ? `${chat.conversationName || "Unnamed Conversation"} — ${dateFormatter.format(new Date(chat.modifiedAt))}`
@@ -382,7 +383,7 @@ export function AppSidebar({
                           )}
                           {chat.modifiedAt && (
                             <DropdownMenuItem
-                              className="whitespace-normal text-destructive focus:text-destructive"
+                              className="whitespace-normal text-destructive focus:bg-destructive focus:text-destructive-foreground"
                               onSelect={() => {
                                 setAnnouncement("");
                                 setPendingAction({ type: "delete", chat });

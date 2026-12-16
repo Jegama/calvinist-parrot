@@ -88,7 +88,7 @@ function ChurchCard({ church, onSelect }: { church: ChurchListItem; onSelect: Ch
             data-church-id={church.id}
             href={`/church-finder?church=${encodeURIComponent(church.id)}`}
             aria-haspopup="dialog"
-            className="flex min-h-11 items-center rounded-sm text-foreground underline decoration-primary/50 underline-offset-4 hover:text-primary dark:hover:text-sky-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            className="flex min-h-11 items-center rounded-sm text-foreground underline underline-offset-4 hover:text-primary dark:hover:text-sky-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             onClick={event => {
               if (!plainClick(event)) return;
               event.preventDefault();

@@ -613,7 +613,7 @@ function DiscoveryForm({
 
                       {bulkProgress.completed.length > 0 && (
                         <div className="text-sm">
-                          <p className="font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-2">
+                          <p className="font-medium text-success flex items-center gap-2">
                             <CheckCircle2 className="h-4 w-4" />
                             Completed: {bulkProgress.completed.length}
                           </p>
@@ -628,7 +628,7 @@ function DiscoveryForm({
                           </p>
                           <div className="mt-2 max-h-32 overflow-y-auto space-y-1">
                             {bulkProgress.failed.map((failure, idx) => (
-                              <p key={idx} className="text-xs text-destructive/80">
+                              <p key={idx} className="text-xs text-destructive">
                                 • {failure.name}: {failure.error}
                               </p>
                             ))}
@@ -671,7 +671,7 @@ function DiscoveryForm({
           Notice an error?{" "}
           <a
             href="mailto:contact@calvinistparrotministries.org"
-            className="underline underline-offset-2 hover:no-underline"
+            className="underline underline-offset-2 hover:decoration-2"
           >
             Email us
           </a>{" "}

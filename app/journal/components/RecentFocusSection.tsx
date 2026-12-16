@@ -33,7 +33,7 @@ export function RecentFocusSection({ userId }: { userId: string }) {
   const themes = data?.recurringThemes?.filter(item => item.count > 1) ?? [];
 
   return (
-    <Card className="col-span-2">
+    <Card className="@2xs:col-span-2">
       <CardContent className="pt-4">
         <h2 className="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
           <Lightbulb className="h-4 w-4 shrink-0 text-accent" />

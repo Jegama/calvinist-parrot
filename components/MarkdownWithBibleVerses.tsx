@@ -79,7 +79,7 @@ const MarkdownComponents: Components = {
   thead: ({ ...props }) => <thead className="[&_tr]:border-b" {...props} />,
   tbody: ({ ...props }) => <tbody className="[&_tr:last-child]:border-0" {...props} />,
   tr: ({ ...props }) => <tr className="border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted" {...props} />,
-  th: (props) => <th className="h-10 px-2 text-left align-middle font-medium text-muted-foreground has-[[role=checkbox]]:pr-0" {...props} />,
+  th: (props) => <th className="h-10 px-2 text-left align-middle font-medium has-[[role=checkbox]]:pr-0" {...props} />,
   td: (props) => <td className="p-2 align-middle has-[[role=checkbox]]:pr-0" {...props} />,
 };
 
@@ -119,7 +119,7 @@ function sharedComponents(prefix: string): Components {
       // a note or its backlink preserves the secret and its place in browser history.
       return <button type="button" id={id} aria-label={label}
         aria-describedby={description ? prefix + description : undefined}
-        className="inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center align-middle leading-normal underline hover:text-primary" onClick={() => {
+        className="inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center align-middle leading-normal underline hover:decoration-2 focus-visible:outline-2 focus-visible:outline-current" onClick={() => {
           const target = document.getElementById(href.slice(1));
           if (target?.tagName === "LI") target.tabIndex = -1;
           target?.focus();

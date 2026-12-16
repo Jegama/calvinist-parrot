@@ -48,7 +48,7 @@ export function JournalEntryCard({ entry, isActive, onClick, onReprocess }: Jour
     <Card
       className={`relative transition-all hover:shadow-md ${isActive
           ? "ring-2 ring-primary shadow-md"
-          : "hover:ring-1 hover:ring-border"
+          : "hover:ring-1 hover:ring-input"
         }`}
     >
       <CardContent className="pt-4">
@@ -68,6 +68,7 @@ export function JournalEntryCard({ entry, isActive, onClick, onReprocess }: Jour
 
         <h3 className="font-medium text-sm">
           <CardTitleButton
+            className="underline-offset-4 hover:underline aria-[current=true]:underline"
             id={`journal-title-${entry.id}`}
             aria-current={isActive || undefined}
             aria-describedby={`journal-preview-${entry.id}`}
@@ -87,7 +88,7 @@ export function JournalEntryCard({ entry, isActive, onClick, onReprocess }: Jour
           </p>
         )}
         {processingFailed && (
-          <div className="mt-1 flex items-center justify-between gap-2">
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs status-text--warning italic">
               {entry.generationStatus === "partial"
                 ? "AI reflection incomplete"

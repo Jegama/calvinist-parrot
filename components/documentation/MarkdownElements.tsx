@@ -20,7 +20,7 @@ export function MarkdownLink({ href, id, children, "aria-label": label, "aria-de
 
   return (
     <a href={href} id={id} aria-label={label} aria-describedby={description}
-      className="scroll-mt-[calc(var(--app-header-height)+0.5rem)] wrap-anywhere underline hover:text-primary"
+      className="scroll-mt-[calc(var(--app-header-height)+0.5rem)] wrap-anywhere underline hover:decoration-2 focus-visible:outline-2 focus-visible:outline-current"
       target={external ? "_blank" : undefined} rel={external ? "noopener noreferrer" : undefined}>
       {children}
     </a>
