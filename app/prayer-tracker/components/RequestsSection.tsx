@@ -33,7 +33,7 @@ type RequestsSectionProps = {
   answeringRequestId: string | null;
   onNewRequestChange: (changes: Partial<NewPersonalFormState>) => void;
   onCreateRequest: () => void;
-  onEditRequest: (item: UnifiedRequest) => void;
+  onEditRequest: (item: UnifiedRequest, trigger: HTMLButtonElement) => void;
   onMarkAnswered: (requestId: string, isHouseholdRequest: boolean) => void;
 };
 
@@ -254,7 +254,7 @@ export function RequestsSection({
                         </p>
                       </div>
                       <div className="flex flex-col gap-2">
-                        <Button size="sm" variant="outline" onClick={() => onEditRequest(item)}>
+                        <Button size="sm" variant="outline" onClick={event => onEditRequest(item, event.currentTarget)}>
                           Edit
                         </Button>
                         <Button

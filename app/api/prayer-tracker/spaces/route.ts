@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { DEFAULT_ADULT_CAPACITY } from "@/app/prayer-tracker/constants";
 import { requireAuthenticatedUser } from "@/lib/auth";
-import { bumpSpaceVersion, getHouseholdForUser, getHouseholdFirstNames, withHouseholdName } from "@/lib/householdService";
+import { bumpSpaceVersion, getHouseholdForUser, getHouseholdFirstNames, membershipForSetup, withHouseholdName } from "@/lib/householdService";
 
 function generateShareCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijklmnopqrstuvwxy123456789-*";
@@ -32,43 +32,42 @@ export async function POST(request: Request) {
   if (errorResponse || !authenticatedUserId)
     return errorResponse ?? NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const existing = await prisma.prayerMember.findFirst({
-    where: { appwriteUserId: authenticatedUserId },
-    include: { space: true },
-  });
-  if (existing) {
-    const names = await getHouseholdFirstNames(existing.spaceId);
-    return NextResponse.json({ space: existing.space, membership: withHouseholdName(existing, names) });
-  }
+  const { space, member, created } = await prisma.$transaction(async tx => {
+    const existing = await membershipForSetup(tx, authenticatedUserId);
+    if (existing) return { space: existing.space, member: existing, created: false };
 
-  const shareCode = generateShareCode();
-  const resolvedSpaceName = spaceName?.trim() ? spaceName.trim() : `${displayName || "Family"}'s Prayer Space`;
+    const shareCode = generateShareCode();
+    const resolvedSpaceName = spaceName?.trim() ? spaceName.trim() : `${displayName || "Family"}'s Prayer Space`;
 
-  const { members: [member], ...space } = await prisma.prayerFamilySpace.create({
-    data: {
-      shareCode,
-      createdByUserId: authenticatedUserId,
-      spaceName: resolvedSpaceName,
-      version: 1,
-      members: {
-        create: {
-          appwriteUserId: authenticatedUserId,
-          displayName: displayName?.trim() || "You",
-          role: "OWNER",
-          assignmentCapacity: DEFAULT_ADULT_CAPACITY,
-          assignmentCount: 0,
+    const { members: [member], ...space } = await tx.prayerFamilySpace.create({
+      data: {
+        shareCode,
+        createdByUserId: authenticatedUserId,
+        spaceName: resolvedSpaceName,
+        version: 1,
+        members: {
+          create: {
+            appwriteUserId: authenticatedUserId,
+            displayName: displayName?.trim() || "You",
+            role: "OWNER",
+            assignmentCapacity: DEFAULT_ADULT_CAPACITY,
+            assignmentCount: 0,
+          },
         },
       },
-    },
-    include: { members: true },
+      include: { members: true },
+    });
+    return { space, member, created: true };
   });
 
-  await prisma.userProfile
-    .update({
-      where: { appwriteUserId: authenticatedUserId },
-      data: { defaultSpaceId: space.id, lastSeenAt: new Date() },
-    })
-    .catch(() => null);
+  if (created) {
+    await prisma.userProfile
+      .update({
+        where: { appwriteUserId: authenticatedUserId },
+        data: { defaultSpaceId: space.id, lastSeenAt: new Date() },
+      })
+      .catch(() => null);
+  }
 
   return NextResponse.json({ space, membership: withHouseholdName(member, await getHouseholdFirstNames(space.id)) });
 }

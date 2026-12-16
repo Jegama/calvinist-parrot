@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.8.0 — December 15, 2026
+
+- Join a household with an invitation code or create one in Prayer Tracker. Add a request from a family card and see it in that family’s details as soon as you save. [#212](https://github.com/Jegama/calvinist-parrot/pull/212)
+
 ## 4.7.0 — December 15, 2026
 
 - Prayer Tracker now finds a family by a parent’s or child’s name. Open Families to search before adding a card, or Overview to see tonight’s rotation. Archived families keep their category, and you can choose a replacement if it’s gone. [#211](https://github.com/Jegama/calvinist-parrot/pull/211)

@@ -9,7 +9,7 @@ vi.mock("@/hooks/use-auth", () => {
   const session = { user: { $id: "viewer" }, loading: false };
   return { useAuth: () => session };
 });
-vi.mock("next/navigation", () => ({ useRouter: () => ({}), useSearchParams: () => new URLSearchParams(window.location.search) }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: (url: string) => window.history.replaceState(null, "", url) }), useSearchParams: () => new URLSearchParams(window.location.search) }));
 vi.mock("@/lib/analytics/engagement-client", () => ({ trackEngagement: vi.fn(async () => {}) }));
 vi.mock("@/components/BibleVerse", () => ({ BibleVerse: () => null }));
 
@@ -55,6 +55,15 @@ it("opens family details from the name, separately from Edit, and returns focus 
     await act(async () => jones.click());
     expect(document.activeElement?.textContent).toBe("Jones");
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Mark Answered");
+    for (const label of ["Edit", "Add a request"]) {
+      const trigger = button(label, document.querySelector('[role="dialog"]')!);
+      await act(async () => trigger.click());
+      expect(document.querySelector("[data-request-sheet] h2")?.textContent)
+        .toBe(label === "Edit" ? "Edit request" : "New request for Jones");
+      await escapeDialog();
+      await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+      expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    }
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
@@ -186,4 +195,270 @@ it("syncs a shared session, keeps edits on rename and shows a partner’s receip
     window.history.replaceState(null, "", "/");
     vi.unstubAllGlobals();
   }
+});
+
+function button(text: string, within: ParentNode = document) {
+  return [...within.querySelectorAll("button")].find(item => item.textContent === text)!;
+}
+
+async function typeInto(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+async function escapeDialog() {
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+}
+
+async function withTracker(
+  fetchFixture: (path: string, init?: RequestInit) => Promise<Response>,
+  check: (showTab: (tab: string) => Promise<void>) => Promise<void>,
+) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("fetch", fetchFixture);
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const client = new QueryClient();
+  const showTab = async (tab: string) => {
+    window.history.replaceState(null, "", `?tab=${tab}`);
+    await act(async () => root.render(<QueryClientProvider client={client}><PrayerTrackerPage /></QueryClientProvider>));
+  };
+  try {
+    await showTab("families");
+    await check(showTab);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    client.clear();
+    Reflect.deleteProperty(document, "visibilityState");
+    window.history.replaceState(null, "", "/");
+    vi.unstubAllGlobals();
+  }
+}
+
+it.each(["join", "create"])("offers household %s directly and only retries the read after a successful write", async action => {
+  let name = "";
+  let unavailable = true;
+  const posts: object[] = [];
+  await withTracker(async (path, init) => {
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      posts.push(body);
+      if (path.endsWith("/accept-invite") && body.shareCode !== "ABC-xyz*") {
+        return Response.json({ error: "Invalid share code" }, { status: 404 });
+      }
+      name = body.spaceName || "Shared Home";
+      return Response.json({});
+    }
+    if (path.endsWith("/spaces")) {
+      if (name && unavailable) return new Response(null, { status: 503 });
+      return Response.json({ space: name ? { id: "home", spaceName: name, members: [{ displayName: "Sam" }] } : null });
+    }
+    if (path.endsWith("/sync") || path.endsWith("/session")) return Response.json({ spaceId: name ? "home" : null });
+    return Response.json([]);
+  }, async () => {
+    expect(document.querySelector("h2")?.textContent).toBe("Have a household invitation?");
+    const [code, household] = document.querySelectorAll("input");
+    expect(code.labels?.[0].textContent).toBe("Invitation code");
+    if (action === "join") {
+      await typeInto(code, "wrong");
+      code.focus();
+      await act(async () => code.form!.requestSubmit());
+      const error = document.querySelector('[role="alert"]')!;
+      expect(error.textContent).toContain("invitation code");
+      expect(document.activeElement).toBe(code);
+      expect(code.getAttribute("aria-describedby")).toBe(error.id);
+      expect(code.getAttribute("aria-invalid")).toBe("true");
+      expect(code.value).toBe("wrong");
+      await typeInto(code, " ABC-xyz* ");
+      expect(code.hasAttribute("aria-describedby")).toBe(false);
+      await act(async () => button("Join with a code").click());
+    } else {
+      await typeInto(household, " Shared Home ");
+      await act(async () => button("Create a household").click());
+    }
+    expect(document.querySelectorAll("form")).toHaveLength(0);
+    unavailable = false;
+    await act(async () => button("Reload household").click());
+    expect(document.querySelector("h1")?.textContent).toBe("Shared Home");
+    expect(document.body.textContent).toContain("Prayer partners: Sam");
+    expect(posts).toEqual(action === "join" ? [{ shareCode: "wrong" }, { shareCode: "ABC-xyz*" }] : [{ spaceName: "Shared Home" }]);
+  });
+});
+
+function familyFixture() {
+  const data = {
+    families: [
+      { id: "one", familyName: "Reed", children: [], categoryTag: "" },
+      { id: "two", familyName: "Reeds", children: [], categoryTag: "" },
+    ],
+    version: 1,
+    rejectPost: false,
+    failRefresh: false,
+    posts: [] as object[],
+  };
+  const saved: object[] = [];
+  async function fetchFixture(path: string, init?: RequestInit) {
+    if (path.endsWith("/sync") || path.endsWith("/session")) return Response.json({ spaceId: "home", version: String(data.version) });
+    if (path.endsWith("/spaces")) return Response.json({ space: { id: "home", spaceName: "Home", members: [] } });
+    if (path.endsWith("/families")) return Response.json(data.families);
+    if (path.endsWith("/requests")) {
+      if (init?.method !== "POST") return data.failRefresh ? new Response(null, { status: 503 }) : Response.json(saved);
+      const body = JSON.parse(String(init.body));
+      data.posts.push(body);
+      if (data.rejectPost) return Response.json({ error: "Please try again." }, { status: 503 });
+      const familyId = body.linkedToFamily === "household" ? null : body.linkedToFamily;
+      const result = { id: "saved", requestText: body.requestText, notes: body.notes, familyId, status: "ACTIVE" };
+      saved.push(result);
+      return Response.json(result);
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  }
+  return { data, fetchFixture };
+}
+
+const requestInput = () => document.querySelector<HTMLInputElement>('input[aria-label="Request"]')!;
+const addForReeds = () => document.querySelector<HTMLButtonElement>('[aria-label="Add a request for Reeds"]')!;
+
+it("keeps a general draft separate, resets on cancel and shows a confirmed request even if the refresh fails", async () => {
+  const { data, fetchFixture } = familyFixture();
+  await withTracker(fetchFixture, async showTab => {
+    await showTab("requests");
+    await typeInto(document.querySelector<HTMLInputElement>('input[placeholder="Request"]')!, "General draft");
+    await showTab("families");
+    const add = addForReeds();
+    await act(async () => add.click());
+    expect(document.querySelector("[data-request-sheet] h2")?.textContent).toBe("New request for Reeds");
+    expect(button("Reeds", document.querySelector("[data-request-sheet]")!).getAttribute("aria-label")).toBe("Link to family: Reeds");
+    await typeInto(requestInput(), "Not yet");
+    await act(async () => button("Cancel").click());
+    await vi.waitFor(() => expect(document.activeElement).toBe(add));
+    expect(data.posts).toHaveLength(0);
+    await act(async () => add.click());
+    expect(requestInput().value).toBe("");
+    await typeInto(requestInput(), "  Work  ");
+    await typeInto(document.querySelector("textarea")!, " Interview ");
+    data.rejectPost = true;
+    await act(async () => button("Add Request").click());
+    expect(requestInput().value).toBe("  Work  ");
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("Please try again.");
+    data.rejectPost = false;
+    data.failRefresh = true;
+    await act(async () => button("Add Request").click());
+    expect(data.posts[1]).toEqual({ requestText: "Work", notes: "Interview", linkedToFamily: "two" });
+    expect(document.querySelector("[data-family-heading]")?.textContent).toBe("Reeds");
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Work"));
+    await escapeDialog();
+    await showTab("requests");
+    expect(document.querySelector<HTMLInputElement>('input[placeholder="Request"]')!.value).toBe("General draft");
+    expect(button("Our Family").getAttribute("aria-label")).toBe("Link to family: Our Family");
+  });
+});
+
+it.each(["one", "household"])("keeps the draft on archive or deletion until the user selects %s", async destination => {
+  const { data, fetchFixture } = familyFixture();
+  await withTracker(fetchFixture, async () => {
+    const search = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+    await typeInto(search, "Reeds");
+    await act(async () => button("Reeds").click());
+    await act(async () => button("Add a request", document.querySelector('[role="dialog"]')!).click());
+    await typeInto(requestInput(), "Move");
+    data.families[1].categoryTag = "Archived";
+    data.version++;
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(button("Add Request").disabled).toBe(true);
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("no longer available");
+    data.families.pop();
+    data.version++;
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(button("Add Request").disabled).toBe(true);
+    expect(data.posts).toHaveLength(0);
+    expect(requestInput().value).toBe("Move");
+    await act(async () => button("Linked family").click());
+    const name = destination === "one" ? "Reed" : "Our Family";
+    await act(async () => button(name).click());
+    expect(document.querySelector("[data-request-sheet] h2")?.textContent).toBe(`New request for ${name}`);
+    await act(async () => button("Add Request").click());
+    expect(data.posts).toEqual([{ requestText: "Move", linkedToFamily: destination }]);
+    if (destination === "one") {
+      expect(document.querySelector("[data-family-heading]")?.textContent).toBe(name);
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Move");
+      await escapeDialog();
+      await vi.waitFor(() => expect(document.activeElement).toBe(search));
+    } else {
+      expect(window.location.search).toBe("?tab=requests");
+      expect(document.body.textContent).toContain("Move");
+    }
+  });
+});
+
+it.each(["delete", "answer from edit", "answer from details"])("isolates a pending %s from the next draft", async action => {
+  const { fetchFixture } = familyFixture();
+  const pending = Promise.withResolvers<Response>();
+  const changes: string[] = [];
+  await withTracker(async (path, init) => {
+    if (path.endsWith("/requests")) return Response.json([{ id: "old", familyId: "two", requestText: "Travel" }]);
+    if (!path.endsWith("/requests/old")) return fetchFixture(path, init);
+    changes.push(init!.method!);
+    return pending.promise;
+  }, async () => {
+    await act(async () => button("Reeds").click());
+    const details = document.querySelector('[role="dialog"]')!;
+    const edit = button("Edit", details);
+    if (action === "answer from details") {
+      await act(async () => button("Mark Answered", details).click());
+    } else {
+      await act(async () => edit.click());
+      const sheet = document.querySelector("[data-request-sheet]")!;
+      await act(async () => button(action === "delete" ? "Delete" : "Mark Answered", sheet).click());
+      if (action === "delete") await act(async () => button("Delete request").click());
+      await escapeDialog();
+      await vi.waitFor(() => expect(document.activeElement).toBe(edit));
+    }
+    expect(changes).toEqual([action === "delete" ? "DELETE" : "PATCH"]);
+    await act(async () => button("Add a request", details).click());
+    await typeInto(requestInput(), "Keep me");
+    await act(async () => {
+      pending.resolve(action === "delete" ? Response.json({}) : Response.json({ error: "Failed." }, { status: 503 }));
+    });
+    expect(requestInput()?.value).toBe("Keep me");
+    expect(document.querySelector("[data-request-sheet] [role=alert]")).toBeNull();
+  });
+});
+
+it.each(["Delete", "Save changes", "Reopen request"])("prevents competing edits during %s and retries after failure", async action => {
+  const { fetchFixture } = familyFixture();
+  const pending = Promise.withResolvers<Response>();
+  const changes: string[] = [];
+  await withTracker(async (path, init) => {
+    if (path.endsWith("/requests")) {
+      return Response.json([{ id: "old", familyId: "two", requestText: "Travel", status: "ANSWERED" }]);
+    }
+    if (!path.endsWith("/requests/old")) return fetchFixture(path, init);
+    changes.push(init!.method!);
+    return pending.promise;
+  }, async () => {
+    await act(async () => button("Reeds").click());
+    await act(async () => button("Edit", document.querySelector('[role="dialog"]')!).click());
+    await typeInto(requestInput(), "Modified");
+    const sheet = document.querySelector("[data-request-sheet]")!;
+    const controls = ["Delete", "Save changes", "Reopen request"].map(label => button(label, sheet));
+    await act(async () => button(action, sheet).click());
+    if (action === "Delete") await act(async () => button("Delete request").click());
+    for (const control of controls) {
+      expect(control.disabled).toBe(true);
+      await act(async () => control.click());
+    }
+    expect(changes).toEqual([action === "Delete" ? "DELETE" : "PATCH"]);
+    await act(async () => pending.resolve(Response.json({ error: "Try again." }, { status: 503 })));
+    expect(sheet.querySelector("[role=alert]")?.textContent).toBe("Try again.");
+    expect(requestInput().value).toBe("Modified");
+    for (const control of controls) expect(control.disabled).toBe(false);
+  });
 });

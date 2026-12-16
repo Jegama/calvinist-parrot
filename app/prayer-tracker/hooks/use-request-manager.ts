@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import * as api from "../api";
-import { dateInputToIso, isoToDateInput, resetPersonalForm, validatePersonalForm } from "../utils";
+import { buildPersonalRequestPayload, dateInputToIso, isoToDateInput, resetPersonalForm, validatePersonalForm } from "../utils";
 import type { AppwriteUser, NewPersonalFormState, PersonalSheetState, UnifiedRequest } from "../types";
 
 const EMPTY_REQUEST_SHEET: PersonalSheetState = {
@@ -15,9 +15,16 @@ const EMPTY_REQUEST_SHEET: PersonalSheetState = {
 type UseRequestManagerOptions = {
   user: AppwriteUser | null;
   refreshLists: () => Promise<boolean>;
+  onFamilyRequestCreated: (saved: UnifiedRequest) => void;
 };
 
-export function useRequestManager({ user, refreshLists }: UseRequestManagerOptions) {
+async function submitRequest(draft: NewPersonalFormState): Promise<api.Result<UnifiedRequest>> {
+  const error = validatePersonalForm(draft);
+  if (error) return { success: false, error };
+  return api.createUnifiedRequest(buildPersonalRequestPayload(draft));
+}
+
+export function useRequestManager({ user, refreshLists, onFamilyRequestCreated }: UseRequestManagerOptions) {
   const [newRequest, setNewRequest] = useState<NewPersonalFormState>({
     text: "",
     notes: "",
@@ -27,9 +34,10 @@ export function useRequestManager({ user, refreshLists }: UseRequestManagerOptio
 
   const [isRequestSheetOpen, setIsRequestSheetOpen] = useState(false);
   const [requestSheet, setRequestSheet] = useState<PersonalSheetState>(EMPTY_REQUEST_SHEET);
-  const [requestSheetLoading, setRequestSheetLoading] = useState(false);
+  const [requestSheetAction, setRequestSheetAction] = useState<"saving" | "deleting" | null>(null);
   const [requestSheetError, setRequestSheetError] = useState<string | null>(null);
   const [answeringRequestId, setAnsweringRequestId] = useState<string | null>(null);
+  const original = useRef<UnifiedRequest | null>(null);
 
   const handleNewRequestChange = useCallback((changes: Partial<NewPersonalFormState>) => {
     setNewRequest((prev) => ({ ...prev, ...changes }));
@@ -37,8 +45,9 @@ export function useRequestManager({ user, refreshLists }: UseRequestManagerOptio
   }, []);
 
   const resetRequestSheet = useCallback(() => {
+    original.current = null;
     setRequestSheet(EMPTY_REQUEST_SHEET);
-    setRequestSheetLoading(false);
+    setRequestSheetAction(null);
     setRequestSheetError(null);
   }, []);
 
@@ -50,21 +59,8 @@ export function useRequestManager({ user, refreshLists }: UseRequestManagerOptio
   const createRequest = useCallback(async () => {
     if (!user) return;
 
-    const validationError = validatePersonalForm(newRequest);
-    if (validationError) {
-      setRequestFormError(validationError);
-      return;
-    }
-
     setRequestFormError(null);
-
-    const payload = {
-      requestText: newRequest.text.trim(),
-      notes: newRequest.notes.trim() || undefined,
-      linkedToFamily: newRequest.linkedToFamily,
-    };
-
-    const result = await api.createUnifiedRequest(payload);
+    const result = await submitRequest(newRequest);
 
     if (!result.success) {
       setRequestFormError(result.error);
@@ -75,9 +71,18 @@ export function useRequestManager({ user, refreshLists }: UseRequestManagerOptio
     await refreshLists();
   }, [newRequest, refreshLists, user]);
 
-  const original = useRef<UnifiedRequest | null>(null);
+  // Leave the independent draft in the Requests tab untouched.
+  const openNewRequestSheet = useCallback((familyId: string) => {
+    original.current = null;
+    setRequestSheet({ ...EMPTY_REQUEST_SHEET, linkedToFamily: familyId });
+    setRequestSheetError(null);
+    setIsRequestSheetOpen(true);
+  }, []);
+
   const openRequestSheet = useCallback((item: UnifiedRequest) => {
-    original.current = item;
+    // Each editor gets its own snapshot, even when the same item is reopened.
+    // A late delete or answer may refresh the list, but only update its own editor.
+    original.current = { ...item };
     const linkedTo = item.familyId || "household";
     const lastPrayedDate = isoToDateInput(item.lastPrayedAt);
     setRequestSheet({
@@ -99,7 +104,25 @@ export function useRequestManager({ user, refreshLists }: UseRequestManagerOptio
   }, []);
 
   const saveRequestSheet = useCallback(async () => {
-    if (!user || !requestSheet.id) return;
+    if (!user || requestSheetAction || !isRequestSheetOpen) return;
+    if (!requestSheet.id) {
+      setRequestSheetAction("saving");
+      setRequestSheetError(null);
+      const result = await submitRequest({
+        text: requestSheet.requestText,
+        notes: requestSheet.notes,
+        linkedToFamily: requestSheet.linkedToFamily,
+      });
+      if (!result.success) {
+        setRequestSheetError(result.error);
+        setRequestSheetAction(null);
+        return;
+      }
+      onFamilyRequestCreated(result.data);
+      closeRequestSheet();
+      await refreshLists();
+      return;
+    }
 
     const trimmed = requestSheet.requestText.trim();
     if (!trimmed) {
@@ -113,7 +136,7 @@ export function useRequestManager({ user, refreshLists }: UseRequestManagerOptio
       return;
     }
 
-    setRequestSheetLoading(true);
+    setRequestSheetAction("saving");
     setRequestSheetError(null);
 
     const isHouseholdRequest = (requestSheet.originalLinkedToFamily || requestSheet.linkedToFamily) === "household";
@@ -135,40 +158,42 @@ export function useRequestManager({ user, refreshLists }: UseRequestManagerOptio
 
     if (!result.success) {
       setRequestSheetError(result.error);
-      setRequestSheetLoading(false);
+      setRequestSheetAction(null);
       return;
     }
 
     closeRequestSheet();
     await refreshLists();
-    setRequestSheetLoading(false);
-  }, [closeRequestSheet, refreshLists, requestSheet, user]);
+  }, [closeRequestSheet, isRequestSheetOpen, onFamilyRequestCreated, refreshLists, requestSheet, requestSheetAction, user]);
 
   const deleteRequest = useCallback(
     async (requestId: string, isHouseholdRequest: boolean) => {
-      if (!user) return;
+      const editor = original.current;
+      if (!user || requestSheetAction || editor?.id !== requestId) return;
+      setRequestSheetAction("deleting");
       setRequestSheetError(null);
 
       const result = await api.deleteUnifiedRequest(requestId, isHouseholdRequest);
 
       if (!result.success) {
-        setRequestSheetError(result.error);
+        if (editor === original.current) {
+          setRequestSheetAction(null);
+          setRequestSheetError(result.error);
+        }
         return;
       }
 
-      if (requestSheet.id === requestId) {
-        closeRequestSheet();
-      }
+      if (editor === original.current) closeRequestSheet();
 
       await refreshLists();
     },
-    [closeRequestSheet, refreshLists, requestSheet.id, user]
+    [closeRequestSheet, refreshLists, requestSheetAction, user]
   );
 
   const reopenRequest = useCallback(
     async (requestId: string, isHouseholdRequest: boolean) => {
-      if (!user) return;
-      setRequestSheetLoading(true);
+      if (!user || requestSheetAction) return;
+      setRequestSheetAction("saving");
       setRequestSheetError(null);
 
       const result = await api.updateUnifiedRequest(requestId, {
@@ -178,7 +203,7 @@ export function useRequestManager({ user, refreshLists }: UseRequestManagerOptio
 
       if (!result.success) {
         setRequestSheetError(result.error);
-        setRequestSheetLoading(false);
+        setRequestSheetAction(null);
         return;
       }
 
@@ -190,16 +215,18 @@ export function useRequestManager({ user, refreshLists }: UseRequestManagerOptio
       }
 
       await refreshLists();
-      setRequestSheetLoading(false);
+      setRequestSheetAction(null);
     },
-    [refreshLists, requestSheet.id, user]
+    [refreshLists, requestSheet.id, requestSheetAction, user]
   );
 
   const markRequestAnswered = useCallback(
     async (requestId: string, isHouseholdRequest: boolean) => {
       if (!user) return;
+      const editor = original.current;
+      const editing = () => editor?.id === requestId && editor === original.current;
       setAnsweringRequestId(requestId);
-      setRequestSheetError(null);
+      if (editing()) setRequestSheetError(null);
 
       const result = await api.updateUnifiedRequest(requestId, {
         markAnswered: true,
@@ -207,12 +234,12 @@ export function useRequestManager({ user, refreshLists }: UseRequestManagerOptio
       });
 
       if (!result.success) {
-        setRequestSheetError(result.error);
-        setAnsweringRequestId(null);
+        if (editing()) setRequestSheetError(result.error);
+        setAnsweringRequestId(id => id === requestId ? null : id);
         return;
       }
 
-      if (requestSheet.id === requestId) {
+      if (editing()) {
         setRequestSheet((prev) => ({
           ...prev,
           status: "ANSWERED",
@@ -220,9 +247,9 @@ export function useRequestManager({ user, refreshLists }: UseRequestManagerOptio
       }
 
       await refreshLists();
-      setAnsweringRequestId(null);
+      setAnsweringRequestId(id => id === requestId ? null : id);
     },
-    [refreshLists, requestSheet.id, user]
+    [refreshLists, user]
   );
 
   return {
@@ -232,8 +259,9 @@ export function useRequestManager({ user, refreshLists }: UseRequestManagerOptio
     createRequest,
     isRequestSheetOpen,
     requestSheet,
-    requestSheetLoading,
+    requestSheetAction,
     requestSheetError,
+    openNewRequestSheet,
     openRequestSheet,
     closeRequestSheet,
     handleRequestSheetChange,

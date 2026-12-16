@@ -3,7 +3,15 @@
 // Reused by Prayer Tracker, Journal, and Kids Discipleship APIs.
 // Note: spaceId = household ID (using existing field naming for consistency).
 
+import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
+
+// The account may not have a profile row yet. Serialize its create/join
+// actions before deciding whether a first membership is still needed.
+export async function membershipForSetup(tx: Prisma.TransactionClient, userId: string) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`household-setup:${userId}`}, 0))`;
+  return tx.prayerMember.findFirst({ where: { appwriteUserId: userId }, include: { space: true } });
+}
 
 // Queue this with the writes that change what other household members can see.
 export function bumpSpaceVersion(db: Pick<typeof prisma, "prayerFamilySpace">, spaceId: string) {

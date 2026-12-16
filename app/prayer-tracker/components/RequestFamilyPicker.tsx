@@ -11,6 +11,34 @@ import { filterFamiliesByName, isFamilyArchived } from "../utils";
 const household = { id: "household", familyName: "Our Family" };
 type FamilyOption = Pick<Family, "id" | "familyName">;
 
+// Derive names before filtering so the chosen card stays recognizable when
+// searching for a parent narrows two same-name options to only one.
+function duplicateLabels(families: Family[]) {
+  const normalize = (name: string) => name.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+  const byName = new Map<string, Family[]>();
+  for (const family of families) {
+    if (isFamilyArchived(family)) continue;
+    const name = normalize(family.familyName);
+    const group = byName.get(name);
+    if (group) group.push(family);
+    else byName.set(name, [family]);
+  }
+  const labels = new Map<string, string>();
+  for (const [name, group] of byName) {
+    const matchesHousehold = name === normalize(household.familyName);
+    if (group.length === 1 && !matchesHousehold) continue;
+    if (matchesHousehold) labels.set(household.id, `${household.familyName} · Your household`);
+    const details = group.map(family =>
+      family.parents?.trim() || family.children?.join(", ") || family.categoryTag || "Uncategorized");
+    group.forEach((family, index) => {
+      const detail = details[index];
+      const suffix = details.indexOf(detail) !== details.lastIndexOf(detail) ? ` · Card ${index + 1}` : "";
+      labels.set(family.id, `${family.familyName} · ${detail}${suffix}`);
+    });
+  }
+  return labels;
+}
+
 type RequestFamilyPickerProps = {
   families: Family[];
   value: string;
@@ -26,9 +54,10 @@ export function RequestFamilyPicker({ families, value, onValueChange }: RequestF
   const listId = `${pickerId}-options`;
   const optionId = (id: string) => `${pickerId}-family-${id}`;
 
+  const labels = useMemo(() => duplicateLabels(families), [families]);
   const selected = families.find((family) => family.id === value);
   const familyName = value === household.id ? household.familyName : selected?.familyName ?? "Linked family";
-  const selectedLabel = selected && isFamilyArchived(selected) ? `${familyName} (archived)` : familyName;
+  const selectedLabel = selected && isFamilyArchived(selected) ? `${familyName} (archived)` : labels.get(value) ?? familyName;
 
   const groups = useMemo(() => {
     const categories = new Map<string, FamilyOption[]>();
@@ -93,9 +122,9 @@ export function RequestFamilyPicker({ families, value, onValueChange }: RequestF
           type="button"
           variant="outline"
           aria-label={`Link to family: ${selectedLabel}`}
-          className="w-full justify-between"
+          className="h-auto min-h-11 w-full justify-between whitespace-normal text-left [overflow-wrap:anywhere]"
         >
-          <span className="truncate">{selectedLabel}</span>
+          <span className="min-w-0">{selectedLabel}</span>
           <ChevronDown aria-hidden="true" className="opacity-50" />
         </Button>
       </PopoverTrigger>
@@ -137,7 +166,7 @@ export function RequestFamilyPicker({ families, value, onValueChange }: RequestF
             </Button>
           )}
         </div>
-        <div id={listId} role="listbox" aria-label="Families" className="max-h-64 overflow-y-auto">
+        <div id={listId} role="listbox" aria-label="Families" className="max-h-64 overflow-y-auto overscroll-contain [overflow-wrap:anywhere]">
           {groups.map(({ name, options }) => (
             <div key={options[0] === household ? "household" : `category-${name}`} role="group" aria-label={name}>
               <div aria-hidden="true" className="px-2 py-1.5 text-xs font-semibold text-muted-foreground">{name}</div>
@@ -149,11 +178,11 @@ export function RequestFamilyPicker({ families, value, onValueChange }: RequestF
                   role="option"
                   aria-selected={value === option.id}
                   tabIndex={-1}
-                  className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted ${activeId === option.id ? "bg-muted" : ""}`}
+                  className={`flex min-h-11 w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted ${activeId === option.id ? "bg-muted" : ""}`}
                   onClick={() => choose(option.id)}
                 >
                   <Check aria-hidden="true" className={`h-4 w-4 shrink-0 ${value === option.id ? "" : "invisible"}`} />
-                  {option.familyName}
+                  {labels.get(option.id) ?? option.familyName}
                 </button>
               ))}
             </div>

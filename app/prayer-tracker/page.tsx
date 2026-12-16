@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense, useCallback, useMemo, useState } from "react";
+import { Suspense, useCallback, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/use-auth";
 import { ProtectedView } from "@/components/ProtectedView";
-import { Users, LayoutDashboard, ListChecks, Users2 } from "lucide-react";
+import { LayoutDashboard, ListChecks, Users2 } from "lucide-react";
+import { HouseholdSetup } from "./components/HouseholdSetup";
+import type { UnifiedRequest } from "./types";
 import { RotationCard } from "./components/RotationCard";
 import { FamilySection } from "./components/FamilySection";
 import { RequestsSection } from "./components/RequestsSection";
@@ -23,11 +25,10 @@ import { useRequestManager } from "./hooks/use-request-manager";
 import { useRotationWorkflow } from "./hooks/use-rotation-workflow";
 import { useSpaceSync } from "./hooks/use-space-sync";
 
-function PrayerTrackerContent() {
-  const { user, loading: authLoading } = useAuth();
+function PrayerTrackerContent({ user, loading: authLoading }: Pick<ReturnType<typeof useAuth>, "user" | "loading">) {
   const queryClient = useQueryClient();
 
-  const { spaceName, members, families, requests, refreshAll, session, isCurrentUserSpaceLoaded } =
+  const { spaceName, members, families, requests, showSavedRequest, refreshAll, session, isCurrentUserSpaceLoaded } =
     usePrayerSpace({ user, authLoading });
 
   const refreshLists = useCallback(async () => {
@@ -40,7 +41,6 @@ function PrayerTrackerContent() {
   }, [refreshAll, queryClient, user]);
 
   const familyManager = useFamilyManager({ user, families, refreshLists });
-  const requestManager = useRequestManager({ user, refreshLists });
   const rotationWorkflow = useRotationWorkflow({
     session, members, families, requests, refresh: refreshLists,
   });
@@ -55,6 +55,44 @@ function PrayerTrackerContent() {
   const handleTabChange = useCallback((value: string) => {
     router.push(`/prayer-tracker?tab=${value}`, { scroll: false });
   }, [router]);
+
+  const requestTrigger = useRef<HTMLButtonElement | null>(null);
+  const savedRequest = useRef<UnifiedRequest | null>(null);
+  const requestManager = useRequestManager({
+    user,
+    refreshLists,
+    onFamilyRequestCreated: saved => {
+      showSavedRequest(saved);
+      savedRequest.current = saved;
+      setSelectedFamilyId(saved.familyId ?? null);
+      if (!saved.familyId) handleTabChange("requests");
+    },
+  });
+
+  function addRequest(familyId: string, trigger: HTMLButtonElement) {
+    requestTrigger.current = trigger;
+    savedRequest.current = null;
+    requestManager.openNewRequestSheet(familyId);
+  }
+
+  function editRequest(item: UnifiedRequest, trigger: HTMLButtonElement) {
+    requestTrigger.current = trigger;
+    savedRequest.current = null;
+    requestManager.openRequestSheet(item);
+  }
+
+  function restoreRequestFocus(event: Event) {
+    event.preventDefault();
+    const saved = savedRequest.current;
+    const trigger = requestTrigger.current;
+    // A partner's update can remove the trigger while the sheet is open.
+    const target = saved
+      ? document.getElementById(`family-detail-request-${saved.id}`)
+      : trigger?.isConnected ? trigger : null;
+    (target ?? document.querySelector<HTMLElement>("[data-family-heading]")
+      ?? document.getElementById("family-directory-search")
+      ?? document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]'))?.focus();
+  }
 
   useSpaceSync({
     enabled: Boolean(user) && isCurrentUserSpaceLoaded,
@@ -113,18 +151,7 @@ function PrayerTrackerContent() {
             </div>
           </header>
 
-          <Card>
-            <CardContent className="py-12 text-center">
-              <Users className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-              <h2 className="text-xl font-semibold mb-2">No Household Found</h2>
-              <p className="text-muted-foreground mb-4">
-                Create or join a household from your profile page to begin tracking prayers together.
-              </p>
-              <Button asChild>
-                <Link href="/profile">Go to Profile</Link>
-              </Button>
-            </CardContent>
-          </Card>
+          <HouseholdSetup refresh={refreshLists} />
         </div>
       </ProtectedView>
     );
@@ -136,7 +163,7 @@ function PrayerTrackerContent() {
         <header className="mb-8">
           <div className="flex flex-col gap-4 mb-4 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              <h1 className="text-3xl font-serif font-bold text-foreground mb-2">{spaceName}</h1>
+              <h1 className="text-3xl font-serif font-bold text-foreground mb-2 [overflow-wrap:anywhere]">{spaceName}</h1>
               <p className="text-muted-foreground">Prayer partners: {memberNames}</p>
             </div>
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
@@ -203,7 +230,7 @@ function PrayerTrackerContent() {
                 answeringRequestId={requestManager.answeringRequestId}
                 onNewRequestChange={requestManager.handleNewRequestChange}
                 onCreateRequest={requestManager.createRequest}
-                onEditRequest={requestManager.openRequestSheet}
+                onEditRequest={editRequest}
                 onMarkAnswered={requestManager.markRequestAnswered}
               />
             </TabsContent>
@@ -221,6 +248,7 @@ function PrayerTrackerContent() {
                 onCreateFamily={familyManager.createFamily}
                 onCategoryFilterChange={familyManager.setCategoryFilter}
                 onFamilySearchChange={familyManager.setFamilySearch}
+                onAddRequest={addRequest}
                 onEditFamily={familyManager.openFamilySheet}
                 onViewFamilyDetail={(family) => setSelectedFamilyId(family.id)}
               />
@@ -252,7 +280,7 @@ function PrayerTrackerContent() {
           isOpen={requestManager.isRequestSheetOpen}
           sheetState={requestManager.requestSheet}
           families={families}
-          isLoading={requestManager.requestSheetLoading}
+          pendingAction={requestManager.requestSheetAction}
           error={requestManager.requestSheetError}
           answeringRequestId={requestManager.answeringRequestId}
           onToggleStatus={async (nextStatus) => {
@@ -264,8 +292,9 @@ function PrayerTrackerContent() {
             }
           }}
           onOpenChange={(open: boolean) => {
-            if (!open) requestManager.closeRequestSheet();
+            if (!open && requestManager.requestSheetAction !== "saving") requestManager.closeRequestSheet();
           }}
+          onCloseAutoFocus={restoreRequestFocus}
           onUpdate={requestManager.handleRequestSheetChange}
           onSave={requestManager.saveRequestSheet}
           onMarkAnswered={() => {
@@ -290,7 +319,8 @@ function PrayerTrackerContent() {
           onOpenChange={(open) => {
             if (!open) setSelectedFamilyId(null);
           }}
-          onEditRequest={requestManager.openRequestSheet}
+          onAddRequest={addRequest}
+          onEditRequest={editRequest}
           onMarkAnswered={(requestId) => requestManager.markRequestAnswered(requestId, false)}
         />
       </div>
@@ -299,6 +329,7 @@ function PrayerTrackerContent() {
 }
 
 export default function PrayerTrackerPage() {
+  const { user, loading } = useAuth();
   return (
     <Suspense fallback={
       <Card className="max-w-2xl mx-auto mt-8 mb-8">
@@ -310,7 +341,7 @@ export default function PrayerTrackerPage() {
         </CardContent>
       </Card>
     }>
-      <PrayerTrackerContent />
+      <PrayerTrackerContent key={user?.$id} user={user} loading={loading} />
     </Suspense>
   );
 }
