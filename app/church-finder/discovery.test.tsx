@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ChurchFinderPage from "./page";
 
@@ -26,7 +26,7 @@ const check = vi.fn(async () => Response.json({ exists: false }));
 const submit = vi.fn(async () => Response.json(listing));
 const progress = vi.fn<typeof fetch>();
 const search = vi.fn(async () => Response.json([candidate]));
-const directory = vi.fn(async () => Response.json({ items: [], total: 0 }));
+const directory = vi.fn(async () => Response.json({ items: [], total: 0, page: 1, pageSize: 50 }));
 const field = (name = "Church website") => document.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!;
 const button = (label: string) => [...document.querySelectorAll("button")].find(b => b.textContent === label);
 const click = (label: string) => act(async () => button(label)!.click());
@@ -88,6 +88,259 @@ const stage = (stage: string | null) => Response.json({ ...operation, status: "p
 const advance = (seconds: number) => act(async () => { await vi.advanceTimersByTimeAsync(seconds * 1000); });
 const status = () => host.querySelector('[role="status"]')!;
 const timer = () => host.querySelector('[role="timer"]');
+
+it("distinguishes a failed city search from zero matches and retries the unchanged query", async () => {
+  search.mockRejectedValueOnce(new Error("Private diagnostic")).mockResolvedValueOnce(Response.json([]));
+  await type("Harbor", "City name");
+  await type("North", "State name");
+  await type(next);
+  await click("Search");
+  await vi.waitFor(() => expect(button("Retry")).toBeDefined());
+  expect(host.textContent).toContain("We couldn’t search for churches in Harbor.");
+  expect(host.textContent).not.toContain("Private diagnostic");
+  expect(host.textContent).not.toContain("No churches found in Harbor.");
+  await click("Retry");
+  await vi.waitFor(() => expect(button("Try another city")).toBeDefined());
+  expect(status().textContent).toContain("No churches found in Harbor.");
+  expect(button("Search")?.getAttribute("aria-describedby")).toBe("church-city-empty");
+  expect(button("Retry")).toBeUndefined();
+  const calls = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).startsWith("/api/churches/search?"));
+  expect(calls.map(([url]) => url)).toEqual(Array(2).fill("/api/churches/search?city=Harbor&state=North"));
+  await click("Try another city");
+  expect(document.activeElement).toBe(field("City name"));
+  expect(field("State name").value).toBe("North");
+  expect(field().value).toBe(next);
+  await type("Valley", "City name");
+  expect(button("Try another city")).toBeUndefined();
+});
+
+it("reports offline city requests and retries in place instead of waiting for reconnection", async () => {
+  search.mockRejectedValue(new Error("Offline"));
+  onlineManager.setOnline(false);
+  try {
+    await type("Harbor", "City name");
+    await click("Search");
+    await vi.waitFor(() => expect(button("Retry")).toBeDefined());
+    await click("Retry");
+    await vi.waitFor(() => expect(search).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(button("Retry")).toBeDefined());
+    expect(field("City name").value).toBe("Harbor");
+    expect(host.textContent).toContain("We couldn’t search for churches in Harbor.");
+  } finally {
+    onlineManager.setOnline(true);
+  }
+});
+
+it("keeps missing and invalid websites as candidates and validates manual input without losing the search", async () => {
+  const unusable = [null, "unknown", "bad host.example", "bad%20host.example", "ftp://grace.example"];
+  search.mockResolvedValueOnce(Response.json(unusable.map((website, i) => ({
+    ...candidate, id: String(i), name: "Chapel " + i, website,
+  }))));
+  await type("Harbor", "City name");
+  await type("North", "State name");
+  await click("Search");
+  await vi.waitFor(() => expect(button("Add website")).toBeDefined());
+  expect(host.textContent).toContain("Found 5 results");
+  expect(host.textContent).toContain("No website listed. Add the website if you know it.");
+  expect(host.querySelectorAll("li a")).toHaveLength(0);
+  await type("unknown");
+  await click("Add website");
+  expect(document.activeElement).toBe(field());
+  expect(field().value).toBe("unknown");
+  for (const value of ["unknown", "https://", "bad host.example", "bad%20host.example"]) {
+    await type(value);
+    await click("Evaluate & add");
+    expect(field().getAttribute("aria-invalid")).toBe("true");
+    expect(field().getAttribute("aria-describedby")).toBe("church-website-error");
+    expect(host.textContent).toContain("Enter a valid website, such as grace.example.");
+    expect(field().value).toBe(value);
+  }
+  expect(check).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+  check.mockResolvedValueOnce(Response.json(found));
+  await type("église.example:8443/our beliefs");
+  await click("Evaluate & add");
+  expect(button("View existing church")).toBeDefined();
+  expect(field().getAttribute("aria-invalid")).toBe("false");
+  expect(field("City name").value).toBe("Harbor");
+  expect(field("State name").value).toBe("North");
+  expect(host.textContent).toContain("Selected church");
+  expect(host.textContent).toContain("Found 5 results");
+  expect(search).toHaveBeenCalledOnce();
+});
+
+it("labels a stale city refresh across reload and clears only that error on successful retry", async () => {
+  search.mockResolvedValueOnce(Response.json([candidate])).mockResolvedValueOnce(new Response(null, { status: 502 }));
+  await type("Harbor", "City name");
+  await click("Search");
+  await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
+  await click("Search");
+  await vi.waitFor(() => expect(button("Retry")).toBeDefined());
+  visit++;
+  await render();
+  await click("Resume draft");
+  expect(host.textContent).toContain("Showing the previous list.");
+  expect(button("Evaluate")).toBeDefined();
+  await type("invalid");
+  await click("Evaluate & add");
+  await click("Retry");
+  await vi.waitFor(() => expect(button("Search")).toBeDefined());
+  expect(host.textContent).not.toContain("Showing the previous list.");
+  expect(field().getAttribute("aria-invalid")).toBe("true");
+  expect(field().value).toBe("invalid");
+});
+
+it("keeps candidate nine’s retry next to its own action across another selection, a reload and an uncertain reply", async () => {
+  const candidates = Array.from({ length: 10 }, (_, i) => ({
+    ...candidate, id: String(i), name: `Chapel ${i + 1}`, website: `https://site${i + 1}.example/`,
+  }));
+  candidates[0].website = candidates[8].website + "other";
+  search.mockResolvedValueOnce(Response.json(candidates));
+  await click("Add a church to our directory");
+  await type("Harbor", "City name");
+  await click("Search");
+  await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
+  const row = (n: number) => [...host.querySelectorAll("li")].find(el => el.textContent?.startsWith("Chapel " + n))!;
+  const action = (n: number) => row(n).querySelector("button")!;
+  const press = (button: HTMLButtonElement) => act(async () => { button.focus(); button.click(); });
+  const blocked = Promise.withResolvers<Response>();
+  const scrollNinth = vi.fn();
+  const scrollTenth = vi.fn();
+  row(9).scrollIntoView = scrollNinth;
+  row(10).scrollIntoView = scrollTenth;
+  vi.spyOn(row(9), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 650, 300, 200));
+  vi.spyOn(row(10), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 650, 300, 200));
+  submit.mockResolvedValueOnce(acceptance()).mockRejectedValueOnce(new Error("Lost reply"));
+  progress.mockReturnValueOnce(blocked.promise);
+  const ninth = action(9);
+  await press(ninth);
+  expect(document.activeElement).toBe(ninth);
+  await press(action(10));
+  expect(action(10).textContent).toBe("Try again");
+  expect(scrollTenth).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+  await act(async () => blocked.resolve(Response.json({ ...operation, status: "failed" })));
+  expect(scrollNinth).not.toHaveBeenCalled();
+  expect(scrollTenth).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(action(10));
+  expect(action(9)).toBe(ninth);
+  expect(ninth.textContent).toBe("Try again");
+  expect(action(1).textContent).toBe("Evaluate");
+  expect(row(9).querySelector('[role="alert"], [aria-live]')).toBeNull();
+  expect(status().textContent?.match(/site9\.example/g)).toHaveLength(1);
+  const error = document.getElementById(ninth.getAttribute("aria-describedby")!)!;
+  expect(row(9).contains(error)).toBe(true);
+  expect(error.textContent).toContain("We couldn’t check site9.example.");
+  await type(next);
+  visit++;
+  await render();
+  await click("Resume draft");
+  const retry = action(9);
+  expect(retry.textContent).toBe("Try again");
+  check.mockResolvedValueOnce(Response.json(found));
+  await press(retry);
+  expect(document.activeElement).toBe(retry);
+  expect(action(9)).toBe(retry);
+  expect(retry.textContent).toBe("Show result");
+  expect(retry.hasAttribute("aria-describedby")).toBe(false);
+  expect(action(10).textContent).toBe("Try again");
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(field().value).toBe(next);
+  expect(field("City name").value).toBe("Harbor");
+  const dismiss = row(10).querySelectorAll("button")[1];
+  expect(dismiss.textContent).toBe("Dismiss");
+  await press(dismiss);
+  expect(action(10).textContent).toBe("Evaluate");
+  expect(document.activeElement).toBe(action(10));
+  expect(action(9).textContent).toBe("Show result");
+});
+
+it("reveals the focused candidate’s new error once without scrolling after edits or draft restoration", async () => {
+  search.mockResolvedValueOnce(Response.json(Array.from({ length: 9 }, (_, index) => ({
+    ...candidate, id: String(index), website: `https://chapel${index + 1}.example/`,
+  }))));
+  await click("Add a church to our directory");
+  await type("Harbor", "City name");
+  await click("Search");
+  await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
+  const ninth = [...host.querySelectorAll<HTMLButtonElement>("li button")].at(-1)!;
+  vi.spyOn(ninth.closest("li")!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -65, 300, 200));
+  const revealed = vi.fn();
+  const original = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = revealed;
+  try {
+    submit.mockResolvedValueOnce(acceptance());
+    progress.mockResolvedValueOnce(Response.json({ ...operation, status: "failed" }));
+    const focus = vi.spyOn(ninth, "focus");
+    await act(async () => { ninth.click(); });
+    expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+    expect(document.activeElement).toBe(ninth);
+    expect(revealed).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+    expect(revealed.mock.contexts[0]).toBe(ninth.closest("li"));
+    await type(next);
+    visit++;
+    await render();
+    await click("Resume draft");
+    expect(revealed).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(field());
+  } finally {
+    HTMLElement.prototype.scrollIntoView = original;
+  }
+});
+
+it("does not pull a reader back after scrolling away from a still-focused candidate", async () => {
+  await type("Harbor", "City name");
+  await click("Search");
+  await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
+  const action = button("Evaluate")!;
+  const row = action.closest("li")!;
+  const delayed = Promise.withResolvers<Response>();
+  submit.mockResolvedValueOnce(acceptance());
+  progress.mockReturnValueOnce(delayed.promise);
+  await click("Evaluate");
+  expect(document.activeElement).toBe(action);
+  row.scrollIntoView = vi.fn();
+  vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 1850, 300, 200));
+  await act(async () => delayed.resolve(Response.json({ ...operation, status: "failed" })));
+  expect(action.textContent).toBe("Try again");
+  expect(row.scrollIntoView).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(action);
+});
+
+it("clears only an exact failed website when a refreshed city result confirms its listing", async () => {
+  const sites = [candidate, { ...candidate, id: "second", name: "Meadow", website: next }];
+  search.mockImplementation(async () => Response.json(sites));
+  await type("Harbor", "City name");
+  await click("Search");
+  await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
+  submit.mockRejectedValue(new Error("Lost reply"));
+  await click("Evaluate");
+  await click("Evaluate");
+  await type("newer.example");
+  check.mockResolvedValueOnce(Response.json(found)).mockResolvedValueOnce(Response.json({ exists: false }));
+  await click("Search");
+  await vi.waitFor(() => expect(button("View existing church")).toBeDefined());
+  expect(document.getElementById("church-error-grace.example")).toBeNull();
+  expect(document.getElementById("church-error-meadow.example")).not.toBeNull();
+  expect(field().value).toBe("newer.example");
+  expect(submit).toHaveBeenCalledTimes(2);
+});
+
+it("does not let an older city refresh replace a newer evaluation failure", async () => {
+  await type("Harbor", "City name");
+  await click("Search");
+  await vi.waitFor(() => expect(button("Evaluate")).toBeDefined());
+  const delayed = Promise.withResolvers<Response>();
+  search.mockReturnValueOnce(delayed.promise);
+  await click("Search");
+  submit.mockResolvedValueOnce(acceptance());
+  progress.mockResolvedValueOnce(Response.json({ ...operation, status: "failed" }));
+  await click("Evaluate");
+  check.mockResolvedValueOnce(Response.json(found));
+  await act(async () => delayed.resolve(Response.json([candidate])));
+  await vi.waitFor(() => expect(button("Search")).toBeDefined());
+  expect(document.getElementById("church-retry-grace.example")).not.toBeNull();
+  expect(button("View existing church")).toBeUndefined();
+});
 
 it.each(["city", "website"])("keeps one server-reported check and a separate clock from the %s form", async path => {
   const toggle = "Add a church to our directory";

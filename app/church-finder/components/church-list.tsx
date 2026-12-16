@@ -122,15 +122,8 @@ export function ChurchList({ items, page, pageSize, total, loading, onPageChange
         <div className="space-y-4">
           {paginationControls}
           <div className="grid gap-3 md:grid-cols-2">
-            {items.length === 0 && !loading ? (
-              <Card>
-                <CardHeader>
-                  <CardTitle>No churches found</CardTitle>
-                  <CardDescription>Try adjusting your filters or search criteria.</CardDescription>
-                </CardHeader>
-              </Card>
-            ) : (
-              items.map((church) => {
+            {items.map(
+              (church) => {
                 const status = church.status ?? "limited_information";
                 const displayKey: keyof typeof STATUS_STYLES = church.confessionAdopted ? "confessional" : status;
                 const displayLabel = church.confessionAdopted
@@ -282,7 +275,7 @@ export function ChurchList({ items, page, pageSize, total, loading, onPageChange
                     </CardContent>
                   </Card>
                 );
-              })
+              }
             )}
           </div>
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.11.1 — December 16, 2026
+
+- Church Finder now distinguishes failed searches from empty results and marks older results when a refresh fails. Retry a church check beside the listing without losing your place or your draft. [#216](https://github.com/Jegama/calvinist-parrot/pull/216)
+
 ## 4.11.0 — December 16, 2026
 
 - Follow a Church Finder check as it reads the website, reviews beliefs and saves the listing. Return in the same tab to see the result without losing a newer draft. [#215](https://github.com/Jegama/calvinist-parrot/pull/215)

@@ -13,7 +13,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AlertTriangle, CheckCircle2, Info } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import type { ChurchDetail } from "@/types/church";
-import { normalizeChurchWebsite } from "@/lib/church-evaluation/website";
+import { discoveryWebsite } from "@/lib/church-evaluation/website";
 import { createChurch } from "../api";
 import { useChurchDiscovery, type Submission } from "../use-church-discovery";
 import { ChurchObservation } from "./church-observation";
@@ -71,6 +71,27 @@ function actionLabel(item?: Submission) {
   if (!item || item.status === "retry" || item.status === "failed") return null;
   if (item.churchId) return "Show result";
   return item.status === "offline" ? "View status" : "View progress";
+}
+
+function CandidateError({ item }: { item: Submission }) {
+  useLayoutEffect(() => {
+    const action = document.getElementById("church-retry-" + item.domain);
+    if (!action || document.activeElement !== action) return;
+    const row = action.closest("li");
+    if (!row) return;
+    // Inserting the message can push Retry past the edge. Leave the reader
+    // alone if they already scrolled away while the check was running.
+    const bounds = row.getBoundingClientRect();
+    if (bounds.bottom > 0 && bounds.top < window.innerHeight) {
+      row.scrollIntoView({ block: "nearest" });
+    }
+  }, [item.domain]);
+
+  return (
+    <p id={"church-error-" + item.domain} className="mt-2 font-medium">
+      {item.status === "offline" ? statusMessage(item) : `We couldn’t check ${item.domain}.`}
+    </p>
+  );
 }
 
 export function ChurchDiscoveryPanel(props: ChurchDiscoveryPanelProps) {
@@ -168,14 +189,25 @@ function DiscoveryForm({
   const { data, resume, storageError } = discovery;
   const [invalidWebsite, setInvalidWebsite] = useState(false);
   const websiteInput = useRef<HTMLInputElement>(null);
+  const cityInput = useRef<HTMLInputElement>(null);
   const resumeButton = useRef<HTMLButtonElement>(null);
   const focusForm = useRef(false);
   const focusDomain = useRef<string | null>(null);
   const direct = submissionFor(data.website);
+  const searchFailed = data.searchOutcome === "failed";
+  const emptyMessage = data.searchOutcome === "empty" && !discovery.searching
+    ? `No churches found in ${data.city.trim()}.` : null;
+  const inlineErrors = new Map<string, Submission>();
+  for (const item of data.submissions) {
+    if (resume || !item.candidateId || !["retry", "failed", "offline"].includes(item.status)) continue;
+    if (data.results.some(result => result.id === item.candidateId && result.website === item.website && !result.churchId)) {
+      inlineErrors.set(item.candidateId, item);
+    }
+  }
 
   function submissionFor(website: string, knownId?: string) {
     if (knownId) return data.submissions.find(item => item.churchId === knownId);
-    const site = normalizeChurchWebsite(website);
+    const site = discoveryWebsite(website);
     // Legacy listings can share a host. Only in-flight work is shared by
     // domain. A different URL needs its own exact listing lookup.
     if (!site) return;
@@ -183,7 +215,7 @@ function DiscoveryForm({
   }
 
   function evaluate(website: string, selectedId?: string, knownId?: string) {
-    const site = normalizeChurchWebsite(website);
+    const site = discoveryWebsite(website);
     if (!site) {
       setInvalidWebsite(true);
       websiteInput.current?.focus();
@@ -192,10 +224,12 @@ function DiscoveryForm({
     const previous = submissionFor(website, knownId);
     if (previous && actionLabel(previous)) {
       if (selectedId) discovery.select(selectedId);
-      document.getElementById("church-check-" + previous.domain)?.focus();
+      const inline = document.getElementById("church-retry-" + previous.domain);
+      (inline ?? document.getElementById("church-check-" + previous.domain))?.focus();
       return;
     }
-    focusDomain.current = site.domain;
+    // A candidate can be many screens below the shared progress card.
+    if (!selectedId) focusDomain.current = site.domain;
     discovery.evaluate(website, selectedId);
   }
 
@@ -344,7 +378,7 @@ function DiscoveryForm({
           </div>
           {invalidWebsite && (
             <p id="church-website-error" role="alert" className="text-sm font-medium">
-              Enter a valid church website.
+              Enter a valid website, such as grace.example.
             </p>
           )}
           <p className="text-xs text-muted-foreground">
@@ -370,6 +404,7 @@ function DiscoveryForm({
           </p>
           <div className="grid gap-3 md:grid-cols-[2fr_1fr_auto]">
             <Input
+              ref={cityInput}
               value={data.city}
               onChange={(event) => discovery.editLocation({ city: event.target.value })}
               placeholder="City (e.g., Houston)"
@@ -383,14 +418,33 @@ function DiscoveryForm({
             />
             <Button
               type="button"
-              onClick={discovery.search}
+              onClick={() => { if (!discovery.searching) discovery.search(); }}
               className="min-h-11"
-              disabled={discovery.searching}
+              disabled={!data.city.trim()}
+              aria-disabled={discovery.searching}
+              aria-describedby={searchFailed ? "church-city-error" : emptyMessage ? "church-city-empty" : undefined}
             >
-              {discovery.searching ? <Spinner /> : "Search"}
+              {discovery.searching ? "Searching…" : searchFailed ? "Retry" : "Search"}
             </Button>
           </div>
-          {discovery.searchError ? <p role="alert" className="text-sm font-medium">{discovery.searchError}</p> : null}
+          {searchFailed && (
+            <p id="church-city-error" role="alert" className="text-sm font-medium [overflow-wrap:anywhere]">
+              {data.results.length
+                ? "We couldn’t refresh these results. Showing the previous list."
+                : `We couldn’t search for churches in ${data.city.trim()}.`}
+            </p>
+          )}
+          {emptyMessage && (
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <p id="church-city-empty" className="min-w-0 [overflow-wrap:anywhere]">{emptyMessage}</p>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => {
+                cityInput.current?.focus();
+                cityInput.current?.select();
+              }}>
+                Try another city
+              </Button>
+            </div>
+          )}
           {data.results.length > 0 ? (
             <div className="rounded-md border border-border bg-muted/30 p-3 text-sm shadow-xs">
               <p className="mb-3 font-semibold text-foreground">
@@ -398,9 +452,38 @@ function DiscoveryForm({
               </p>
               <ul className="space-y-3">
                 {data.results.some(item => item.churchId) && <ChurchObservation step="results_viewed" />}
-                {data.results.map((result) => (
-                  <li key={result.id} className="rounded-md border border-border bg-card shadow-xs p-3 space-y-2">
-                    <div className="flex flex-col items-start justify-between gap-3 sm:flex-row">
+                {data.results.map((result) => {
+                  const error = inlineErrors.get(result.id);
+                  const previous = result.website ? submissionFor(result.website, result.churchId) : undefined;
+                  let label = actionLabel(previous) ?? (result.churchId ? "View" : "Evaluate");
+                  if (!result.website) label = "Add website";
+                  if (error) label = error.status === "offline" ? "Check again" : "Try again";
+
+                  function activate(trigger: HTMLButtonElement) {
+                    // Safari can leave a tapped button unfocused. Claim focus at
+                    // the user action, never when a delayed reply arrives.
+                    if (result.website && !result.churchId && (error || !actionLabel(previous))) {
+                      trigger.focus({ preventScroll: true });
+                    }
+                    if (!result.website) {
+                      discovery.select(result.id);
+                      websiteInput.current?.focus();
+                    } else if (error) {
+                      discovery.select(result.id);
+                      discovery.retry(error);
+                    } else if (result.churchId && !previous) {
+                      discovery.select(result.id);
+                      onChurchView(result.churchId, trigger);
+                    } else {
+                      evaluate(result.website, result.id, result.churchId);
+                    }
+                  }
+
+                  return (
+                    <li
+                      key={result.id}
+                      className="flex scroll-mt-[calc(var(--app-header-height)+0.5rem)] scroll-mb-2 flex-col items-start justify-between gap-3 rounded-md border border-border bg-card p-3 shadow-xs sm:flex-row"
+                    >
                       <div className="w-full min-w-0 flex-1 [overflow-wrap:anywhere]">
                         <p className="font-medium text-foreground">{result.name}</p>
                         {data.selectedId === result.id && <p className="text-xs font-medium">Selected church</p>}
@@ -410,33 +493,43 @@ function DiscoveryForm({
                         {result.displayName && (
                           <p className="text-xs text-muted-foreground mt-1 truncate">{result.displayName}</p>
                         )}
-                        <a
-                          href={result.website}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-xs underline underline-offset-2 mt-1 inline-block"
-                        >
-                          {result.website}
-                        </a>
+                        {result.website ? (
+                          <a
+                            href={result.website}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-xs underline underline-offset-2 mt-1 inline-block"
+                          >
+                            {result.website}
+                          </a>
+                        ) : (
+                          <p className="mt-1">No website listed. Add the website if you know it.</p>
+                        )}
+                        {error && <CandidateError item={error} />}
                       </div>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="min-h-11 w-full shrink-0 sm:w-auto"
-                        onClick={event => {
-                          if (result.churchId && !submissionFor(result.website, result.churchId)) {
-                            discovery.select(result.id);
-                            onChurchView(result.churchId, event.currentTarget);
-                          } else {
-                            evaluate(result.website, result.id, result.churchId);
-                          }
-                        }}
-                      >
-                        {actionLabel(submissionFor(result.website, result.churchId)) ?? (result.churchId ? "View" : "Evaluate")}
-                      </Button>
-                    </div>
-                  </li>
-                ))}
+                      <div className="flex w-full shrink-0 flex-wrap gap-2 sm:w-auto">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          id={error ? "church-retry-" + error.domain : undefined}
+                          aria-describedby={error ? "church-error-" + error.domain : undefined}
+                          className="min-h-11 flex-1"
+                          onClick={event => activate(event.currentTarget)}
+                        >
+                          {label}
+                        </Button>
+                        {error && error.status !== "offline" && (
+                          <Button type="button" className="min-h-11" variant="ghost" onClick={() => {
+                            document.getElementById("church-retry-" + error.domain)?.focus();
+                            discovery.dismiss(error);
+                          }}>
+                            Dismiss
+                          </Button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           ) : null}
@@ -561,6 +654,7 @@ function DiscoveryForm({
         </p>
       )}
       <div role="status" aria-live="polite" aria-atomic="false" className="sr-only">
+        {!resume && emptyMessage && <p>{emptyMessage}</p>}
         {data.submissions.map(item => (
           <p key={item.domain} id={"church-status-" + item.domain} aria-atomic="true">
             {item.status !== "saved" && item.domain + ". "}{statusMessage(item)}
@@ -575,7 +669,9 @@ function DiscoveryForm({
             role="group"
             aria-labelledby={"church-status-" + item.domain}
             tabIndex={-1}
-            className="flex flex-wrap items-center gap-3 rounded-lg border bg-card p-4 text-sm text-foreground scroll-mt-24"
+            className={`flex flex-wrap items-center gap-3 rounded-lg border bg-card p-4 text-sm text-foreground scroll-mt-24 ${
+              item.candidateId && inlineErrors.get(item.candidateId) === item ? "lg:hidden [[data-state=open]_&]:hidden" : ""
+            }`}
           >
             <div className="min-w-0 grow [overflow-wrap:anywhere]">
               {item.status !== "saved" && (
@@ -601,7 +697,7 @@ function DiscoveryForm({
               </Button>
             )}
             {(item.status === "offline" || item.status === "retry" || item.status === "failed") && (
-              <Button type="button" className="min-h-11" onClick={() => {
+              <Button type="button" className="min-h-11" aria-describedby={"church-status-" + item.domain} onClick={() => {
                 focusDomain.current = item.domain;
                 discovery.retry(item);
               }}>

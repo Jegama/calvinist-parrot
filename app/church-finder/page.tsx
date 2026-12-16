@@ -32,15 +32,6 @@ const DEFAULT_FILTERS: ChurchFilters = {
   status: "exclude_red_flag_and_limited", // Exclude non-endorsed and limited info churches by default
 };
 
-// Reset filters maintains the default exclusion of red_flag and limited info churches
-const RESET_FILTERS: ChurchFilters = {
-  state: null,
-  city: null,
-  denomination: null,
-  confessional: null,
-  status: "exclude_red_flag_and_limited",
-};
-
 // Dialog navigation stays in this history entry, including its anonymous view ID.
 function setChurchInUrl(id: string | null) {
   const url = new URL(window.location.href);
@@ -137,6 +128,10 @@ function ChurchFinderClient() {
   const churchQuery = useQuery({
     queryKey: churchQueryKey,
     queryFn: () => fetchChurches({ ...filters, pageSize: SERVER_PAGE_SIZE }, { fetchAll: true }),
+    // Surface offline reads instead of leaving the directory paused on loading.
+    networkMode: "always",
+    refetchOnReconnect: true,
+    retry: false,
   });
 
   const metaQuery = useQuery({
@@ -182,20 +177,9 @@ function ChurchFinderClient() {
   );
 
   const handleResetFilters = useCallback(() => {
-    setFilters((prev) => {
-      if (
-        prev.state === RESET_FILTERS.state &&
-        prev.city === RESET_FILTERS.city &&
-        prev.denomination === RESET_FILTERS.denomination &&
-        prev.confessional === RESET_FILTERS.confessional &&
-        prev.status === RESET_FILTERS.status
-      ) {
-        return prev;
-      }
-      return { ...RESET_FILTERS };
-    });
+    setFilters(DEFAULT_FILTERS);
     setListPage(1);
-  }, [setListPage]);
+  }, []);
 
   const handlePageChange = useCallback(
     (page: number) => {
@@ -244,9 +228,30 @@ function ChurchFinderClient() {
   }, [selectedChurchId, detailQuery.isError]);
 
   const churches = churchQuery.data?.items ?? EMPTY_CHURCHES;
-  const total = churchQuery.data?.total ?? churches.length;
+  const hasResults = churches.length > 0;
+  const hasFilters = Boolean(filters.city || filters.state || filters.denomination || filters.confessional ||
+    filters.status !== DEFAULT_FILTERS.status);
+  const empty = churchQuery.isSuccess && !churchQuery.isFetching && !hasResults;
+  let notice = "";
+  if (churchQuery.isFetching) {
+    notice = hasResults ? "Refreshing churches…" : viewMode === "map" ? "Loading map data…" : "Loading churches…";
+  } else if (churchQuery.isLoadingError) {
+    notice = "We couldn’t load churches.";
+  } else if (churchQuery.isRefetchError) {
+    notice = "We couldn’t refresh these results.";
+    if (hasResults) notice += viewMode === "map" ? " Showing the previous map." : " Showing the previous list.";
+  } else if (empty) {
+    // Even the default status excludes some listings. A filtered zero alone
+    // cannot tell us that the entire directory is empty.
+    if (!hasFilters && metaQuery.isSuccess && metaQuery.data.totals?.overall === 0) {
+      notice = "There are no churches in the directory yet.";
+    } else {
+      notice = "No churches match your filters.";
+      if (!hasFilters) notice += " Try a different church status.";
+    }
+  }
 
-  const totalPages = Math.max(1, Math.ceil(Math.max(total, churches.length) / CLIENT_PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(churches.length / CLIENT_PAGE_SIZE));
   const listPage = Math.min(requestedPage, totalPages);
   const paginatedChurches = useMemo(() => {
     if (!churches.length) return [];
@@ -320,29 +325,40 @@ function ChurchFinderClient() {
             </Collapsible>
           </div>
 
-          {viewMode === "list" ? (
-            churchQuery.isPending ? (
-              <div className="rounded-lg border border-border bg-card shadow-xs p-6 text-center text-sm text-muted-foreground">
-                Loading churches…
-              </div>
-            ) : (
+          <div className={notice ? "flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card p-4 text-sm text-card-foreground" : "sr-only"}>
+            <p id="church-directory-notice" aria-live="polite" aria-atomic="true">{notice}</p>
+            {churchQuery.isError && (
+              <Button
+                type="button"
+                className="min-h-11"
+                aria-describedby="church-directory-notice"
+                disabled={churchQuery.isFetching}
+                onClick={() => void churchQuery.refetch()}
+              >
+                Retry
+              </Button>
+            )}
+            {empty && hasFilters && (
+              <Button type="button" className="min-h-11" variant="outline" onClick={handleResetFilters}>
+                Reset filters
+              </Button>
+            )}
+          </div>
+          {hasResults && (
+            viewMode === "list" ? (
               <ChurchList
                 showingResults={!detailOpen}
                 items={paginatedChurches}
                 page={listPage}
                 pageSize={CLIENT_PAGE_SIZE}
-                total={total}
+                total={churches.length}
                 loading={churchQuery.isFetching}
                 onPageChange={handlePageChange}
                 onSelect={handleSelect}
               />
+            ) : (
+              <ChurchMap showingResults={!detailOpen} churches={churches} onSelect={handleSelect} height={mapHeight} />
             )
-          ) : churchQuery.isPending ? (
-            <div className="rounded-lg border border-border bg-card shadow-xs p-6 text-center text-sm text-muted-foreground">
-              Loading map data…
-            </div>
-          ) : (
-            <ChurchMap showingResults={!detailOpen} churches={churches} onSelect={handleSelect} height={mapHeight} />
           )}
         </div>
 

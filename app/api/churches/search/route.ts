@@ -1,27 +1,29 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
+import { discoveryWebsite } from "@/lib/church-evaluation/website";
 
-type NominatimResponse = Array<{
-  place_id: number | string;
-  display_name?: string;
-  lat?: string;
-  lon?: string;
-  name?: string;
-  osm_type?: string;
-  osm_id?: number;
-  address?: {
-    city?: string;
-    town?: string;
-    village?: string;
-    state?: string;
-    country?: string;
-    church?: string;
-    place?: string;
-  };
-  extratags?: {
-    website?: string;
-    "contact:website"?: string;
-  };
-}>;
+const searchResults = z.array(z.object({
+  place_id: z.union([z.number(), z.string().trim().min(1)]),
+  display_name: z.string().nullish(),
+  lat: z.string().nullish(),
+  lon: z.string().nullish(),
+  name: z.string().nullish(),
+  osm_type: z.string().optional(),
+  osm_id: z.number().optional(),
+  address: z.object({
+    city: z.string().optional(),
+    town: z.string().optional(),
+    village: z.string().optional(),
+    state: z.string().optional(),
+    country: z.string().optional(),
+    church: z.string().optional(),
+    place: z.string().optional(),
+  }).nullish(),
+  extratags: z.object({
+    website: z.string().trim().nullish().catch(null),
+    "contact:website": z.string().trim().nullish().catch(null),
+  }).nullish().catch(null),
+}));
 
 const USER_AGENT =
   process.env.NOMINATIM_USER_AGENT ?? "CalvinistParrotChurchFinder/1.0 (contact@calvinistparrot.local)";
@@ -53,37 +55,33 @@ export async function GET(request: Request) {
       headers: { "User-Agent": USER_AGENT },
     });
 
-    if (!response.ok) {
+    const parsed = response.ok ? searchResults.safeParse(await response.json()) : null;
+    if (!parsed?.success) {
       return NextResponse.json({ error: "Search service unavailable" }, { status: 502 });
     }
 
-    const data = (await response.json()) as NominatimResponse;
+    const results = parsed.data.map((item) => {
+      const latitude = Number.parseFloat(item.lat ?? "");
+      const longitude = Number.parseFloat(item.lon ?? "");
+      const website = [item.extratags?.website, item.extratags?.["contact:website"]]
+        .find(value => value && discoveryWebsite(value)) ?? null;
 
-    const results = Array.isArray(data)
-      ? data.map((item) => {
-          const latitude = item.lat ? Number.parseFloat(item.lat) : null;
-          const longitude = item.lon ? Number.parseFloat(item.lon) : null;
-          
-          // Extract website from extratags
-          const website = item.extratags?.website || item.extratags?.["contact:website"] || null;
-          
-          return {
-            id: String(item.place_id),
-            name: item.name ?? item.address?.church ?? item.address?.place ?? item.display_name ?? "Unknown",
-            displayName: item.display_name ?? null,
-            latitude: Number.isFinite(latitude ?? NaN) ? (latitude as number) : null,
-            longitude: Number.isFinite(longitude ?? NaN) ? (longitude as number) : null,
-            address: {
-              city: item.address?.city || item.address?.town || item.address?.village,
-              state: item.address?.state,
-              country: item.address?.country,
-            },
-            website,
-            osmType: item.osm_type,
-            osmId: item.osm_id,
-          };
-        })
-      : [];
+      return {
+        id: String(item.place_id),
+        name: item.name ?? item.address?.church ?? item.address?.place ?? item.display_name ?? "Unknown",
+        displayName: item.display_name ?? null,
+        latitude: Number.isFinite(latitude) ? latitude : null,
+        longitude: Number.isFinite(longitude) ? longitude : null,
+        address: {
+          city: item.address?.city || item.address?.town || item.address?.village,
+          state: item.address?.state,
+          country: item.address?.country,
+        },
+        website,
+        osmType: item.osm_type,
+        osmId: item.osm_id,
+      };
+    });
 
     return NextResponse.json(results);
   } catch (error) {
