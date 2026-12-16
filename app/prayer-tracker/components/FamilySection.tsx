@@ -76,6 +76,7 @@ type FamilySectionProps = {
   onFamilySearchChange: (value: string) => void;
   onEditFamily: (family: Family) => void;
   onViewFamilyDetail: (family: Family) => void;
+  onAddRequest: (familyId: string, trigger: HTMLButtonElement) => void;
 };
 
 export function FamilySection({
@@ -92,6 +93,7 @@ export function FamilySection({
   onFamilySearchChange,
   onEditFamily,
   onViewFamilyDetail,
+  onAddRequest,
 }: FamilySectionProps) {
   const search = useRef<HTMLInputElement>(null);
   const [adding, setAdding] = useState(false);
@@ -202,6 +204,7 @@ export function FamilySection({
               <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 ref={search}
+                id="family-directory-search"
                 type="search"
                 className="h-11 pl-10"
                 placeholder="Search by name"
@@ -369,6 +372,13 @@ export function FamilySection({
                         </p>
                       )}
                     </div>
+                    {!isArchived && (
+                      <Button type="button" variant="outline" className="relative z-10 mt-3 h-auto min-h-11 whitespace-normal"
+                        aria-label={`Add a request for ${family.familyName}`} aria-haspopup="dialog"
+                        onClick={event => onAddRequest(family.id, event.currentTarget)}>
+                        Add a request
+                      </Button>
+                    )}
                   </div>
                 );
               })}

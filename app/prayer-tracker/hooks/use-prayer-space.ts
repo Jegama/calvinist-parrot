@@ -30,6 +30,11 @@ export function usePrayerSpace({ user, authLoading }: UsePrayerSpaceOptions) {
     setSpaceLoadState({ userId, ready: true });
   }, []);
 
+  const showSavedRequest = useCallback((request: UnifiedRequest) => {
+    // Keep the confirmed write visible even if the subsequent list read fails.
+    setRequests(current => current.some(item => item.id === request.id) ? current : [request, ...current]);
+  }, []);
+
   const refreshAll = useCallback(
     async (options?: { silent?: boolean }) => {
       if (!user || user.$id !== initializedForUser.current) return false;
@@ -100,6 +105,7 @@ export function usePrayerSpace({ user, authLoading }: UsePrayerSpaceOptions) {
     members,
     families,
     requests,
+    showSavedRequest,
     refreshAll,
     session,
     isCurrentUserSpaceLoaded,

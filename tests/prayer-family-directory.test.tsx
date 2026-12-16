@@ -111,6 +111,7 @@ function Directory({ families }: { families: Family[] }) {
       onFamilySearchChange={manager.setFamilySearch}
       onEditFamily={manager.openFamilySheet}
       onViewFamilyDetail={() => {}}
+      onAddRequest={() => {}}
     />
   </>;
 }
@@ -155,7 +156,7 @@ it("keeps the new visible card on resize immediately after paging or filtering w
     // has moved away from the second-column card the user just opened.
     vi.stubGlobal("innerWidth", 768);
     window.dispatchEvent(new Event("resize"));
-    grid.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]')[7].click();
+    grid.querySelector<HTMLButtonElement>('#family-title-7')!.click();
     const dialog = container.appendChild(document.createElement("div"));
     dialog.setAttribute("role", "dialog");
     const heading = dialog.appendChild(document.createElement("h2"));

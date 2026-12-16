@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { ARCHIVED_CATEGORY } from "@/app/prayer-tracker/constants";
 import { suggestionKey } from "@/app/prayer-tracker/suggestion-key";
 import { recordJournalFollowOn } from "@/lib/analytics/engagement-journal";
 import { bumpSpaceVersion } from "@/lib/householdService";
@@ -284,19 +285,17 @@ export async function POST(request: Request) {
       subjectMemberId: created.subjectMemberId,
     });
   } else {
-    // Verify family exists in user's space
-    const family = await prisma.prayerFamily.findFirst({
-      where: { id: linkedToFamily, spaceId: membership.spaceId },
-      select: { id: true, familyName: true },
-    });
-
-    if (!family) {
-      return NextResponse.json({ error: "Family not found in your space" }, { status: 404 });
-    }
-
-    // Create family-specific request
-    const [created] = await prisma.$transaction([
-      prisma.prayerFamilyRequest.create({
+    const saved = await prisma.$transaction(async tx => {
+      // A partner may archive or remove this family while the form is open.
+      // Keep the destination active until the request and its shared version commit.
+      const [family] = await tx.$queryRaw<{ familyName: string }[]>`
+        SELECT "familyName" FROM "prayerFamily"
+        WHERE id = ${linkedToFamily} AND "spaceId" = ${membership.spaceId}
+          AND "archivedAt" IS NULL AND "categoryTag" IS DISTINCT FROM ${ARCHIVED_CATEGORY}
+        FOR SHARE
+      `;
+      if (!family) return null;
+      const created = await tx.prayerFamilyRequest.create({
         data: {
           familyId: linkedToFamily,
           requestText,
@@ -304,9 +303,14 @@ export async function POST(request: Request) {
           linkedScripture: linkedScripture || null,
           linkedJournalEntryId: linkedEntry?.id ?? null,
         },
-      }),
-      bumpSpaceVersion(prisma, membership.spaceId),
-    ]);
+      });
+      await bumpSpaceVersion(tx, membership.spaceId);
+      return { created, family };
+    });
+    if (!saved) {
+      return NextResponse.json({ error: "This family is no longer available. Choose another family." }, { status: 404 });
+    }
+    const { created, family } = saved;
 
     return NextResponse.json({
       id: created.id,

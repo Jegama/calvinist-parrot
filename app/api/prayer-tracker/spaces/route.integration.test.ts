@@ -252,6 +252,53 @@ describe.skipIf(!databaseUrl)("household prayer tracking", () => {
     expect(await db.prayerFamilyRequest.findUnique({ where: { id: prayer.id } })).toBeNull();
   });
 
+  it("joins once, accepts a corrected code and does not mix households across stale tabs", async () => {
+    userId = account();
+    const { space } = await json(createSpace(request({ spaceName: "Bridge" })));
+    userId = account();
+    const { space: other } = await json(createSpace(request({ spaceName: "Garden" })));
+    const partner = userId = account();
+    const join = (shareCode = space.shareCode) => acceptInvite(request({ shareCode }));
+    expect((await join("wrong")).status).toBe(404);
+    expect((await json(getSpace(request()))).space).toBeNull();
+    const [first, second] = await Promise.all([json(join()), json(join())]);
+    expect(second.membership.id).toBe(first.membership.id);
+    expect((await join(other.shareCode)).status).toBe(409);
+    expect((await json(getSpace(request()))).space.spaceName).toBe("Bridge");
+    expect(await db.prayerMember.count({ where: { appwriteUserId: partner } })).toBe(1);
+    expect(await db.prayerFamilySpace.count({ where: { createdByUserId: partner } })).toBe(0);
+
+    const racing = userId = account();
+    const [joined, created] = await Promise.all([join(), json(createSpace(request({ spaceName: "Separate" })))]);
+    expect(await db.prayerMember.count({ where: { appwriteUserId: racing } })).toBe(1);
+    expect(joined.status).toBe(created.space.id === space.id ? 200 : 409);
+    expect((await json(getSpace(request()))).space.id).toBe(created.space.id);
+  });
+
+  it("shares the selected family request by ID and rejects missing or archived destinations", async () => {
+    const owner = userId = account();
+    const { space } = await json(createSpace(request({})));
+    const first = await json(addFamily(request({ familyName: "Reed" })));
+    const second = await json(addFamily(request({ familyName: "Reeds" })));
+    const partner = userId = account();
+    await json(acceptInvite(request({ shareCode: space.shareCode })));
+    const changed = await trackRevision(space.id);
+    const create = (linkedToFamily: string) => addRequest(request({ requestText: "New work", linkedToFamily }));
+    const saved = await json(create(second.id));
+    await changed();
+    for (const viewer of [owner, partner]) {
+      userId = viewer;
+      expect(await json(listRequests())).toEqual([expect.objectContaining({ id: saved.id, familyId: second.id })]);
+    }
+    await db.prayerFamily.update({ where: { id: second.id }, data: { archivedAt: new Date() } });
+    await db.prayerFamily.update({ where: { id: first.id }, data: { categoryTag: "Archived" } });
+    for (const id of [first.id, second.id, "missing"]) expect((await create(id)).ok).toBe(false);
+    await changed(0);
+    expect(await json(listRequests())).toHaveLength(1);
+    expect((await json(create("household"))).familyId).toBeNull();
+    await changed();
+  });
+
   it("keeps a shared family's category, prayer history and request when a partner restores it", async () => {
     const owner = account();
     const partner = account();

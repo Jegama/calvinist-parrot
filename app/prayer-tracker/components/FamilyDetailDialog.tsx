@@ -14,7 +14,8 @@ type FamilyDetailDialogProps = {
   requests: UnifiedRequest[];
   answeringRequestId: string | null;
   onOpenChange: (open: boolean) => void;
-  onEditRequest: (request: UnifiedRequest) => void;
+  onAddRequest: (familyId: string, trigger: HTMLButtonElement) => void;
+  onEditRequest: (request: UnifiedRequest, trigger: HTMLButtonElement) => void;
   onMarkAnswered: (requestId: string) => void;
 };
 
@@ -24,6 +25,7 @@ export function FamilyDetailDialog({
   requests,
   answeringRequestId,
   onOpenChange,
+  onAddRequest,
   onEditRequest,
   onMarkAnswered,
 }: FamilyDetailDialogProps) {
@@ -40,7 +42,7 @@ export function FamilyDetailDialog({
     return (
       <Card key={request.id}>
         <CardContent className="space-y-2 p-4 sm:px-6">
-          <p id={titleId} className="font-serif text-sm font-semibold">{request.requestText}</p>
+          <p id={titleId} tabIndex={-1} className="font-serif text-sm font-semibold">{request.requestText}</p>
           {request.notes && <p className="text-sm text-muted-foreground">{request.notes}</p>}
           <FromSourceBadge
             linkedJournalEntryId={request.linkedJournalEntryId}
@@ -53,7 +55,7 @@ export function FamilyDetailDialog({
             <p className="text-xs font-medium">Answered {formatRelative(request.answeredAt)}</p>
           )}
           <div className="flex flex-wrap gap-2 pt-1">
-            <Button variant="outline" className="min-h-11" aria-describedby={titleId} onClick={() => onEditRequest(request)}>
+            <Button variant="outline" className="min-h-11" aria-describedby={titleId} onClick={event => onEditRequest(request, event.currentTarget)}>
               Edit
             </Button>
             {request.status !== "ANSWERED" && (
@@ -85,11 +87,12 @@ export function FamilyDetailDialog({
         }}
         onCloseAutoFocus={event => {
           event.preventDefault();
-          document.getElementById(`family-title-${family.id}`)?.focus();
+          if (document.querySelector('[data-request-sheet][data-state="open"]')) return;
+          (document.getElementById(`family-title-${family.id}`) ?? document.getElementById("family-directory-search"))?.focus();
         }}
       >
         <DialogHeader className="shrink-0 border-b bg-card px-4 py-4 pr-14 text-left sm:pl-6">
-          <DialogTitle ref={heading} tabIndex={-1} className="max-h-[30dvh] overflow-y-auto font-serif text-xl leading-snug">
+          <DialogTitle ref={heading} data-family-heading tabIndex={-1} className="max-h-[30dvh] overflow-y-auto font-serif text-xl leading-snug">
             {family.familyName}
           </DialogTitle>
         </DialogHeader>
@@ -129,11 +132,19 @@ export function FamilyDetailDialog({
             </dl>
           )}
           <section className="space-y-3">
-            <h3 className="text-lg font-semibold">Active requests</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-lg font-semibold">Active requests</h3>
+              {!isFamilyArchived(family) && (
+                <Button type="button" variant="outline" className="h-auto min-h-11 whitespace-normal"
+                  aria-label={`Add a request for ${family.familyName}`} aria-haspopup="dialog"
+                  onClick={event => onAddRequest(family.id, event.currentTarget)}>
+                  Add a request
+                </Button>
+              )}
+            </div>
             {active.length ? active.map(requestCard) : (
               <p className="text-sm text-muted-foreground">
                 No active requests for {family.familyName}.
-                {!isFamilyArchived(family) && " To add one, choose this family in Requests."}
               </p>
             )}
           </section>
