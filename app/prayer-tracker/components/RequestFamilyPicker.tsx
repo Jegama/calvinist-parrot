@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -125,23 +125,25 @@ export function RequestFamilyPicker({ families, value, onValueChange }: RequestF
           className="h-auto min-h-11 w-full justify-between whitespace-normal text-left [overflow-wrap:anywhere]"
         >
           <span className="min-w-0">{selectedLabel}</span>
-          <ChevronDown aria-hidden="true" className="opacity-50" />
+          <ChevronDown aria-hidden="true" />
         </Button>
       </PopoverTrigger>
       <PopoverContent
         align="start"
+        collisionPadding={8}
         aria-label="Link to family"
-        className="flex max-h-(--radix-popover-content-available-height) w-(--radix-popover-trigger-width) flex-col gap-2 p-2"
+        className="@container flex max-h-(--radix-popover-content-available-height) w-(--radix-popover-trigger-width) min-w-[min(20rem,calc(100vw-1rem))] flex-col gap-2 overflow-y-auto overscroll-contain p-2 [overflow-wrap:anywhere]"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           searchRef.current?.focus();
         }}
       >
-        <label htmlFor={pickerId} className="px-1 text-sm font-medium">Search families, parents or children</label>
-        <div className="flex items-center gap-2">
+        <label htmlFor={pickerId} className="px-1 text-sm font-medium @max-[16rem]:text-xs">Search families, parents or children</label>
+        <div className="flex shrink-0 items-center gap-2">
           <Input
             id={pickerId}
             ref={searchRef}
+            className="min-w-0 flex-1"
             role="combobox"
             aria-autocomplete="list"
             aria-expanded={open}
@@ -157,16 +159,18 @@ export function RequestFamilyPicker({ families, value, onValueChange }: RequestF
               type="button"
               size="sm"
               variant="ghost"
+              className="shrink-0 @max-[18rem]:size-[44px] @max-[18rem]:p-0"
               onClick={() => {
                 changeQuery("");
                 searchRef.current?.focus();
               }}
             >
-              Clear search
+              <X aria-hidden="true" className="@[18rem]:hidden" />
+              <span className="@max-[18rem]:sr-only">Clear search</span>
             </Button>
           )}
         </div>
-        <div id={listId} role="listbox" aria-label="Families" className="max-h-64 overflow-y-auto overscroll-contain [overflow-wrap:anywhere]">
+        <div id={listId} role="listbox" aria-label="Families" className="max-h-64 overflow-y-auto overscroll-contain not-empty:min-h-11">
           {groups.map(({ name, options }) => (
             <div key={options[0] === household ? "household" : `category-${name}`} role="group" aria-label={name}>
               <div aria-hidden="true" className="px-2 py-1.5 text-xs font-semibold text-muted-foreground">{name}</div>
@@ -178,7 +182,7 @@ export function RequestFamilyPicker({ families, value, onValueChange }: RequestF
                   role="option"
                   aria-selected={value === option.id}
                   tabIndex={-1}
-                  className={`flex min-h-11 w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted ${activeId === option.id ? "bg-muted" : ""}`}
+                  className={`flex min-h-11 w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted ${activeId === option.id ? "bg-muted ring-2 ring-ring ring-inset" : ""}`}
                   onClick={() => choose(option.id)}
                 >
                   <Check aria-hidden="true" className={`h-4 w-4 shrink-0 ${value === option.id ? "" : "invisible"}`} />

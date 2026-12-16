@@ -115,17 +115,17 @@
     --secondary-foreground: 0 0% 20%;
     /* Muted backgrounds - subtle */
     --muted: 0 0% 96%;
-    --muted-foreground: 0 0% 45%;
+    --muted-foreground: 0 0% 35%;
     /* Brand: Deep Teal #004D4D - Accent/links/headers TEXT */
     --accent: 180 100% 15%;
     --accent-foreground: 0 0% 100%;
-    /* Destructive/errors - warm red with better contrast */
-    --destructive: 0 70% 50%;
+    /* Status colors double as text on cream and as fills behind white labels. */
+    --destructive: 0 70% 36%;
     --destructive-foreground: 0 0% 100%;
     /* Brand: Light Gray #E5E5E5 - Borders */
     --border: 0 0% 90%;
-    /* Gray-teal #7A8585 outlines editable controls on cards and cream surfaces. */
-    --input: 180 4.3% 50%;
+    /* Gray-teal outlines editable controls, including on tinted panels. */
+    --input: 180 5% 42%;
     /* Input background - Pure white in light mode for better contrast */
     --input-bg: 0 0% 100%;
     /* Brand: Deep Blue - Focus rings */
@@ -133,10 +133,9 @@
     /* Semantic roles (centralize status colors) */
     --info: 180 100% 15%;
     --info-foreground: 0 0% 100%;
-    /* Deep Teal (accent) as informational tone */
-    --warning: 42 100% 70%;
-    --warning-foreground: 32 90% 30%;
-    /* Warm Gold for warnings/limited info */
+    /* Dark amber ink for warnings. Charts keep the original Warm Gold. */
+    --warning: 32 90% 23%;
+    --warning-foreground: 0 0% 100%;
     /* Brand: Warm Gold #FFD166 */
     --chart-1: 42 100% 70%;
     /* Brand: Deep Teal #004D4D */
@@ -157,8 +156,7 @@
     /* Claude Terracotta */
     --chart-anthropic: 18 80% 60%;
     --radius: 1rem;
-    /* Success messages - bright green */
-    --success: 142 50% 45%;
+    --success: 142 60% 23%;
     --success-foreground: 0 0% 100%;
     /* Brand: Sage Green #A3B18A - User message bubbles */
     --user-message: 82 21% 62%;
@@ -189,33 +187,31 @@
     /* Dark popover */
     --popover: 0 0% 12%;
     --popover-foreground: 0 0% 98%;
-    /* Brand: Deep Blue - Lighter for dark mode */
-    --primary: 199 100% 35%;
-    --primary-foreground: 0 0% 98%;
+    /* Light brand and status colors take charcoal labels on solid fills. */
+    --primary: 199 90% 69%;
+    --primary-foreground: 0 0% 10%;
     /* Lighter secondary for dark mode */
     --secondary: 0 0% 20%;
     --secondary-foreground: 0 0% 98%;
     /* Muted dark backgrounds */
     --muted: 0 0% 20%;
-    --muted-foreground: 0 0% 70%;
-    /* Brand: Deep Teal - Lighter for dark mode */
-    --accent: 180 100% 30%;
-    --accent-foreground: 0 0% 98%;
-    /* Destructive/errors - brighter for dark mode visibility */
-    --destructive: 0 70% 55%;
-    --destructive-foreground: 0 0% 98%;
+    --muted-foreground: 0 0% 77%;
+    --accent: 180 63% 63%;
+    --accent-foreground: 0 0% 10%;
+    --destructive: 0 90% 78%;
+    --destructive-foreground: 0 0% 10%;
     /* Dark borders */
     --border: 0 0% 25%;
-    --input: 0 0% 25%;
+    --input: 0 0% 62%;
     /* Input background - Dark charcoal in dark mode */
     --input-bg: 0 0% 10%;
     /* Light ring for dark mode */
     --ring: 0 0% 98%;
     /* Semantic roles (dark mode adjustments) */
-    --info: 180 100% 30%;
-    --info-foreground: 0 0% 98%;
+    --info: 180 63% 63%;
+    --info-foreground: 0 0% 10%;
     --warning: 42 100% 70%;
-    --warning-foreground: 42 100% 70%;
+    --warning-foreground: 0 0% 10%;
     /* Brand colors - adjusted for dark mode */
     --chart-1: 42 100% 70%;
     --chart-2: 180 100% 30%;
@@ -223,8 +219,8 @@
     --chart-4: 82 25% 65%;
     --chart-5: 172 50% 60%;
     /* Success - brighter for dark mode */
-    --success: 142 60% 50%;
-    --success-foreground: 0 0% 98%;
+    --success: 142 60% 62%;
+    --success-foreground: 0 0% 10%;
     /* Brand: Sage Green - Darker with white text (inverted for dark mode) */
     --user-message: 82 25% 35%;
     --user-message-foreground: 0 0% 98%;
@@ -234,13 +230,13 @@
     /* Dark sidebar */
     --sidebar-background: 0 0% 8%;
     --sidebar-foreground: 0 0% 98%;
-    --sidebar-primary: 199 100% 35%;
-    --sidebar-primary-foreground: 0 0% 98%;
-    /* Brand: Mint Green - Sidebar active (slightly lighter) */
-    --sidebar-accent: 172 45% 45%;
-    --sidebar-accent-foreground: 0 0% 98%;
+    --sidebar-primary: 199 90% 69%;
+    --sidebar-primary-foreground: 0 0% 10%;
+    /* Mint with contrast for both the charcoal title and white focus ring. */
+    --sidebar-accent: 172 45% 41%;
+    --sidebar-accent-foreground: 0 0% 10%;
     --sidebar-border: 0 0% 20%;
-    --sidebar-ring: 199 100% 35%;
+    --sidebar-ring: 0 0% 98%;
   }
 }
 
@@ -251,6 +247,12 @@
 
   button:enabled, [role="button"]:not([aria-disabled="true"]) {
     cursor: pointer;
+  }
+
+  /* Native links and controls keep this cue unless their component supplies one. */
+  :where(a[href], button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 2px;
   }
 
   body {
@@ -278,33 +280,11 @@
   }
 
   .form-field:focus {
-    @apply outline-hidden ring-2 ring-accent;
+    @apply outline-hidden ring-2 ring-ring ring-offset-2 ring-offset-background;
   }
 
   :where(.dark) .form-field {
     @apply bg-transparent;
-  }
-
-  :where(.dark) .form-field:focus {
-    @apply ring-1 ring-ring;
-  }
-
-  .sidebar-button {
-    background-color: transparent;
-    transition: background-color 0.2s;
-  }
-
-  .sidebar-button:hover {
-    background-color: hsl(var(--sidebar-accent) / 0.3);
-  }
-
-  .sidebar-button[data-active="true"] {
-    background-color: hsl(var(--sidebar-accent));
-    color: hsl(var(--sidebar-accent-foreground));
-  }
-
-  :where(.dark) .sidebar-button[data-active="true"] {
-    --sidebar-accent-foreground: var(--background);
   }
 
   /* Brand: Deep Teal text on cream background - matches main site header */
@@ -334,11 +314,8 @@
   }
 
   .app-header a:hover {
-    color: hsl(var(--accent) / 0.7);
-  }
-
-  .dark .app-header a:hover {
-    color: hsl(var(--foreground) / 0.7);
+    text-decoration: underline;
+    text-underline-offset: 0.25em;
   }
 
   /* Logo stands out with larger size and slight weight */
@@ -362,7 +339,7 @@
   /* Apple Liquid Glass Effect */
   .liquid-glass-header {
     position: relative;
-    background: rgba(245, 238, 220, 0.15) !important;
+    background: hsl(var(--background) / 0.9) !important;
     backdrop-filter: blur(20px) saturate(180%) !important;
     -webkit-backdrop-filter: blur(20px) saturate(180%) !important;
     border: none !important;
@@ -372,7 +349,7 @@
   }
 
   .dark .liquid-glass-header {
-    background: rgba(0, 0, 0, 0.25) !important;
+    background: hsl(var(--card) / 0.9) !important;
     backdrop-filter: blur(20px) saturate(180%) !important;
     -webkit-backdrop-filter: blur(20px) saturate(180%) !important;
     border: none !important;
@@ -493,16 +470,14 @@
   }
 
   .status--warning {
-    background-color: hsl(var(--warning) / 0.30) !important;
+    background-color: hsl(var(--warning) / 0.15) !important;
     border: 1px solid hsl(var(--warning) / 0.45) !important;
-    color: hsl(32 90% 30%) !important;
-    /* readable warm gold text */
+    color: hsl(var(--warning)) !important;
   }
 
   .dark .status--warning {
     background-color: hsl(var(--warning) / 0.18) !important;
     border: 1px solid hsl(var(--warning) / 0.35) !important;
-    color: hsl(var(--warning)) !important;
   }
 
   .status--danger {
@@ -530,10 +505,6 @@
   }
 
   .status-text--warning {
-    color: hsl(32 90% 30%) !important;
-  }
-
-  .dark .status-text--warning {
     color: hsl(var(--warning)) !important;
   }
 
@@ -545,7 +516,7 @@
   .badge--neutral {
     background-color: hsl(var(--muted) / 0.7) !important;
     border: 1px solid hsl(var(--border)) !important;
-    color: hsl(var(--foreground) / 0.8) !important;
+    color: hsl(var(--foreground)) !important;
     border-radius: 9999px !important;
   }
 

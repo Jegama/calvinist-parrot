@@ -38,14 +38,14 @@ export function ChurchFiltersBar({
         <CardTitle>Filter churches</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4 p-5">
-        <div role="group" aria-label="Directory view" className="flex w-full flex-wrap gap-1 rounded-md border border-border bg-muted/30 p-1">
+        <div role="group" aria-label="Directory view" className="flex w-full flex-wrap gap-1 rounded-md border border-input bg-muted/30 p-1">
           {(["list", "map"] as const).map(mode => (
             <Button
               key={mode}
               type="button"
               variant={viewMode === mode ? "default" : "ghost"}
               aria-pressed={viewMode === mode}
-              className="min-h-11 flex-1 px-2"
+              className="min-h-11 flex-1 px-2 aria-pressed:underline decoration-2 underline-offset-4"
               onClick={() => onViewModeChange(mode)}
             >
               {mode === "list" ? "List View" : "Map View"}

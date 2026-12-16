@@ -138,7 +138,7 @@ export function ReflectionCard({ call1, isStreaming = false, streamMessage }: Re
               {call1!.putOffPutOn!.map((pair, i) => (
                 <div key={i} className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div className="bg-muted/30 rounded-lg p-3">
-                    <span className="text-xs font-medium text-destructive/70 uppercase tracking-wide">Put Off</span>
+                    <span className="text-xs font-medium text-destructive uppercase tracking-wide">Put Off</span>
                     <div className="text-sm mt-1">
                       <MarkdownWithBibleVerses content={pair.putOff} />
                     </div>
@@ -236,7 +236,7 @@ export function ReflectionCard({ call1, isStreaming = false, streamMessage }: Re
             <h4 className="text-sm font-semibold text-destructive mb-2">Important Notice</h4>
             <ul className="space-y-1">
               {urgentSafetyFlags.map((flag, i) => (
-                <li key={i} className="text-sm text-destructive/80">
+                <li key={i} className="text-sm text-destructive">
                   {formatUrgentSafetyFlag(flag)}
                 </li>
               ))}

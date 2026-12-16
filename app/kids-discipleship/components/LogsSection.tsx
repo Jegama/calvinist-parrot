@@ -2,7 +2,7 @@
 // Section C: Nurture & Admonition Log
 "use client";
 
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useMemo, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { useAutoGrowingTextarea } from "@/hooks/use-auto-growing-textarea";
@@ -210,6 +210,7 @@ function keepWritingFieldVisible(panel: HTMLDivElement | null) {
 
 export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props) {
   const queryClient = useQueryClient();
+  const logTitle = useRef<HTMLHeadingElement>(null);
   const draft = useJournalDraft({ userId, memberId, kind: "log", schema: logDraftSchema });
   const fields = draft.fields ?? emptyLog;
   const { category: selectedCategory, entryText, gospelConnection } = fields;
@@ -391,12 +392,12 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
 
   // Pagination controls component
   const paginationControls = (
-    <div className="flex items-center justify-between rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
       <span>
         {Math.min((currentPage - 1) * PAGE_SIZE + 1, total)}-{Math.min(currentPage * PAGE_SIZE, total)} of {total}
         {filterSuffix && ` ${filterSuffix}`}
       </span>
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         <Button
           size="sm"
           variant="outline"
@@ -731,10 +732,10 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <div className="flex items-start justify-between">
-          <div>
+    <Card className="@container">
+      <CardHeader className="@max-2xs:px-2">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex-1 basis-64">
             <CardTitle className="flex items-center gap-2">
               <Heart className="h-5 w-5 text-accent" />
               Nurture & Admonition Log
@@ -761,60 +762,58 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
               </DialogTrigger>
             )}
             <DialogContent
-              className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-lg flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-h-[90dvh]"
+              className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-32px)] max-w-lg flex-col gap-0 scroll-py-2 overflow-y-auto overscroll-contain rounded-2xl p-0 [overflow-wrap:anywhere] sm:max-h-[90dvh]"
               onOpenAutoFocus={(event) => {
-                if (draft.dirty && entryTextareaRef.current) {
+                // A long introduction can put the first category below the fold.
+                const target = draft.dirty ? entryTextareaRef.current : logTitle.current;
+                if (target) {
                   event.preventDefault();
-                  entryTextareaRef.current.focus();
+                  target.focus();
                 }
               }}
               onCloseAutoFocus={draft.focusResume}
             >
-              <DialogHeader className="shrink-0 px-5 pt-5 pr-12 text-left sm:px-6 sm:pt-6 sm:pr-12">
-                <DialogTitle className="max-h-[20dvh] overflow-y-auto [overflow-wrap:anywhere]">
+              <DialogHeader className="shrink-0 pl-[min(1.25rem,20px)] pt-5 pr-10 pb-2 text-left sm:pl-6 sm:pt-6 sm:pr-12">
+                <DialogTitle
+                  ref={logTitle}
+                  tabIndex={-1}
+                  className="max-h-[max(20dvh,4em)] overflow-y-auto [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
                   Log a Parenting Moment for {childName}
                 </DialogTitle>
               </DialogHeader>
               <div
                 ref={keepWritingFieldVisible}
-                className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 pt-3 pb-4 sm:px-6"
+                className="min-h-24 flex-1 space-y-4 scroll-py-2 overflow-y-auto px-[min(1.25rem,20px)] pt-2 pb-4 sm:px-6"
               >
-                <DialogDescription className="pr-7 text-sm leading-relaxed sm:pr-6">
+                <DialogDescription className="text-sm leading-relaxed">
                   Record what happened and how you responded. The reflection will help you consider the heart and connect the moment to Christ.
                 </DialogDescription>
                 <JournalDraftStatus draft={draft} disabled={isSubmitting} />
                 {/* Category Toggle */}
                 <div>
                   <Label className="mb-2 block">Category</Label>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
                       variant={selectedCategory === "NURTURE" ? "default" : "outline"}
-                      className={
-                        selectedCategory === "NURTURE"
-                          ? "bg-success hover:bg-success/90 flex-1"
-                          : "flex-1"
-                      }
+                      className="h-auto min-h-9 flex-1 basis-32 gap-1 px-2 whitespace-normal underline-offset-4 aria-pressed:bg-success aria-pressed:text-success-foreground aria-pressed:underline aria-pressed:hover:bg-success"
                       disabled={isSubmitting}
                       aria-pressed={selectedCategory === "NURTURE"}
                       onClick={() => chooseCategory("NURTURE")}
                     >
-                      <CheckCircle className="h-4 w-4 mr-2" />
+                      <CheckCircle className="h-4 w-4" />
                       Nurture
                     </Button>
                     <Button
                       type="button"
                       variant={selectedCategory === "ADMONITION" ? "default" : "outline"}
-                      className={
-                        selectedCategory === "ADMONITION"
-                          ? "bg-warning hover:bg-warning/90 text-foreground flex-1"
-                          : "flex-1"
-                      }
+                      className="h-auto min-h-9 flex-1 basis-32 gap-1 px-2 whitespace-normal underline-offset-4 aria-pressed:bg-warning aria-pressed:text-warning-foreground aria-pressed:underline aria-pressed:hover:bg-warning"
                       disabled={isSubmitting}
                       aria-pressed={selectedCategory === "ADMONITION"}
                       onClick={() => chooseCategory("ADMONITION")}
                     >
-                      <Lightbulb className="h-4 w-4 mr-2" />
+                      <Lightbulb className="h-4 w-4" />
                       Admonition
                     </Button>
                   </div>
@@ -868,14 +867,14 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
                 </p>
               )}
               <JournalSaveInfo id="log-save-info" error={wordError} audience="Everyone in your household can read this log." />
-              <DialogFooter className="shrink-0 flex-row justify-end gap-2 bg-background px-5 py-3 sm:px-6 sm:space-x-0">
+              <DialogFooter className="shrink-0 flex-row flex-wrap justify-end gap-2 bg-background px-[min(1.25rem,20px)] py-3 sm:px-6 sm:space-x-0">
                 <DialogClose asChild>
-                  <Button variant="outline" className="flex-1 sm:flex-none" disabled={isSubmitting}>
+                  <Button variant="outline" className="h-auto min-h-9 flex-auto whitespace-normal px-2 sm:flex-none sm:px-4" disabled={isSubmitting}>
                     Close log
                   </Button>
                 </DialogClose>
                 <Button
-                  className="flex-1 sm:flex-none"
+                  className="h-auto min-h-9 flex-auto whitespace-normal px-2 sm:flex-none sm:px-4"
                   onClick={handleSubmit}
                   aria-describedby="log-save-info"
                   disabled={!!wordError || isSubmitting}
@@ -898,7 +897,7 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
         </div>
       </CardHeader>
 
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-4 @max-2xs:px-2">
         <JournalDraftPrompt draft={draft} title={`Resume ${childName}’s log?`} />
 
         {/* Streaming progress */}
@@ -939,12 +938,12 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
 
         {/* Filter tabs */}
         <Tabs value={filterCategory} onValueChange={handleFilterChange}>
-          <TabsList>
+          <TabsList className="h-auto flex-wrap">
             <TabsTrigger value="all">All</TabsTrigger>
             <TabsTrigger value="NURTURE" className="data-[state=active]:text-success">
               Nurture
             </TabsTrigger>
-            <TabsTrigger value="ADMONITION" className="data-[state=active]:text-warning-foreground">
+            <TabsTrigger value="ADMONITION" className="max-w-full whitespace-normal data-[state=active]:text-warning">
               Admonition
             </TabsTrigger>
           </TabsList>
@@ -1099,18 +1098,18 @@ function LogCard({
 
   return (
     <div
-      className={`p-5 rounded-xl border ${
+      className={`p-5 @max-2xs:px-2 rounded-xl border ${
         isNew ? "border-accent bg-accent/5" : "bg-card shadow-xs"
       }`}
     >
-      <div className="mb-3 flex items-start justify-between gap-3">
-        <div className="flex items-center gap-2">
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <Badge
             variant="outline"
             className={
               entry.category === "NURTURE"
-                ? "border-success/30 bg-success/10 text-success hover:bg-success/20"
-                : "border-warning/30 bg-warning/10 text-warning-foreground hover:bg-warning/20"
+                ? "border-success/30 bg-success/10 text-success"
+                : "border-warning/30 bg-warning/10 text-warning"
             }
           >
             {entry.category === "NURTURE" ? (
@@ -1158,7 +1157,7 @@ function LogCard({
       {entry.tags.length > 0 && (
         <div className="flex flex-wrap gap-1.5 mb-4">
           {entry.tags.map((tag) => (
-            <Badge key={tag} variant="secondary" className="text-xs bg-muted text-muted-foreground hover:bg-muted/80">
+            <Badge key={tag} variant="outline" className="text-xs bg-muted">
               {tag}
             </Badge>
           ))}
@@ -1182,13 +1181,13 @@ function LogCard({
       )}
 
       {incomplete && !isProcessing && (
-        <div className="rounded-lg border border-warning/30 bg-warning/10 p-4">
-          <div className="flex items-start gap-3">
+        <div className="rounded-lg border border-warning/30 bg-warning/10 p-4 @max-2xs:px-2">
+          <div className="flex flex-wrap items-start gap-3">
             <AlertCircle
-              className="mt-0.5 h-5 w-5 shrink-0 text-warning-foreground"
+              className="mt-0.5 h-5 w-5 shrink-0 text-warning"
               aria-hidden="true"
             />
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 basis-36">
               <p className="text-sm font-medium">
                 {entry.aiOutput?.call1
                   ? "Shepherding reflection incomplete"
@@ -1198,7 +1197,7 @@ function LogCard({
                 Your entry was saved. We couldn’t finish the reflection.
               </p>
               {actionError && (
-                <p className="mt-2 text-xs text-warning-foreground" role="alert">
+                <p className="mt-2 text-xs text-warning" role="alert">
                   {actionError}
                 </p>
               )}
@@ -1206,7 +1205,7 @@ function LogCard({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="mt-3"
+                className="mt-3 h-auto min-h-8 max-w-full whitespace-normal"
                 onClick={onRetry}
                 disabled={isDeleting}
               >
@@ -1222,7 +1221,7 @@ function LogCard({
       {entry.aiOutput?.call1 && (
         <Collapsible open={showReflection} onOpenChange={setShowReflection}>
           <CollapsibleTrigger asChild>
-            <Button variant="ghost" size="sm" className="w-full justify-between h-9 hover:bg-muted/50">
+            <Button variant="ghost" size="sm" className="w-full justify-between h-auto min-h-9 whitespace-normal hover:bg-muted/50 hover:text-foreground">
               <span className="flex items-center gap-2 text-primary font-medium">
                 <BookOpen className="h-4 w-4" />
                 Shepherding Reflection
@@ -1284,7 +1283,7 @@ function ReflectionCard({ call1, call2 }: { call1: KidsCall1Output; call2?: Kids
           <h4 className="text-sm font-semibold text-destructive mb-2">Important Notice</h4>
           <ul className="space-y-1">
             {urgentSafetyFlags.map((flag, i) => (
-              <li key={i} className="text-sm text-destructive/80">
+              <li key={i} className="text-sm text-destructive">
                 {formatUrgentSafetyFlag(flag)}
               </li>
             ))}
@@ -1359,7 +1358,7 @@ function ReflectionCard({ call1, call2 }: { call1: KidsCall1Output; call2?: Kids
       )}
 
       {call1.encouragementForParent && (
-        <div className="p-3 rounded-lg bg-green-50 dark:bg-green-950/20 border border-green-200 dark:border-green-800">
+        <div className="p-3 rounded-lg bg-success/5 border border-success/30">
           <p className="text-sm italic">{call1.encouragementForParent}</p>
         </div>
       )}

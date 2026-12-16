@@ -446,7 +446,7 @@ function AnnualPlanDetails({ plan }: { plan: AnnualPlan }) {
               <div className="flex items-center justify-center w-6 h-6 rounded-full bg-accent/10 text-accent text-xs font-bold ring-1 ring-accent/20">2</div>
               <span className="text-xs font-bold uppercase tracking-wider text-accent">Competency Focus</span>
             </div>
-            <Badge variant="outline" className="text-[10px] h-5 px-1.5 border-accent/20 text-accent/80">
+            <Badge variant="outline" className="text-[10px] min-h-5 px-1.5 border-accent/20 text-accent">
               {plan.competencyType === "PERSONAL" ? "Personal" : "Professional"}
             </Badge>
           </div>

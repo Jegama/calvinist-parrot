@@ -388,7 +388,7 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
                                 <Button
                                   variant="ghost"
                                   size="sm"
-                                  className="h-5 px-1.5 text-[10px] text-muted-foreground hover:text-foreground"
+                                  className="min-h-6 px-1.5 text-[10px] text-muted-foreground"
                                   onClick={() => {
                                     setMemberToEdit(member);
                                     setEditBirthdate(hasValidBirthdate ? new Date(member.birthdate!) : undefined);

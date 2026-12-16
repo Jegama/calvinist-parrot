@@ -169,15 +169,15 @@ All main feature pages use a standardized header pattern for consistency:
 - Primary: `bg-primary text-primary-foreground` with focus `ring`.
 - Accent: `bg-accent text-accent-foreground` for secondary CTAs.
 - Outline/Secondary: use component variants from shadcn base.
-- States: hover = slightly darker fill; disabled = reduced opacity + no shadow.
+- Keep the text and fill paired on hover. Disabled buttons use a muted fill and label without a shadow.
 - Responsive sizing: Use `w-full sm:w-auto` for buttons in headers/toolbars.
 
 ### 4.4 Forms & Inputs
 
-- Inputs: `bg-background`/`bg-card`, `border-border`, focus `ring`.
-- Labels: `text-foreground/80`; helper text uses `muted-foreground`.
+- Use `form-field` for inputs, with `border-input` and a visible focus ring. Reserve `border-border` for decorative separators.
+- Use `text-foreground` for labels and `text-muted-foreground` for helper text.
 - Long-form textareas should auto-grow until they reach a viewport-aware ceiling, then scroll internally. Use the shared `useAutoGrowingTextarea` behavior instead of fixed heights.
-- The New Journal Entry and Kids Discipleship log dialogs keep their headers and action footers visible, let the middle region scroll, and cap their auto-growing textareas at viewport-aware heights. This prevents long entries from pushing Cancel or Save actions outside small phone viewports.
+- New Journal Entry and Kids Discipleship log dialogs keep the header and actions in view while the editor scrolls. On very short screens or with enlarged text, let the whole dialog scroll as needed to reach each control. Leave space between the editor and draft actions for the focus ring.
 
 ### 4.5 Cards
 
@@ -186,12 +186,7 @@ All main feature pages use a standardized header pattern for consistency:
 
 ### 4.6 Status & Alerts
 
-- Use utility classes:
-  - Confessional: `.status--confessional`
-  - Recommended: `.status--recommended`
-  - Info: `.status--info`
-  - Warning: `.status--warning` (Warm Gold background; dark readable text)
-  - Danger: `.status--danger`
+Use `.status--confessional`, `.status--recommended`, `.status--info`, `.status--warning` or `.status--danger` with a visible label. The warning treatment uses a tinted background and `--warning` text. Reserve `--warning-foreground` for text on the solid warning fill.
 
 ### 4.7 Badges/Chips
 
@@ -234,8 +229,8 @@ All main feature pages use a standardized header pattern for consistency:
 
 ## 5 Accessibility
 
-- Contrast: AA at minimum for text (4.5:1 normal, 3:1 large). Use token pairs designed for contrast.
-- Focus: Always visible; use `--ring` with adequate thickness/offset.
+- Aim for at least 4.5∶1 contrast for normal text and 3∶1 for large text. Measure the rendered colors in both themes, including tints, hover and selection.
+- Check control boundaries, state indicators and keyboard focus against adjacent colors at 3∶1. Use `--ring` with enough offset to stay visible. Indicate selection with a mark, underline or label as well as color.
 - Motion: Respect `prefers-reduced-motion`.
 - Internationalization: Choose fonts with broad coverage; avoid text baked into images.
 

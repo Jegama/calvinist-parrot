@@ -42,16 +42,16 @@ export function FromSourceBadge({
   const href = isKidsLog ? "/kids-discipleship" : "/journal";
 
   return (
-    <Link href={href} className="inline-flex">
+    <Link href={href} className="inline-flex rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
       <Badge
         variant="outline"
-        className="text-xs gap-1 hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+        className="text-xs gap-1 underline underline-offset-2 hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
       >
         {isKidsLog ? (
           <>
             <Baby className="h-3 w-3" aria-hidden="true" />
             From Heritage
-            {childName && <span className="text-muted-foreground">({childName})</span>}
+            {childName && <span>({childName})</span>}
           </>
         ) : (
           <>

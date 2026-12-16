@@ -500,6 +500,8 @@ it("announces moves out of each filter, links to the right page and leaves unrel
     await act(async () => button("View answered stories").click());
     expect(document.body.textContent).toContain("11-11 of 11 in Answered stories");
     expect(document.activeElement?.textContent).toBe("Rivera move");
+    // Older answers can lack a timestamp. The card still needs a visible status.
+    expect(document.activeElement?.closest("[data-request-id]")?.textContent).toContain("Answered");
     expect(button("Reopen request")).toBeDefined();
 
     draft.focus();

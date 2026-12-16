@@ -68,6 +68,7 @@ const STATUS_CONFIG = {
 };
 
 const sourceUrl = z.httpUrl();
+const sectionTrigger = "group flex w-full items-center justify-between rounded-lg border border-input bg-card p-4 text-left font-semibold shadow-xs hover:bg-muted/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 
 function referencePages(church: ChurchDetail | null) {
   const pages = new Map<string, string>();
@@ -230,7 +231,7 @@ export function ChurchDetailDialog({
                   >
                     {copied ? (
                       <>
-                        <Check className="h-4 w-4 text-success" />
+                        <Check className="h-4 w-4" />
                         <span className="ml-2">Copied</span>
                       </>
                     ) : (
@@ -357,7 +358,7 @@ export function ChurchDetailDialog({
               {evaluation && (
                 <section className="space-y-4">
                   <Collapsible>
-                    <CollapsibleTrigger className="group flex w-full items-center justify-between rounded-lg border border-border bg-card p-4 text-left font-semibold shadow-xs hover:bg-muted/20">
+                    <CollapsibleTrigger className={sectionTrigger}>
                       Core doctrines
                       <ChevronDown className="size-5 group-data-[state=open]:rotate-180" aria-hidden="true" />
                     </CollapsibleTrigger>
@@ -415,7 +416,7 @@ export function ChurchDetailDialog({
                   {(Object.keys(evaluation.secondary ?? {}).length > 0 ||
                     Object.keys(evaluation.tertiary ?? {}).length > 0) && (
                       <Collapsible>
-                        <CollapsibleTrigger className="group flex w-full items-center justify-between rounded-lg border border-border bg-card p-4 text-left font-semibold shadow-xs hover:bg-muted/20">
+                        <CollapsibleTrigger className={sectionTrigger}>
                           Other doctrines and practices
                           <ChevronDown className="size-5 group-data-[state=open]:rotate-180" aria-hidden="true" />
                         </CollapsibleTrigger>
@@ -469,7 +470,7 @@ export function ChurchDetailDialog({
                                 href={note.source_url}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="mt-1 inline-flex items-center text-xs text-primary dark:text-sky-300 underline-offset-2 hover:underline"
+                                className="mt-1 inline-flex items-center text-xs text-primary dark:text-sky-300 underline underline-offset-2"
                               >
                                 View source →
                               </a>

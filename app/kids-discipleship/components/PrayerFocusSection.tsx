@@ -221,7 +221,7 @@ export function PrayerFocusSection({
 
             <div className="space-y-2 text-sm">
               <p className="font-medium">Reflect on this year:</p>
-              <ul className="list-disc list-inside space-y-1 text-muted-foreground">
+              <ul className="list-disc list-inside space-y-1">
                 <li>Did you see growth in the Character goal you set?</li>
                 <li>How did the Competency focus go?</li>
                 <li>What patterns emerged in your nurture and admonition moments?</li>
@@ -259,13 +259,13 @@ export function PrayerFocusSection({
             </div>
           ) : (
             <Tabs defaultValue="needs" className="following-child:mt-4">
-              <TabsList className="grid w-full grid-cols-2">
-                <TabsTrigger value="needs" className="flex items-center gap-2">
-                  <AlertCircle className="h-4 w-4 status-text--warning" />
+              <TabsList className="grid h-auto w-full grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))]">
+                <TabsTrigger value="needs" className="flex items-center gap-2 whitespace-normal">
+                  <AlertCircle className="h-4 w-4 shrink-0 status-text--warning" />
                   Prayer Needs ({prayerNeeds.length})
                 </TabsTrigger>
-                <TabsTrigger value="praises" className="flex items-center gap-2">
-                  <Heart className="h-4 w-4 text-success" />
+                <TabsTrigger value="praises" className="flex items-center gap-2 whitespace-normal">
+                  <Heart className="h-4 w-4 shrink-0 text-success" />
                   Praises ({praises.length})
                 </TabsTrigger>
               </TabsList>
@@ -349,8 +349,8 @@ function PrayerFocusCard({
   return (
     <div
       className={`p-3 rounded-lg border ${type === "need"
-          ? "bg-amber-50/50 dark:bg-amber-950/10 border-amber-200 dark:border-amber-800"
-          : "bg-green-50/50 dark:bg-green-950/10 border-green-200 dark:border-green-800"
+          ? "bg-warning/5 border-warning/30"
+          : "bg-success/5 border-success/30"
         }`}
     >
       <div className="flex items-start justify-between gap-2">

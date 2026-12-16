@@ -32,24 +32,22 @@ This document maps the Brand Identity colors to their usage in the application's
 | **Light Gray** | `#E5E5E5` | `0, 0%, 90%` | `--border` | General borders and dividers |
 | **Warm Neutral** | token-derived | `42, 20%, 74%` | `--sidebar-border` | Light-mode sidebar and chat-toolbar dividers |
 | **Very Light Gray** | `#F5F5F5` | `0, 0%, 96%` | `--muted`<br>`--secondary` | Muted backgrounds and secondary actions |
-| **Gray-teal** | `#7A8585` | `180, 4.3%, 50%` | `--input` | Light-mode form field outlines. Focus uses a 2px Deep Teal ring. |
+| **Gray-teal** | `#667070` | `180, 5%, 42%` | `--input` | Form fields and button outlines |
+| **Muted gray** | `#595959` | `0, 0%, 35%` | `--muted-foreground` | Secondary labels, placeholders and inactive tabs |
 | **Pure White** | `#FFFFFF` | `0, 0%, 100%` | `--input-bg` | Input backgrounds in light mode |
 
-`--input-bg` is the required surface token for the main chat composer. Pair it
-with `border-input` and subtle token-derived elevation; do not add a chat-only
-background color. In dark mode the same token maps to dark charcoal so the
-composer stays distinct without inheriting light-theme colors.
+Pair `bg-input-bg` with `border-input` and subtle elevation for the main chat composer. Shared fields and buttons use a 2 px focus ring with a 2 px background gap. The gap keeps the ring visible even on a solid Deep Blue button. Tab labels use an inset focus outline to stay visible in a scrolling list and an underline to identify the active tab.
 
 ## Semantic Color Variables
 
-These variables use the brand colors for specific semantic purposes:
+Use each color at full opacity for text on a neutral surface or a pale tint of that color. Pair each solid fill with its matching foreground, such as `bg-destructive text-destructive-foreground`. The foreground is white in light mode and charcoal in dark mode.
 
 | Variable | Purpose | Light Mode | Dark Mode |
 |----------|---------|------------|-----------|
-| `--success` | Success messages, positive feedback | `142, 50%, 45%` (green) | `142, 60%, 50%` (lighter green) |
-| `--destructive` | Errors, destructive actions | `0, 70%, 50%` (red) | `0, 70%, 55%` (brighter red) |
-| `--info` | Informational emphasis, neutral highlights | `180, 100%, 15%` (Deep Teal) | `180, 100%, 30%` (lighter Deep Teal) |
-| `--warning` | Warnings and limited information | `42, 100%, 70%` (Warm Gold) | `42, 100%, 70%` (unchanged) |
+| `--success` | Success messages, positive feedback | `142, 60%, 23%` | `142, 60%, 62%` |
+| `--destructive` | Errors, destructive actions | `0, 70%, 36%` | `0, 90%, 78%` |
+| `--info` | Informational emphasis, neutral highlights | `180, 100%, 15%` | `180, 63%, 63%` |
+| `--warning` | Warnings and limited information | `32, 90%, 23%` (dark amber) | `42, 100%, 70%` (Warm Gold) |
 
 ## Dark Mode Adjustments
 
@@ -59,13 +57,12 @@ In dark mode, brand colors are adjusted for better contrast and readability:
   - Main background: Very dark charcoal `0, 0%, 10%`
   - Cards: Dark charcoal `0, 0%, 15%`
   - Sidebar: Darker `0, 0%, 8%`
-- **Foregrounds**: Pure white (`0, 0%, 98%`) for optimal text readability on dark backgrounds
-  - **Important**: Changed from cream to pure white to prevent eye strain on text-heavy screens
-- **Brand Colors**: Adjusted for visibility on dark backgrounds
-  - Primary: `199, 100%, 22%` → `199, 100%, 35%` (lighter Deep Blue)
-  - Accent: `180, 100%, 15%` → `180, 100%, 30%` (lighter Deep Teal)
-  - Sidebar Accent: `172, 43%, 55%` → `172, 45%, 45%` (adjusted Mint Green)
-  - Focus ring: `--ring` becomes near-white `0, 0%, 98%` for stronger contrast
+- **Foregrounds** use near-white (`0, 0%, 98%`) on charcoal and muted gray (`0, 0%, 77%`) for secondary text. The `--input` boundary uses `0, 0%, 62%`.
+- **Brand colors** become lighter on dark backgrounds. On solid fills, their labels use `0, 0%, 10%`.
+  - Primary blue uses `199, 90%, 69%`.
+  - Accent teal uses `180, 63%, 63%`.
+  - Sidebar mint uses `172, 45%, 41%`.
+  - The focus ring uses near-white `0, 0%, 98%` both in the main content and the sidebar.
 - **Message Surfaces**:
   - **User Messages**: Darker Sage Green `82, 25%, 35%` with white text
   - **Long-form Parrot Answers**: Dark `--card` surface with `--card-foreground` text and a visible `--border` edge
@@ -97,13 +94,13 @@ In dark mode, brand colors are adjusted for better contrast and readability:
 
 | Class | Purpose | Behavior |
 |-------|---------|----------|
-| `.sidebar-button` | Sidebar navigation items | Transparent with hover state |
-| `.sidebar-button[data-active="true"]` | Active sidebar item | Mint Green background with text color |
+| `.sidebar-button` | Sidebar navigation items | Transparent by default, Mint Green on hover |
+| `.sidebar-button[data-active="true"]` | Active conversation | Mint Green background with an underlined title and charcoal menu icon |
 
 Sidebar palette reference:
 
 - Light mode: `--sidebar-background: 42, 35%, 87%`, `--sidebar-border: 42, 20%, 74%`, `--sidebar-accent: 172, 43%, 55%`, `--sidebar-primary: 0, 0%, 20%`, `--sidebar-ring: 199, 100%, 22%`
-- Dark mode: `--sidebar-accent: 172, 45%, 45%`, `--sidebar-primary: 199, 100%, 35%`, `--sidebar-ring: 199, 100%, 35%`
+- Dark mode uses `--sidebar-accent: 172, 45%, 41%`, `--sidebar-primary: 199, 90%, 69%` and `--sidebar-ring: 0, 0%, 98%`.
 
 ## Usage Guidelines
 
@@ -160,7 +157,8 @@ When making color changes or adding new components:
 - [ ] Check readability of text on colored backgrounds
 - [ ] Ensure brand identity colors are maintained (Deep Teal, Deep Blue, Sage Green)
 - [ ] Test with browser's developer tools color vision deficiency simulator
-- [ ] Verify hover and active states are visible in both themes
+- [ ] Verify hover, active and keyboard focus states in both themes. Check control boundaries, selection indicators and focus cues at 3∶1 against adjacent colors.
+- [ ] Run `npm test -- tests/theme-contrast.test.ts` to check theme pairs, then inspect the rendered controls for clipping, inherited styles, opacity and layered backgrounds.
 - [ ] Check that shadows and borders are visible in both modes
 - [ ] Ensure sidebar active states use Mint Green (`--sidebar-accent`)
 - [ ] Confirm header styling matches main Calvinist Parrot Ministries site aesthetic

@@ -135,6 +135,44 @@ describe("Personal Journal draft recovery", () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it("permits native scrolling on open and reveals a hidden editor or focused discard after resize", async () => {
+    const focus = vi.spyOn(HTMLTextAreaElement.prototype, "focus");
+    const observers = new Map<Element, () => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly resize: () => void) {}
+      observe(element: Element) { observers.set(element, this.resize); }
+      disconnect() {
+        for (const [element, resize] of observers) if (resize === this.resize) observers.delete(element);
+      }
+    });
+    await click("Write Today's Entry");
+    expect(focus).toHaveBeenCalledWith();
+    await write("A short draft.");
+    const field = editor();
+    const panel = field.parentElement!;
+    const discard = panel.querySelector("button")!;
+    field.scrollIntoView = vi.fn();
+    discard.scrollIntoView = vi.fn();
+    expect(document.activeElement).toBe(field);
+    vi.spyOn(panel, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 90, 320, 220));
+    const editorBounds = vi.spyOn(field, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 110, 280, 300));
+    observers.get(panel)!();
+    expect(field.scrollIntoView).not.toHaveBeenCalled();
+    expect(discard.scrollIntoView).not.toHaveBeenCalled();
+    editorBounds.mockReturnValue(new DOMRect(0, 340, 280, 300));
+    observers.get(panel)!();
+    expect(field.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    expect(document.activeElement).toBe(field);
+    discard.focus();
+    observers.get(panel)!();
+    expect(discard.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    expect(document.activeElement).toBe(discard);
+    expect(field.value).toBe("A short draft.");
+    await escape();
+    expect(observers.has(panel)).toBe(false);
+  });
+
   it("keeps the exact long entry after Escape and a remount until deliberate discard", async () => {
     await click("Start Your First Entry");
     await write();
@@ -987,7 +1025,8 @@ describe("Personal Journal draft recovery", () => {
     submit.mockResolvedValueOnce(stream({ type: "entry_created", entry: {} }));
     await click("Save Entry", { expectRefresh: false });
     expect(editor().value).toBe(text);
-    expect(document.body.textContent).toContain("We couldn’t confirm the save.");
+    expect(document.activeElement?.getAttribute("role")).toBe("alert");
+    expect(document.activeElement?.textContent).toContain("We couldn’t confirm the save.");
     const { draftId } = JSON.parse(String(submit.mock.calls[0][1]?.body));
     submit.mockResolvedValueOnce(stream({
       type: "entry_created",
