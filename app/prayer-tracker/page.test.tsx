@@ -464,12 +464,16 @@ it.each(["Delete", "Save changes"])("prevents competing edits during %s and retr
   });
 });
 
+function requestRevision(sequence: number) {
+  return new Date(Date.UTC(2026, 11, 16, 12, 0, 0, sequence)).toISOString();
+}
+
 function requestFixture() {
   const { data, fetchFixture } = familyFixture();
-  const item = { id: "move", requestText: "Rivera move", familyId: "two", status: "ACTIVE", dateUpdated: "initial", reopenId: null as string | null };
+  const item = { id: "move", requestText: "Rivera move", familyId: "two", status: "ACTIVE", dateUpdated: requestRevision(1), reopenId: null as string | null };
   const update = (status: string, reopenId: string | null = null) => {
     data.version++;
-    Object.assign(item, { status, dateUpdated: String(data.version), reopenId });
+    Object.assign(item, { status, dateUpdated: requestRevision(data.version), reopenId });
   };
   const partner = async (status: string) => {
     update(status);
@@ -529,7 +533,7 @@ it.each([false, true])("offers Undo for a confirmed Reopen, including interrupte
     const reopen = button("Reopen request");
     reopen.focus();
     await act(async () => { reopen.click(); reopen.click(); });
-    expect(actions).toEqual([{ expectedUpdatedAt: "2", isHouseholdRequest: false, reopenId: expect.any(String) }]);
+    expect(actions).toEqual([{ expectedUpdatedAt: requestRevision(2), isHouseholdRequest: false, reopenId: expect.any(String) }]);
     await act(async () => pending.resolve());
     expect(document.activeElement?.textContent).toContain("Rivera move is active again.");
     expect(button("Undo")).toBeDefined();
@@ -538,7 +542,7 @@ it.each([false, true])("offers Undo for a confirmed Reopen, including interrupte
     const undo = button("Undo");
     undo.focus();
     await act(async () => { undo.click(); undo.click(); });
-    expect(actions[1]).toEqual({ expectedUpdatedAt: "3", isHouseholdRequest: false, undoReopenId: actions[0].reopenId });
+    expect(actions[1]).toEqual({ expectedUpdatedAt: requestRevision(3), isHouseholdRequest: false, undoReopenId: actions[0].reopenId });
     expect(actions).toHaveLength(2);
     expect(document.activeElement?.textContent).toContain("Rivera move is back in Answered stories.");
     expect(button("Undo")).toBeUndefined();
@@ -587,7 +591,7 @@ it("keeps a draft when an interrupted Mark Answered in Edit is confirmed through
     await typeInto(requestInput(), "Keep my changes");
     expect(sheet.textContent).toContain("Mark Answered saves immediately.");
     await act(async () => button("Mark Answered", sheet).click());
-    expect(changes).toEqual([{ isHouseholdRequest: false, markAnswered: true, expectedUpdatedAt: "initial" }]);
+    expect(changes).toEqual([{ isHouseholdRequest: false, markAnswered: true, expectedUpdatedAt: requestRevision(1) }]);
     expect(sheet.textContent).toContain("Status: Answered");
     expect(sheet.querySelector('[role="alert"]')).toBeNull();
     expect(requestInput().value).toBe("Keep my changes");
@@ -686,7 +690,7 @@ it("explains a partner's conflicting note edit in family details and the request
     expect(document.activeElement).toBe(answer);
     expect(answer.getAttribute("aria-disabled")).toBe("false");
     expect(answer.textContent).toBe("Mark Answered");
-    expect(changes).toEqual([{ isHouseholdRequest: false, markAnswered: true, expectedUpdatedAt: "initial" }]);
+    expect(changes).toEqual([{ isHouseholdRequest: false, markAnswered: true, expectedUpdatedAt: requestRevision(1) }]);
     expect(dialog.textContent).toContain("Partner's edit");
     expect(dialog.querySelector('[role="alert"]')?.textContent).toBe("This request changed. Check the latest details before trying again.");
     await escapeDialog();
@@ -748,8 +752,8 @@ it("reviews a refreshed answer revision without replacing the draft's comparison
     await act(async () => button("Save changes", sheet).click());
     await vi.waitFor(() => expect(document.activeElement?.id).toBe("request-notice-move"));
     expect(changes).toEqual([
-      { isHouseholdRequest: false, markAnswered: true, expectedUpdatedAt: "initial" },
-      { isHouseholdRequest: false, markAnswered: true, expectedUpdatedAt: "3" },
+      { isHouseholdRequest: false, markAnswered: true, expectedUpdatedAt: requestRevision(1) },
+      { isHouseholdRequest: false, markAnswered: true, expectedUpdatedAt: requestRevision(3) },
       { isHouseholdRequest: false, linkedToFamily: "two", originalLinkedToFamily: "two", requestText: "My own wording" },
     ]);
   });
@@ -790,7 +794,7 @@ it.each([true, false])("pairs an answer replay with its saved details when refre
     return Response.json({
       id: item.id, ...(household ? { spaceId: "home" } : { familyId: "two" }),
       requestText: "Rivera relocation", notes: household ? null : "New notes",
-      status: "ANSWERED", dateUpdated: "new", answeredAt: "2026-12-12T12:30:00Z",
+      status: "ANSWERED", dateUpdated: requestRevision(2), answeredAt: "2026-12-12T12:30:00Z",
     });
   }, async showTab => {
     await showTab("requests");
@@ -803,12 +807,12 @@ it.each([true, false])("pairs an answer replay with its saved details when refre
     if (!household) expect(card.textContent).toContain("New notes");
     expect(card.textContent).toContain(household ? "Our Family" : "Reeds");
     expect(card.querySelector('a[href="/journal"]')?.textContent).toBe("From Journal");
-    expect(actions).toEqual([{ markAnswered: true, expectedUpdatedAt: "initial", isHouseholdRequest: household }]);
+    expect(actions).toEqual([{ markAnswered: true, expectedUpdatedAt: requestRevision(1), isHouseholdRequest: household }]);
   });
 });
 
-it("keeps details from a newer poll when an older answer replay arrives late", async () => {
-  const { item, partner, fetchList } = requestFixture();
+it.each(["poll", "reply"])("keeps the newer %s when an answer races a poll and the follow-up read fails", async newest => {
+  const { item, update, partner, fetchList } = requestFixture();
   const pending = Promise.withResolvers<Response>();
   let unavailable = false;
   await withTracker(async (path, init) => {
@@ -818,15 +822,27 @@ it("keeps details from a newer poll when an older answer replay arrives late", a
   }, async showTab => {
     await showTab("requests");
     await act(async () => button("Mark Answered").click());
-    Object.assign(item, { requestText: "Rivera latest", notes: "Latest notes" });
+    // The poll sees either an edit before the answer or a later reopen.
+    if (newest === "poll") update("ANSWERED");
+    Object.assign(item, { requestText: "Poll title", notes: "Poll notes" });
     await partner("ACTIVE");
+    expect(document.body.textContent).toContain("Poll notes");
     unavailable = true;
     await act(async () => pending.resolve(Response.json({
-      id: item.id, status: "ANSWERED", dateUpdated: "older", requestText: "Old reply", notes: null,
+      id: item.id, status: "ANSWERED", dateUpdated: requestRevision(newest === "poll" ? 2 : 3),
+      requestText: "Reply title", notes: null,
     })));
-    expect(document.body.textContent).toContain("Rivera latest");
-    expect(document.body.textContent).toContain("Latest notes");
-    expect(document.body.textContent).not.toContain("Old reply");
-    expect(button("Mark Answered")).toBeDefined();
+    if (newest === "poll") {
+      expect(document.body.textContent).toContain("Poll title");
+      expect(document.body.textContent).toContain("Poll notes");
+      expect(document.body.textContent).not.toContain("Reply title");
+      expect(button("Mark Answered")).toBeDefined();
+    } else {
+      expect(document.body.textContent).toContain("Reply title was marked answered.");
+      expect(button("Mark Answered")).toBeUndefined();
+      await act(async () => button("View answered stories").click());
+      expect(document.activeElement?.textContent).toBe("Reply title");
+      expect(document.body.textContent).not.toContain("Poll notes");
+    }
   });
 });

@@ -36,12 +36,14 @@ export function usePrayerSpace({ user, authLoading }: UsePrayerSpaceOptions) {
   }, []);
 
   const showSavedStatus = useCallback((before: UnifiedRequest, saved: UnifiedRequest) => {
-    // A replay can return a partner’s newer wording. Keep the details with
-    // their revision, preserving list-only links and any newer poll result.
-    setRequests(current => current.map(item => item.id === before.id && item.dateUpdated === before.dateUpdated
+    // Both endpoints return UTC ISO timestamps with milliseconds. A poll
+    // may have seen an intermediate edit or an even newer status change.
+    const revision = saved.dateUpdated;
+    if (saved.id !== before.id || !revision) return;
+    setRequests(current => current.map(item => item.id === saved.id && item.dateUpdated && item.dateUpdated < revision
       ? { ...item, requestText: saved.requestText, notes: saved.notes, status: saved.status,
           answeredAt: saved.answeredAt, lastPrayedAt: saved.lastPrayedAt,
-          dateUpdated: saved.dateUpdated, reopenId: saved.reopenId }
+          dateUpdated: revision, reopenId: saved.reopenId }
       : item));
   }, []);
 
