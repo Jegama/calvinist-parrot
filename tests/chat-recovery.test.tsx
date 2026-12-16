@@ -1164,3 +1164,22 @@ it("keeps typing and sending usable when session storage is unavailable", async 
   expect(editor().value).toBe(longQuestion);
   expect(editor().disabled).toBe(false);
 });
+
+it.each([[400, 1], [404, 5]])("offers a route back to chat for a %i after the expected attempts", async (status, attempts) => {
+  const original = transport.getMockImplementation()!;
+  const path = `/api/web/chats/${params.chatId}`;
+  transport.mockImplementation(async (url, options) =>
+    url === path ? new Response(null, { status }) : original(url, options));
+  await visit();
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(button("Try again")).toBeDefined();
+  }, { timeout: 4500 });
+  expect(transport.mock.calls.filter(([url]) => url === path)).toHaveLength(attempts);
+  expect(container.textContent).toContain("We couldn’t find this page.");
+  expect(container.querySelector('[role="alert"] a[href="/"]')?.textContent).toBe("Back to chat");
+  transport.mockImplementation(original);
+  await act(async () => { button("Try again")!.click(); });
+  expect(container.textContent).not.toContain("We couldn’t find this page.");
+  expect(editor().disabled).toBe(false);
+});

@@ -44,11 +44,14 @@ export function ModeContentSwitcher({
     <div className="mt-6">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="secondary" className="min-w-[180px]">
+          <Button variant="secondary" className="h-auto min-h-11 w-[180px] max-w-full whitespace-normal wrap-anywhere">
             {triggerLabel}
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent>
+        <DropdownMenuContent
+          collisionPadding={8}
+          className="min-w-0 max-w-(--radix-dropdown-menu-content-available-width) max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto wrap-anywhere"
+        >
           {options.map((option) => (
             <DropdownMenuItem key={option.value} onClick={() => setSelectedMode(option.value)}>
               {option.label}

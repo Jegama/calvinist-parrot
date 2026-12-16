@@ -180,6 +180,54 @@ it("remembers the cold consent request across the Google round trip and consumes
   expect(afterLoginPath()).toBe("/");
 });
 
+it("returns to previous answers after login even without tab storage", async () => {
+  history.replaceState(null, "", "/login?continue=answers");
+  const blocked = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Unavailable"); });
+  try {
+    await renderWithSession(<LoginForm />);
+    expect(container.textContent).toContain("Your Previous Questions");
+    transport.mockResolvedValueOnce(Response.json(signedIn));
+    await submit({ identifier: "reader", password: "test-password" });
+    expect(replace).toHaveBeenCalledWith("/profile#previous-questions");
+  } finally {
+    blocked.mockRestore();
+  }
+});
+
+it("remembers the answers destination once across Google sign-in and cancels it for an ordinary login", async () => {
+  history.replaceState(null, "", "/login?continue=answers");
+  await renderWithSession(<LoginForm />);
+  history.replaceState(null, "", "/auth/complete");
+  expect(afterLoginPath()).toBe("/profile#previous-questions");
+  expect(afterLoginPath()).toBe("/");
+
+  history.replaceState(null, "", "/login?continue=answers");
+  await renderWithSession(<LoginForm />);
+  history.replaceState(null, "", "/login");
+  await renderWithSession(<LoginForm />);
+  expect(afterLoginPath()).toBe("/");
+});
+
+it.each(["forgot-password", "register"])("keeps the archive destination through %s and back to login", async page => {
+  history.replaceState(null, "", "/login?continue=answers");
+  await renderWithSession(<LoginForm />);
+  const next = container.querySelector(`a[href^="/${page}"]`)!.getAttribute("href")!;
+  expect(next).toBe(`/${page}?continue=answers`);
+  history.replaceState(null, "", next);
+  if (page === "register") await renderWithSession(<RegisterForm />);
+  else {
+    const forgot = await ForgotPasswordPage({ searchParams: Promise.resolve({ continue: "answers" }) });
+    await act(async () => root.render(forgot));
+  }
+  const login = container.querySelector('a[href^="/login"]')!.getAttribute("href")!;
+  expect(login).toBe("/login?continue=answers");
+  history.replaceState(null, "", login);
+  await renderWithSession(<LoginForm />);
+  transport.mockResolvedValueOnce(Response.json(signedIn));
+  await submit({ identifier: "reader", password: "test-password" });
+  expect(replace).toHaveBeenCalledWith("/profile#previous-questions");
+});
+
 it("carries the share return through registration, login and the OAuth callback without a token in any auth link", async () => {
   const token = "A".repeat(43);
   saveShareContinuation(token);
@@ -234,12 +282,16 @@ it("preserves a shared conversation when the reader returns from the recovery fo
   expect(pendingShareToken()).toBe(token);
 });
 
-it.each(["original", "independent"])("resets a password from the email link in an %s tab", async tab => {
+it.each(["original", "independent", "archive"])("resets a password from the email link in an %s tab", async tab => {
   const originalTab = tab === "original";
   if (originalTab) saveShareContinuation("A".repeat(43));
+  if (tab === "archive") {
+    history.replaceState(null, "", "/login?continue=answers");
+    await renderWithSession(<LoginForm />);
+  }
   history.replaceState(null, "", "/reset-password?userId=reader&secret=reset-credential");
   await act(async () => root.render(<ResetPasswordPage />));
-  const marker = originalTab ? shareAuthQuery : "";
+  const marker = originalTab ? shareAuthQuery : tab === "archive" ? "?continue=answers" : "";
   expect(container.querySelector("a")?.getAttribute("href")).toBe("/forgot-password" + marker);
   transport.mockResolvedValueOnce(Response.json({ success: true }));
   vi.useFakeTimers();
@@ -257,7 +309,8 @@ it.each(["original", "independent"])("resets a password from the email link in a
   await renderWithSession(<LoginForm />);
   transport.mockResolvedValueOnce(Response.json(signedIn));
   await submit({ identifier: providerUser.email, password: "new-password" });
-  expect(push).toHaveBeenCalledWith(originalTab ? resumeSharePath : "/");
+  if (tab === "archive") expect(replace).toHaveBeenLastCalledWith("/profile#previous-questions");
+  else expect(push).toHaveBeenCalledWith(originalTab ? resumeSharePath : "/");
 });
 
 it("distinguishes a failed identity lookup from a confirmed guest before restoring drafts", async () => {

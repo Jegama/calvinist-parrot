@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { ArrowDown, Undo2 } from "lucide-react";
 
@@ -190,6 +191,9 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
             }, 150 * 2 ** attempt);
             return;
           }
+          // Unknown single-segment URLs also match this route. Allow a newly
+          // created conversation its normal retry window before showing a 404.
+          if (response.status === 400 || response.status === 404) throw new Error("We couldn’t find this page.");
           if (response.status === 403) {
             throw new Error("You do not have access to this conversation.");
           }
@@ -759,14 +763,19 @@ function ChatPageContent({ suspended, retrySession, reverify }: ReturnType<typeo
                   </div>
                 ) : pageError ? (
                   <div
-                    className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-destructive"
+                    className="space-y-3 rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-foreground [overflow-wrap:anywhere]"
                     role="alert"
                   >
-                    {pageError}
-                    <Button className="ms-2" onClick={() => {
-                      checkingOwner.current = false;
-                      void fetchChat();
-                    }}>Try again</Button>
+                    <p>{pageError}</p>
+                    <div className="flex flex-wrap gap-3">
+                      <Button className="h-auto min-h-11 whitespace-normal" onClick={() => {
+                        checkingOwner.current = false;
+                        void fetchChat();
+                      }}>Try again</Button>
+                      <Button asChild variant="outline" className="h-auto min-h-11 whitespace-normal text-center">
+                        <Link href="/">Back to chat</Link>
+                      </Button>
+                    </div>
                   </div>
                 ) : turns.length === 0 ? (
                   <p className="py-12 text-center text-muted-foreground">

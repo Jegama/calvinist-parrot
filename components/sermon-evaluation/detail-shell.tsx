@@ -34,6 +34,7 @@ import {
   fetchSermonPlaybackAuthorization,
   fetchSermonStatus,
 } from "./api";
+import { SermonBetaNotice } from "./beta-notice";
 import { canonicalDuplicateRedirectUrl } from "./canonical-redirect";
 import { SermonDetailActions } from "./detail-actions";
 import {
@@ -165,10 +166,7 @@ export function SermonEvaluationDetailFeature({
               onRetry={() => void capabilitiesQuery.refetch()}
             />
           ) : !capabilitiesQuery.data?.hasAccess ? (
-            <ErrorState
-              title="Private beta access required"
-              message="Your authenticated account does not have a server-managed sermon evaluator label."
-            />
+            <SermonBetaNotice report />
           ) : detailQuery.isPending || canonicalRedirectUrl ? (
             <DetailSkeleton />
           ) : detailQuery.isError || !detail ? (
@@ -1213,7 +1211,7 @@ function ErrorState({
 function DetailSkeleton() {
   return (
     <div className="container mx-auto max-w-7xl space-y-6" aria-label="Loading sermon evaluation">
-      <div className="h-4 w-48 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+      <div className="h-4 w-48 max-w-full animate-pulse rounded bg-muted motion-reduce:animate-none" />
       <div className="h-12 max-w-xl animate-pulse rounded bg-muted motion-reduce:animate-none" />
       <div className="h-32 animate-pulse rounded-xl border border-border bg-muted/30 motion-reduce:animate-none" />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">

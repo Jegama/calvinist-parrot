@@ -2,7 +2,7 @@
 
 "use client";
 
-import React, { useEffect, useState, useRef } from "react";
+import React, { useEffect, useLayoutEffect, useState, useRef } from "react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { MarkdownWithBibleVerses } from '@/components/MarkdownWithBibleVerses';
@@ -22,11 +22,14 @@ export default function DevotionalPage() {
     const [error, setError] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const hasFetched = useRef(false);
+    const initialScroll = useRef(0);
+    const verse = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
         // Prevent double-fetch in dev mode (React Strict Mode)
         if (hasFetched.current) return;
         hasFetched.current = true;
+        initialScroll.current = window.scrollY;
 
         async function getDevotional() {
             try {
@@ -55,6 +58,69 @@ export default function DevotionalPage() {
 
     useEffect(() => {
         if (data?.devotional) return observeDevotionalReading(data.readingId);
+    }, [data]);
+
+    useLayoutEffect(() => {
+        const passage = verse.current;
+        const readingId = data?.readingId;
+        if (!passage || !readingId) return;
+
+        let frame = 0;
+        let pendingVerse: MutationObserver | undefined;
+        const restore = (back: boolean, start: number) => {
+            const { devotionalPosition: saved, ...state } = window.history.state ?? {};
+            if (!saved) return;
+            window.history.replaceState(state, "");
+            if (!back || saved.readingId !== readingId || window.scrollY !== start) return;
+
+            // The verse can still be loading on either visit. Recheck its
+            // height when the text arrives unless the reader has moved.
+            const alignText = () => {
+                const top = saved.y + passage.offsetHeight - saved.verseHeight;
+                window.scrollTo({ top: Math.max(0, top), behavior: "instant" });
+            };
+            alignText();
+            const restored = window.scrollY;
+            pendingVerse = new MutationObserver(() => {
+                pendingVerse?.disconnect();
+                if (window.scrollY === restored) alignText();
+            });
+            pendingVerse.observe(passage, { childList: true, characterData: true, subtree: true });
+        };
+
+        // The account provider can hide the body before pagehide reaches
+        // this listener, making both scroll and height read as zero.
+        let devotionalPosition = { readingId, y: window.scrollY, verseHeight: passage.offsetHeight };
+        const measure = () => {
+            if (!document.body.hidden) {
+                devotionalPosition = { readingId, y: window.scrollY, verseHeight: passage.offsetHeight };
+            }
+        };
+        const remember = () => {
+            pendingVerse?.disconnect();
+            measure();
+            if (devotionalPosition.y <= 0) return;
+            window.history.replaceState({ ...window.history.state, devotionalPosition }, "");
+        };
+        const resume = (event: PageTransitionEvent) => {
+            if (!event.persisted) return;
+            const start = window.scrollY;
+            frame = requestAnimationFrame(() => restore(true, start));
+        };
+        const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+        restore(navigation?.type === "back_forward", initialScroll.current);
+        window.addEventListener("scroll", measure, { passive: true });
+        window.addEventListener("click", measure, true);
+        window.addEventListener("pagehide", remember, true);
+        window.addEventListener("pageshow", resume);
+        return () => {
+            cancelAnimationFrame(frame);
+            pendingVerse?.disconnect();
+            window.removeEventListener("scroll", measure);
+            window.removeEventListener("click", measure, true);
+            window.removeEventListener("pagehide", remember, true);
+            window.removeEventListener("pageshow", resume);
+        };
     }, [data]);
 
     if (error) {
@@ -96,13 +162,14 @@ export default function DevotionalPage() {
 
     const { bible_verse, title, devotional } = data;
 
+    // Avoid a second adjustment as the sticky header shrinks on return.
     return (
-        <Card className="max-w-2xl mx-auto mt-8 mb-8">
+        <Card className="max-w-2xl mx-auto mt-8 mb-8 [overflow-anchor:none]">
             <CardHeader>
                 <CardTitle className="text-2xl font-bold">{title}</CardTitle>
             </CardHeader>
             <CardContent>
-                <BibleVerseText reference={bible_verse} />
+                <div ref={verse}><BibleVerseText reference={bible_verse} /></div>
                 <p> - {bible_verse} (BSB)</p>
                 <br />
                 <MarkdownWithBibleVerses content={devotional} />

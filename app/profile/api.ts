@@ -2,11 +2,14 @@
 
 import type { ProfileIdentity, ProfileOverviewResponse } from "./types";
 
+export class ProfileSessionError extends Error {}
+
 /**
  * Fetch complete profile overview including questions, stats, space, and membership
  */
 export async function fetchProfileOverview(): Promise<ProfileOverviewResponse> {
   const response = await fetch(`/api/profile/overview`);
+  if (response.status === 401 || response.status === 403) throw new ProfileSessionError();
   if (!response.ok) {
     throw new Error("Failed to load profile overview");
   }

@@ -11,7 +11,7 @@ import { ProfileIdentityFields } from "@/components/ProfileIdentityFields";
 import { Label } from "@/components/ui/label";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth, type AuthResponse } from "@/hooks/use-auth";
-import { afterLoginPath, authFormHref, rememberAuthReturn } from "@/lib/mcp/auth-return";
+import { afterLoginPath, authContinuation, authFormHref, rememberAuthReturn } from "@/lib/mcp/auth-return";
 
 export function RegisterForm() {
   const [submitting, setSubmitting] = useState(false);
@@ -21,11 +21,11 @@ export function RegisterForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const consentQuery = searchParams.get("mcpConsent");
-  const shareReturn = searchParams.get("continue") === "share" || searchParams.has("oauth");
+  const continuation = consentQuery ? null : authContinuation(searchParams.get("continue"), searchParams.has("oauth"));
   const { user, setUser, verificationEmailSent, updateCredentials } = useAuth();
 
   useEffect(() => {
-    rememberAuthReturn(consentQuery, shareReturn);
+    rememberAuthReturn(consentQuery, continuation);
     if (searchParams.get("oauth") === "failed") {
       setErrorMessage("Google signup failed. Please try again.");
       return;
@@ -34,7 +34,7 @@ export function RegisterForm() {
     if (searchParams.get("oauth") === "missing_credentials") {
       setErrorMessage("Google signup could not be completed.");
     }
-  }, [consentQuery, searchParams, shareReturn]);
+  }, [consentQuery, continuation, searchParams]);
 
   const handleRegister = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -57,7 +57,7 @@ export function RegisterForm() {
       }
 
       setUser(payload.user, payload.profile, payload.verificationEmailSent);
-      if (payload.user.emailVerification) router.push(afterLoginPath(consentQuery));
+      if (payload.user.emailVerification) router.push(afterLoginPath(consentQuery, continuation));
       else setRegisteredEmail(payload.user.email);
     } catch (error: unknown) {
       if (error instanceof Error) {
@@ -108,7 +108,7 @@ export function RegisterForm() {
               {submitting ? "Sending…" : verificationEmailSent ? "Resend verification email" : "Send verification email"}
             </Button>
           )}
-          <Button type="button" onClick={() => router.push(afterLoginPath(consentQuery))}>Continue to Parrot</Button>
+          <Button type="button" onClick={() => router.push(afterLoginPath(consentQuery, continuation))}>Continue to Parrot</Button>
         </CardContent>
       </Card>
     );
@@ -157,7 +157,7 @@ export function RegisterForm() {
             </Button>
             <div className="mt-4 text-center text-sm">
               Already have an account?{" "}
-              <Link href={authFormHref("/login", consentQuery, shareReturn)} className="underline">
+              <Link href={authFormHref("/login", consentQuery, continuation)} className="underline">
                 Login
               </Link>
             </div>

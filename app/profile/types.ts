@@ -1,5 +1,6 @@
 export type Question = {
   id: string;
+  userId: string | null;
   question: string;
   reviewed_answer: string;
 };
@@ -19,7 +20,7 @@ export type ProfileStats = {
 
 export type ProfileOverviewResponse = {
   questions: Question[];
-  profile: (ProfileStats & ProfileIdentity & { displayName: string }) | null;
+  profile: (ProfileStats & ProfileIdentity & { displayName: string; appwriteUserId: string }) | null;
   space: RawPrayerSpace;
   membership: RawMembershipInfo | null;
 };

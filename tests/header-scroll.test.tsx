@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
-import { act, Profiler, useEffect, useRef, type ReactNode } from "react";
+import { act, Profiler, useEffect, useRef, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: null, loading: false }) }));
+const page = vi.hoisted(() => ({ path: "/", name: "" }));
+vi.mock("next/navigation", () => ({ usePathname: () => page.path }));
+vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: page.name ? {} : null, displayName: page.name, loading: false }) }));
 vi.mock("@/components/theme-toggle", () => ({ ThemeToggle: () => <button>Theme</button> }));
 vi.mock("next/image", () => ({ default: ({ alt }: { alt: string }) => <span role="img" aria-label={alt} /> }));
-vi.mock("next/link", () => ({ default: ({ href, children }: { href: string; children: ReactNode }) => <a href={href}>{children}</a> }));
+vi.mock("next/link", () => ({
+  default: ({ prefetch, ...props }: ComponentProps<"a"> & { prefetch: boolean }) => <a {...props} data-next-link="" data-prefetch={prefetch} />,
+}));
 
 import { Header } from "@/components/Header";
 import { HeaderConfigProvider, useHeaderConfig } from "@/components/providers/header-config-provider";
@@ -34,6 +38,8 @@ describe("header scroll source", () => {
   let disconnect: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    page.path = "/";
+    page.name = "";
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("scrollY", 0);
     headerCommit.mockClear();
@@ -55,6 +61,60 @@ describe("header scroll source", () => {
     document.body.style.removeProperty("--app-header-height");
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["/devotional", "/devotional", "page"],
+    ["/documentation-parrot-chat", "/about", "location"],
+    ["/llm-evaluation-dashboard/framework", "/llm-evaluation-dashboard", "location"],
+    ["/church-finder/guide", "/church-finder", "location"],
+  ])("keeps navigation usable on %s and marks the current destination", async (path, href, current) => {
+    page.path = path;
+    vi.stubGlobal("scrollY", 700);
+    await act(async () => { root.render(<Harness chat={false} />); });
+    const header = container.querySelector("header")!;
+    expect((header.firstElementChild as HTMLElement).style.height).toBe("2.5rem");
+    const more = [...header.querySelectorAll("button")].find(button => button.textContent === "More")!;
+    expect(more.closest('[inert], [aria-hidden="true"]')).toBeNull();
+    if (href !== "/llm-evaluation-dashboard") {
+      expect(header.querySelector("nav [aria-current]")?.getAttribute("href")).toBe(href);
+    }
+    await act(async () => {
+      more.focus();
+      more.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    const selected = document.querySelectorAll('[role="menuitem"][aria-current]');
+    expect(selected).toHaveLength(1);
+    expect(selected[0].getAttribute("href")).toBe(href);
+    expect(selected[0].getAttribute("aria-current")).toBe(current);
+    // The dynamic devotional needs a document navigation to restore on Back.
+    // Exercise both the rendered desktop links and the portaled mobile items.
+    expect(document.querySelectorAll('a[href="/about"]')).toHaveLength(2);
+    for (const link of document.querySelectorAll("a")) {
+      expect(link.hasAttribute("target")).toBe(false);
+      expect(link.hasAttribute("data-next-link")).toBe(path !== "/devotional");
+      if (path !== "/devotional") expect(link.getAttribute("data-prefetch")).toBe("false");
+    }
+  });
+
+  it("gives each account destination one native focus target and labels the signed-in profile", async () => {
+    page.path = "/login";
+    await act(async () => { root.render(<Harness chat={false} />); });
+    expect(container.querySelector('a[href="/login"]')?.getAttribute("aria-current")).toBe("page");
+    expect(container.querySelector('a[href="/register"]')).not.toBeNull();
+    expect(container.querySelector("a button")).toBeNull();
+    page.path = "/profile";
+    page.name = "A very long account display name";
+    await act(async () => { root.render(<Harness chat={false} />); });
+    const profiles = container.querySelectorAll('a[href="/profile"]');
+    expect(profiles).toHaveLength(1);
+    expect(profiles[0].getAttribute("aria-label")).toContain("Profile");
+    expect(profiles[0].getAttribute("aria-label")).toContain(page.name);
+    expect(profiles[0].getAttribute("aria-current")).toBe("page");
+    expect(profiles[0].querySelector("button, a, [tabindex]")).toBeNull();
+    page.path = "/devotional";
+    await act(async () => { root.render(<Harness chat={false} />); });
+    expect(container.querySelector('a[href="/profile"]:not([data-next-link])')?.getAttribute("aria-label")).toContain(page.name);
   });
 
   it("follows the transcript, ignores other scrolling, and stays compact until near the top", async () => {
@@ -125,5 +185,6 @@ describe("header scroll source", () => {
       window.dispatchEvent(new Event("scroll"));
     });
     expect(row.style.height).toBe("1.7rem");
+    expect(container.querySelector("header nav")?.hasAttribute("inert")).toBe(true);
   });
 });

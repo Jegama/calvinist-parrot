@@ -17,7 +17,7 @@ const session = {
   authenticated: true,
   user: { $id: "reader", name: "Fictional reader", email: "reader@example.test", labels: [] },
 };
-const overview = { profile: { displayName: session.user.name, denomination: "reformed-baptist" }, questions: [] };
+const overview = { profile: { appwriteUserId: session.user.$id, displayName: session.user.name, denomination: "reformed-baptist" }, questions: [] };
 const profileKey = ["profile-overview", session.user.$id];
 const draftKey = questionDraftKey(session.user.$id)!;
 const transport = vi.fn<typeof fetch>();
