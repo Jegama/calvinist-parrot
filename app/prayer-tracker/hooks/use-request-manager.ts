@@ -7,7 +7,6 @@ const EMPTY_REQUEST_SHEET: PersonalSheetState = {
   id: "",
   requestText: "",
   notes: "",
-  status: "ACTIVE",
   linkedToFamily: "household",
   lastPrayedAt: "",
 };
@@ -102,7 +101,7 @@ export function useRequestManager({ user, refreshLists, showSavedStatus, onFamil
       id: item.id,
       requestText: item.requestText,
       notes: item.notes ?? "",
-      status: item.status ?? "ACTIVE",
+      originalUpdatedAt: item.dateUpdated,
       linkedToFamily: linkedTo,
       originalLinkedToFamily: linkedTo,
       lastPrayedAt: lastPrayedDate,
@@ -206,7 +205,9 @@ export function useRequestManager({ user, refreshLists, showSavedStatus, onFamil
   async function changeStatus(item: UnifiedRequest, kind: RequestStatusChange["kind"]) {
     if (!user || changingStatus.current || (kind === "undo" && !item.reopenId)) return;
     const editor = original.current;
-    const editing = () => editor === item && editor === original.current;
+    // A reviewed retry uses the latest saved row. Keep the opening snapshot
+    // for draft comparisons and to isolate late responses from another editor.
+    const editing = () => editor?.id === item.id && editor === original.current;
     const retry = statusChange?.id === item.id && statusChange.kind === kind && statusChange.expectedUpdatedAt === item.dateUpdated;
     const reopenId = kind === "reopen" ? (retry ? statusChange.reopenId : crypto.randomUUID())
       : kind === "undo" ? item.reopenId! : undefined;
@@ -255,6 +256,5 @@ export function useRequestManager({ user, refreshLists, showSavedStatus, onFamil
     answerError,
     statusChange,
     changeStatus,
-    markEditedRequestAnswered: () => original.current && changeStatus(original.current, "answer"),
   } as const;
 }

@@ -280,9 +280,9 @@ function PrayerTrackerContent({ user, loading: authLoading }: Pick<ReturnType<ty
         />
 
         <RequestSheet
-          name={editedRequest?.requestText ?? ""}
+          savedRequest={editedRequest}
           isOpen={requestManager.isRequestSheetOpen}
-          sheetState={{ ...requestManager.requestSheet, status: editedRequest?.status ?? requestManager.requestSheet.status }}
+          sheetState={requestManager.requestSheet}
           families={families}
           pendingAction={requestManager.requestSheetAction}
           error={requestManager.requestSheetError ?? (editedRequest?.status === "ANSWERED" ? null : requestManager.answerError)}
@@ -293,7 +293,7 @@ function PrayerTrackerContent({ user, loading: authLoading }: Pick<ReturnType<ty
           onCloseAutoFocus={restoreRequestFocus}
           onUpdate={requestManager.handleRequestSheetChange}
           onSave={requestManager.saveRequestSheet}
-          onMarkAnswered={requestManager.markEditedRequestAnswered}
+          onMarkAnswered={item => requestManager.changeStatus(item, "answer")}
           onDelete={() => {
             if (requestManager.requestSheet.id) {
               const isHouseholdRequest = requestManager.requestSheet.originalLinkedToFamily === "household";

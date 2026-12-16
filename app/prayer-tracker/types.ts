@@ -114,7 +114,7 @@ export type PersonalSheetState = {
   id: string;
   requestText: string;
   notes: string;
-  status: "ACTIVE" | "ANSWERED" | "ARCHIVED";
+  originalUpdatedAt?: string;
   linkedToFamily: string; // "household" or a familyId
   originalLinkedToFamily?: string; // Track original value to detect changes
   lastPrayedAt: string;

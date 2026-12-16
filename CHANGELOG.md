@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.9.0 — December 15, 2026
+## 4.9.0 — December 16, 2026
 
 - In Prayer Tracker, reopen a request from Answered stories and use Undo to restore its original answer date. When your partner moves a request out of your filtered list, follow the notice to its new location. [#213](https://github.com/Jegama/calvinist-parrot/pull/213)
 - Apply the Prisma migration `20261215000000_prayer_request_reopen` before deployment. Refresh older Prayer Tracker tabs before changing a request’s status.

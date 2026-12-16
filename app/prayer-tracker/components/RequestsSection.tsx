@@ -143,8 +143,10 @@ export function RequestsSection({
     const completed = action.current && !busy ? action.current : null;
     if (completed) action.current = null;
     const id = completed ?? (lost ? last.id : null);
-    if (busy && action.current === id) return;
-    if (id && (document.activeElement === document.body || (last?.id === id && document.activeElement === last.element))) {
+    if (!id || (busy && action.current === id)) return;
+    // The editor restores focus to this notice on close if its trigger disappeared.
+    if (document.querySelector('[data-request-sheet][data-state="open"]')) return;
+    if (document.activeElement === document.body || (last?.id === id && document.activeElement === last.element)) {
       (document.getElementById(`request-notice-${id}`) ?? document.getElementById("request-filter"))?.focus();
     }
   });

@@ -695,3 +695,83 @@ it("explains a partner's conflicting note edit in family details and the request
     expect(document.body.textContent).not.toContain("was reopened");
   });
 });
+
+it("reviews a refreshed answer revision without replacing the draft's comparison fields", async () => {
+  const { item, update, partner, fetchList } = requestFixture();
+  const changes: object[] = [];
+  await withTracker(async (path, init) => {
+    if (!path.endsWith("/requests/move")) return fetchList(path, init);
+    const body = JSON.parse(String(init!.body));
+    changes.push(body);
+    if (changes.length === 1) {
+      update("ACTIVE");
+      Object.assign(item, { requestText: "Rivera relocation", familyName: "Reeds", notes: "Partner's notes", lastPrayedAt: "2026-12-03T12:30:00Z" });
+      return Response.json({ error: "This request changed." }, { status: 409 });
+    }
+    if (body.markAnswered) update("ANSWERED");
+    return Response.json(item);
+  }, async showTab => {
+    await showTab("requests");
+    button("Edit").focus();
+    await act(async () => button("Edit").click());
+    const sheet = document.querySelector("[data-request-sheet]")!;
+    await typeInto(requestInput(), "My own wording");
+    button("Mark Answered", sheet).focus();
+    await act(async () => button("Mark Answered", sheet).click());
+    expect(sheet.querySelector('[role="alert"]')?.textContent).toBe("This request changed.");
+    const review = () => sheet.querySelector("details")!;
+    expect(review()?.querySelector("summary")?.textContent).toBe("Review latest request");
+    expect(document.activeElement).toBe(review().querySelector("summary"));
+    await act(async () => review().querySelector("summary")!.click());
+    expect(review().open).toBe(true);
+    expect(review().textContent).toContain("Rivera relocation");
+    expect(review().textContent).toContain("Partner's notes");
+    expect(review().textContent).toContain("Reeds");
+    expect(review().textContent).toContain("2026");
+    expect(requestInput().value).toBe("My own wording");
+
+    // A second change while reading requires review of that revision, too.
+    button("Mark latest as answered", review()).focus();
+    Object.assign(item, { notes: "Updated again" });
+    await partner("ACTIVE");
+    expect(review().open).toBe(false);
+    expect(document.activeElement).toBe(review().querySelector("summary"));
+    expect(review().textContent).toContain("Updated again");
+    await act(async () => review().querySelector("summary")!.click());
+    const retry = button("Mark latest as answered", review());
+    retry.focus();
+    await act(async () => { retry.click(); retry.click(); });
+    expect(document.activeElement).toBe(sheet.querySelector('[role="status"]'));
+    expect(sheet.textContent).toContain("Status: Answered");
+    expect(sheet.querySelector('[role="alert"]')).toBeNull();
+    expect(requestInput().value).toBe("My own wording");
+    await act(async () => button("Save changes", sheet).click());
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe("request-notice-move"));
+    expect(changes).toEqual([
+      { isHouseholdRequest: false, markAnswered: true, expectedUpdatedAt: "initial" },
+      { isHouseholdRequest: false, markAnswered: true, expectedUpdatedAt: "3" },
+      { isHouseholdRequest: false, linkedToFamily: "two", originalLinkedToFamily: "two", requestText: "My own wording" },
+    ]);
+  });
+});
+
+it.each(["draft", "save"])("keeps the draft and handles focus on %s when a request moves away", async target => {
+  const { item, partner, fetchList } = requestFixture();
+  await withTracker(fetchList, async showTab => {
+    await showTab("requests");
+    await act(async () => button("Edit").click());
+    const sheet = document.querySelector("[data-request-sheet]")!;
+    await typeInto(requestInput(), "Keep this draft");
+    const save = button("Save changes", sheet);
+    (target === "draft" ? requestInput() : save).focus();
+    item.id = "moved";
+    await partner("ACTIVE");
+    expect(requestInput().value).toBe("Keep this draft");
+    const alert = sheet.querySelector('[role="alert"]');
+    expect(document.activeElement).toBe(target === "draft" ? requestInput() : alert);
+    expect(alert?.textContent).toContain("moved or was removed");
+    expect(button("Mark Answered", sheet)).toBeUndefined();
+    expect(button("Mark latest as answered", sheet)).toBeUndefined();
+    expect(button("Save changes", sheet).disabled).toBe(true);
+  });
+});
