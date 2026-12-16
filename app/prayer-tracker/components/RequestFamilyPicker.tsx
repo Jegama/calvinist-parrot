@@ -108,7 +108,7 @@ export function RequestFamilyPicker({ families, value, onValueChange }: RequestF
           searchRef.current?.focus();
         }}
       >
-        <label htmlFor={pickerId} className="px-1 text-sm font-medium">Search families</label>
+        <label htmlFor={pickerId} className="px-1 text-sm font-medium">Search families, parents or children</label>
         <div className="flex items-center gap-2">
           <Input
             id={pickerId}

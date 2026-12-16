@@ -1,6 +1,6 @@
 {
   "name": "calvinist-parrot",
-  "version": "4.6.1",
+  "version": "4.7.0",
   "private": true,
   "engines": {
     "node": "26.x"

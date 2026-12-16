@@ -3,17 +3,19 @@ import { ARCHIVED_CATEGORY, DEFAULT_ADULT_CAPACITY, DEFAULT_CHILD_CAPACITY } fro
 
 export const defaultCategories = ["Church Friends", "Neighbors", "Extended Family", "Missionaries", "Coworkers"];
 
-export function isFamilyArchived(family: Pick<Family, "categoryTag" | "archivedAt">) {
+export function isFamilyArchived(family: { archivedAt?: string | Date | null; categoryTag?: string | null }) {
   return Boolean(family.archivedAt) || family.categoryTag === ARCHIVED_CATEGORY;
 }
 
-export function filterFamiliesByName(families: Family[], query: string, categoryFilter = "all") {
-  const search = query.trim().toLocaleLowerCase();
+export function filterFamiliesByName(families: Family[], query: string, categoryFilter = "") {
+  const normalize = (name: string) => name.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+  const search = normalize(query);
   return families
     .filter((family) => {
-      if (!family.familyName.toLocaleLowerCase().includes(search)) return false;
-      if (categoryFilter === ARCHIVED_CATEGORY) return isFamilyArchived(family);
-      return !isFamilyArchived(family) && (categoryFilter === "all" || family.categoryTag === categoryFilter);
+      if (isFamilyArchived(family) !== (categoryFilter === ARCHIVED_CATEGORY)) return false;
+      if (categoryFilter && categoryFilter !== ARCHIVED_CATEGORY && family.categoryTag !== categoryFilter) return false;
+      return !search || [family.familyName, family.parents, ...(family.children ?? [])]
+        .some(name => name && normalize(name).includes(search));
     })
     .sort((a, b) => a.familyName.localeCompare(b.familyName, undefined, { sensitivity: "base" }));
 }
@@ -80,19 +82,20 @@ export async function readErrorMessage(response: Response) {
   return "Unable to process this request right now.";
 }
 
-/**
- * Resolves the final category tag from form state.
- * Returns empty string if "none" is selected or if custom is selected but empty.
- */
+// A custom category can itself be named "none", "all" or "__custom".
+export function categoryOption(tag: string) {
+  return `tag:${tag}`;
+}
+
+// A partner may remove the last active card in a category. Keep the selection
+// visible only in the filter or draft using it, never in the restore choices.
+export function withSelectedCategory(categories: string[], selected: string) {
+  return selected && !categories.includes(selected) ? [...categories, selected] : categories;
+}
+
 export function resolveCategoryTag(categorySelect: string, customCategory: string): string {
-  const trimmedCustom = customCategory.trim();
-  if (categorySelect === "__custom") {
-    return trimmedCustom;
-  }
-  if (categorySelect === "none") {
-    return "";
-  }
-  return categorySelect;
+  if (categorySelect === "__custom") return customCategory.trim();
+  return categorySelect.startsWith("tag:") ? categorySelect.slice(4) : "";
 }
 
 /**
@@ -109,6 +112,7 @@ export function validateFamilyForm(form: NewFamilyFormState): string | null {
   if (form.categorySelect === "__custom" && !resolvedCategory) {
     return "Please provide a category name.";
   }
+  if (form.categorySelect === "__custom" && resolvedCategory === ARCHIVED_CATEGORY) return "Choose a category other than Archived.";
 
   return null;
 }
@@ -206,7 +210,7 @@ export function resetFamilyForm(preserveCategory?: string): NewFamilyFormState {
     familyName: "",
     parents: "",
     children: "",
-    categorySelect: preserveCategory || "none",
+    categorySelect: preserveCategory ? categoryOption(preserveCategory) : "none",
     customCategory: "",
   };
 }

@@ -98,6 +98,8 @@ export type FamilySheetState = NewFamilyFormState & {
   id: string;
   lastPrayedAt: string;
   archivedAt: string | null;
+  archived?: boolean;
+  restoreCategory?: string | null;
 };
 
 export type NewPersonalFormState = {

@@ -14,7 +14,7 @@ applyTo: "app/prayer-tracker/**"
 
 ## Data Persistence
 - Rotation confirmation must persist to `prayerRotation`, `prayerLog`, and update request statuses.
-- Categories for families use `categoryTag` field; archived families use `ARCHIVED_CATEGORY` constant.
+- Archive a family by setting `archivedAt` and preserving `categoryTag`. Use `isFamilyArchived` for the directory so legacy `ARCHIVED_CATEGORY` tags still appear under Archived. Restore to an available category or explicitly choose no category.
 
 ## UI Patterns
 - Components in `components/` folder: `FamilySection`, `RequestsSection`, etc.

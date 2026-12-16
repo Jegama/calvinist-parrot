@@ -3,11 +3,10 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardTitleButton } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Separator } from "@/components/ui/separator";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Family, NewFamilyFormState } from "../types";
-import { useCallback, useMemo, useState } from "react";
-import { formatRelative, isFamilyArchived } from "../utils";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { categoryOption, formatRelative, isFamilyArchived, resolveCategoryTag, withSelectedCategory } from "../utils";
 import { ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { ARCHIVED_CATEGORY } from "../constants";
 
@@ -15,6 +14,45 @@ const joinClassNames = (base: string, extra?: string) => {
   if (!extra) return base;
   return [base, extra].filter(Boolean).join(" ");
 };
+
+// A two-column grid can shrink enough to clamp scrollY on rotation. Keep
+// the same card and offset, including the second column of an open detail.
+function keepFamilyInView(grid: HTMLDivElement | null) {
+  if (!grid) return;
+  let width = window.innerWidth;
+  let adjustedScroll = -1;
+  let anchor: { card: Element; top: number } | undefined;
+  const remember = (event?: Event) => {
+    if (width !== window.innerWidth || (event?.type === "scroll" && adjustedScroll === window.scrollY)) return;
+    adjustedScroll = -1;
+    const cards = Array.from(grid.children);
+    const header = document.querySelector(".app-header")?.getBoundingClientRect().bottom ?? 0;
+    const selected = cards.find(card => card.contains(event?.target instanceof Element ? event.target : document.activeElement));
+    const bounds = selected?.getBoundingClientRect();
+    const card = bounds && bounds.top < window.innerHeight && bounds.bottom > header ? selected
+      : grid.getBoundingClientRect().top < header && cards.find(card => card.getBoundingClientRect().bottom > header);
+    anchor = card ? { card, top: card.getBoundingClientRect().top } : undefined;
+  };
+  const reflow = () => {
+    if (width === window.innerWidth) return;
+    width = window.innerWidth;
+    if (!anchor?.card.isConnected) return;
+    const top = Math.min(anchor.top, window.innerHeight - 80);
+    window.scrollBy({ top: anchor.card.getBoundingClientRect().top - top, behavior: "instant" });
+    adjustedScroll = window.scrollY;
+  };
+  remember();
+  grid.addEventListener("focusin", remember);
+  grid.addEventListener("click", remember);
+  window.addEventListener("scroll", remember);
+  window.addEventListener("resize", reflow);
+  return () => {
+    grid.removeEventListener("focusin", remember);
+    grid.removeEventListener("click", remember);
+    window.removeEventListener("scroll", remember);
+    window.removeEventListener("resize", reflow);
+  };
+}
 
 type FamilySectionProps = {
   className?: string;
@@ -47,12 +85,15 @@ export function FamilySection({
   onEditFamily,
   onViewFamilyDetail,
 }: FamilySectionProps) {
+  const search = useRef<HTMLInputElement>(null);
+  const [adding, setAdding] = useState(false);
+
   // Pagination state
   const PAGE_SIZE = 10;
   const [pagesByCategory, setPagesByCategory] = useState<Record<string, number>>({});
   const total = filteredFamilies.length;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const activePage = pagesByCategory[categoryFilter] ?? 1;
+  const activePage = Object.hasOwn(pagesByCategory, categoryFilter) ? pagesByCategory[categoryFilter] : 1;
   const currentPage = Math.min(activePage, totalPages);
 
   const setPageForFilter = useCallback(
@@ -85,17 +126,16 @@ export function FamilySection({
 
   const canPrev = currentPage > 1;
   const canNext = currentPage < totalPages;
-  const selectableCategories = useMemo(
-    () => categories.filter((category) => category !== ARCHIVED_CATEGORY),
-    [categories]
-  );
+  const filterCategories = withSelectedCategory([...categories, ARCHIVED_CATEGORY], categoryFilter);
+  const newFamilyCategories = withSelectedCategory(categories, resolveCategoryTag(newFamily.categorySelect, ""));
+  const emptyCategory = !familySearch && categoryFilter && total === 0;
   const showArchiveMetadata = categoryFilter === ARCHIVED_CATEGORY;
 
   const paginationControls = (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
       <span>
         {Math.min((currentPage - 1) * PAGE_SIZE + 1, total)}-{Math.min(currentPage * PAGE_SIZE, total)} of {total}
-        {categoryFilter !== "all" ? ` in ${categoryFilter}` : ""} · Page {currentPage} / {totalPages}
+        {categoryFilter ? ` in ${categoryFilter}` : ""} · Page {currentPage} / {totalPages}
       </span>
       <div className="flex max-w-full items-center gap-1 [&>button]:size-11 [&>button]:px-0">
         <Button
@@ -143,122 +183,127 @@ export function FamilySection({
       <CardHeader className="space-y-2">
         <CardTitle className="text-2xl font-serif">Family Cards</CardTitle>
         <CardDescription>
-          Shepherd household relationships, surface recent prayer touches, and keep archived families close at hand.
+          Choose a family name to view details and prayer requests.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
-        <div className="space-y-4 rounded-2xl border border-primary/10 bg-muted/30 p-4">
-          <div className="space-y-1">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">Create</p>
-            <h3 className="text-base font-serif text-foreground">Add a new family</h3>
-            <p className="text-sm text-muted-foreground">
-              Capture the parents, children, and category that anchor this family in your rotation.
-            </p>
-          </div>
-          <div className="grid gap-3 md:grid-cols-2">
-            <Input
-              placeholder="Family name"
-              value={newFamily.familyName}
-              onChange={(event) => onNewFamilyChange({ familyName: event.target.value })}
-            />
-            <Input
-              placeholder="Parents"
-              value={newFamily.parents}
-              onChange={(event) => onNewFamilyChange({ parents: event.target.value })}
-            />
-            <Input
-              placeholder="Children (comma-separated)"
-              value={newFamily.children}
-              onChange={(event) => onNewFamilyChange({ children: event.target.value })}
-            />
-            <div className="space-y-2">
-              <Select
-                value={newFamily.categorySelect}
-                onValueChange={(value) =>
-                  onNewFamilyChange({
-                    categorySelect: value,
-                    customCategory: value === "__custom" ? newFamily.customCategory : "",
-                  })
-                }
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder="Select category" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">No category</SelectItem>
-                  {selectableCategories.map((category) => (
-                    <SelectItem key={category} value={category}>
-                      {category}
-                    </SelectItem>
-                  ))}
-                  <SelectItem value="__custom">Add new category...</SelectItem>
-                </SelectContent>
-              </Select>
-              {newFamily.categorySelect === "__custom" && (
-                <Input
-                  placeholder="New category name"
-                  value={newFamily.customCategory}
-                  onChange={(event) => onNewFamilyChange({ customCategory: event.target.value })}
-                />
-              )}
-            </div>
-          </div>
-          {familyFormError && <p className="text-xs text-destructive">{familyFormError}</p>}
-          <Button onClick={onCreateFamily} className="w-full md:w-auto">
-            Add Family
+        <div className="grid gap-3 sm:grid-cols-2 sm:items-end">
+          <label className="following-child:mt-1 text-sm font-medium">
+            <span>Search families, parents or children</span>
+            <span className="relative block">
+              <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                ref={search}
+                type="search"
+                className="h-11 pl-10"
+                placeholder="Search by name"
+                value={familySearch}
+                onChange={(event) => {
+                  onFamilySearchChange(event.target.value);
+                  setPageForFilter(1);
+                }}
+              />
+            </span>
+          </label>
+          <Select
+            value={categoryFilter ? categoryOption(categoryFilter) : "all"}
+            onValueChange={value => handleCategoryFilterChange(resolveCategoryTag(value, ""))}
+          >
+            <SelectTrigger aria-label="Filter by category" className="h-11">
+              <SelectValue placeholder="Filter by category" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All categories</SelectItem>
+              {filterCategories.map(category => (
+                <SelectItem key={category} value={categoryOption(category)}>{category}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" className="min-h-11" aria-expanded={adding} onClick={() => setAdding(!adding)}>
+            {adding ? "Hide form" : "Add a family"}
           </Button>
+          {(familySearch || emptyCategory) && (
+            <Button type="button" variant="ghost" className="min-h-11" onClick={() => {
+              if (emptyCategory) handleCategoryFilterChange("");
+              else {
+                onFamilySearchChange("");
+                setPageForFilter(1);
+              }
+              search.current?.focus();
+            }}>
+              {emptyCategory ? "Clear filter" : "Clear search"}
+            </Button>
+          )}
         </div>
-
-        <Separator />
-
-        <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-          <div className="space-y-1">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">Overview</p>
-            <h3 className="text-base font-serif text-foreground">Current families</h3>
-            <p className="text-sm text-muted-foreground">Tap a card for details.</p>
+        {adding && (
+          <div className="space-y-4 rounded-2xl border border-primary/10 bg-muted/30 p-4">
+            <h3 className="text-base font-serif text-foreground">Add a new family</h3>
+            <div className="grid gap-3 md:grid-cols-2">
+              <Input
+                aria-label="Family name" placeholder="Family name"
+                value={newFamily.familyName}
+                onChange={(event) => onNewFamilyChange({ familyName: event.target.value })}
+              />
+              <Input
+                aria-label="Parents" placeholder="Parents"
+                value={newFamily.parents}
+                onChange={(event) => onNewFamilyChange({ parents: event.target.value })}
+              />
+              <Input
+                aria-label="Children (comma-separated)" placeholder="Children (comma-separated)"
+                value={newFamily.children}
+                onChange={(event) => onNewFamilyChange({ children: event.target.value })}
+              />
+              <div className="space-y-2">
+                <Select
+                  value={newFamily.categorySelect}
+                  onValueChange={(value) =>
+                    onNewFamilyChange({
+                      categorySelect: value,
+                      customCategory: value === "__custom" ? newFamily.customCategory : "",
+                    })
+                  }
+                >
+                  <SelectTrigger aria-label="New family category">
+                    <SelectValue placeholder="Select category" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No category</SelectItem>
+                    {newFamilyCategories.map((category) => (
+                      <SelectItem key={category} value={categoryOption(category)}>
+                        {category}
+                      </SelectItem>
+                    ))}
+                    <SelectItem value="__custom">Add new category...</SelectItem>
+                  </SelectContent>
+                </Select>
+                {newFamily.categorySelect === "__custom" && (
+                  <Input
+                    aria-label="New category name" placeholder="New category name"
+                    value={newFamily.customCategory}
+                    onChange={(event) => onNewFamilyChange({ customCategory: event.target.value })}
+                  />
+                )}
+              </div>
+            </div>
+            {familyFormError && <p role="alert" className="text-xs text-destructive">{familyFormError}</p>}
+            <Button onClick={onCreateFamily} className="w-full md:w-auto">
+              Add Family
+            </Button>
           </div>
-          <div className="grid gap-3 sm:grid-cols-2 sm:items-end">
-            <label className="following-child:mt-1 text-sm font-medium">
-              <span>Search families</span>
-              <span className="relative block">
-                <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  type="search"
-                  className="h-11 pl-10 md:h-9"
-                  placeholder="Search by name"
-                  value={familySearch}
-                  onChange={(event) => {
-                    onFamilySearchChange(event.target.value);
-                    setPageForFilter(1);
-                  }}
-                />
-              </span>
-            </label>
-            <Select value={categoryFilter} onValueChange={handleCategoryFilterChange}>
-              <SelectTrigger aria-label="Filter by category" className="h-11 md:h-9">
-                <SelectValue placeholder="Filter by category" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All categories</SelectItem>
-                {categories.map((category) => (
-                  <SelectItem key={category} value={category}>
-                    {category}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
+        )}
 
         {filteredFamilies.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            {familySearch.trim() ? "No matching families" : "Add a family card to get started."}
+            {familySearch.trim() || categoryFilter ? "No matching families" : "Add a family card to get started."}
           </p>
         ) : (
           <div className="space-y-4">
             {paginationControls}
 
-            <div className="grid gap-4 md:grid-cols-2">
+            <div ref={keepFamilyInView} className="grid gap-4 md:grid-cols-2">
               {pagedFamilies.map((family) => {
                 const isArchived = isFamilyArchived(family);
                 return (
