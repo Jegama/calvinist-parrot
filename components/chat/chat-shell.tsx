@@ -46,75 +46,97 @@ export function ChatShell({
     const viewport = window.visualViewport;
     const element = shell.current;
     if (!resizeThread || !viewport || !element) return;
-    // A phone can pan the visual viewport as well as shorten it for the keyboard.
-    let lastHeight: number | undefined;
-    let lastTop: number | undefined;
-    let lastBottom: number | undefined;
+    // Keep the space in the document stable. A fixed panel follows only
+    // visual pan, independent of Safari scrolling or bouncing the document.
+    let previous = "";
     const measure = () => {
-      const { height, offsetTop } = viewport;
-      // Safari may also scroll the document on focus. Only the visual pan
-      // obscures the sticky header. Don't extend the page to follow overscroll.
-      const bottom = Math.min(document.documentElement.clientHeight || window.innerHeight,
-        height + offsetTop + Math.max(0, window.scrollY));
-      if (height === lastHeight && offsetTop === lastTop && bottom === lastBottom) return;
-      lastHeight = height;
-      lastTop = offsetTop;
-      lastBottom = bottom;
+      const { height, offsetTop, scale } = viewport;
+      const layoutHeight = document.documentElement.clientHeight || window.innerHeight;
+      const reduced = scale === 1 && height > 0 && height < layoutHeight - 1;
+      const top = Math.max(0, offsetTop);
+      const bounds = reduced ? `${height}/${top}` : "";
+      if (previous === bounds) return;
+      previous = bounds;
       resizeThread(() => {
+        element.toggleAttribute("data-reduced", reduced);
         element.style.setProperty("--visible-height", `${height}px`);
-        element.style.setProperty("--visible-top", `${offsetTop}px`);
-        element.style.setProperty("--visible-bottom", `${bottom}px`);
+        element.style.setProperty("--visible-top", `${top}px`);
       });
     };
-    measure();
-    window.addEventListener("resize", measure);
-    window.addEventListener("scroll", measure, { passive: true });
-    viewport.addEventListener("resize", measure);
-    viewport.addEventListener("scroll", measure);
+
+    // Safari can report the final keyboard geometry after the last event.
+    let frame = 0;
+    let settle = 0;
+    let finalRead = 0;
+    const cancel = () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(settle);
+      window.clearTimeout(finalRead);
+    };
+    const refresh = () => {
+      measure();
+      cancel();
+      frame = window.requestAnimationFrame(measure);
+      settle = window.setTimeout(measure, 500);
+      finalRead = window.setTimeout(measure, 1000);
+    };
+    refresh();
+    window.addEventListener("resize", refresh);
+    window.addEventListener("orientationchange", refresh);
+    window.addEventListener("scroll", refresh, { passive: true });
+    viewport.addEventListener("resize", refresh);
+    viewport.addEventListener("scroll", refresh);
+    element.addEventListener("focusin", refresh);
+    element.addEventListener("focusout", refresh);
     return () => {
-      window.removeEventListener("resize", measure);
-      window.removeEventListener("scroll", measure);
-      viewport.removeEventListener("resize", measure);
-      viewport.removeEventListener("scroll", measure);
+      window.removeEventListener("resize", refresh);
+      window.removeEventListener("orientationchange", refresh);
+      window.removeEventListener("scroll", refresh);
+      viewport.removeEventListener("resize", refresh);
+      viewport.removeEventListener("scroll", refresh);
+      element.removeEventListener("focusin", refresh);
+      element.removeEventListener("focusout", refresh);
+      cancel();
+      element.removeAttribute("data-reduced");
     };
   }, [resizeThread]);
 
   return (
-    <SidebarProvider
-      ref={shell}
-      style={{ minHeight: writing
-        ? "calc(var(--visible-bottom, 100dvh) - var(--app-header-height))"
-        : "calc(100vh - var(--app-header-height))" }}
-    >
-      <AppSidebar
-        key={history.ownerKey}
-        chats={chats}
-        history={history}
-        currentChatId={currentChatId}
-        onDelete={onDelete}
-        onRename={onRename}
-        onDeleted={onDeleted}
-      />
-      <SidebarInset className={cn("overflow-hidden bg-transparent!", writing
-        ? styles.frame
-        : "h-[calc(100vh-var(--app-header-height))] min-h-[calc(100vh-var(--app-header-height))]")}>
-        <div className={cn("flex h-full min-h-0 flex-col", writing && styles.layout)}>
-          <header className="z-20 flex min-h-14 shrink-0 items-center gap-2 border-b border-sidebar-border bg-card/95 px-3 py-2 shadow-[0_2px_8px_hsl(var(--foreground)/0.06)] backdrop-blur-sm supports-backdrop-filter:bg-card/85 sm:px-4">
-            <SidebarTrigger aria-label="History" title="History" className="size-11 shrink-0" />
-            <Separator orientation="vertical" className="h-5" />
-            <div className="min-w-0 flex-1">
-              <h1
-                className="truncate font-serif text-base font-semibold text-foreground sm:text-lg"
-                dir="auto"
-              >
-                {title}
-              </h1>
-            </div>
-            {toolbarEnd}
-          </header>
-          <main className={cn("min-h-0 flex-1", contentClassName)}>{children}</main>
-        </div>
-      </SidebarInset>
-    </SidebarProvider>
+    <div ref={shell} className={writing ? styles.slot : "contents"}>
+      <SidebarProvider
+        className={writing ? styles.viewport : undefined}
+        style={{ minHeight: writing ? 0 : "calc(100vh - var(--app-header-height))" }}
+      >
+        <AppSidebar
+          key={history.ownerKey}
+          chats={chats}
+          history={history}
+          currentChatId={currentChatId}
+          onDelete={onDelete}
+          onRename={onRename}
+          onDeleted={onDeleted}
+        />
+        <SidebarInset className={cn("overflow-hidden bg-transparent!", writing
+          ? styles.frame
+          : "h-[calc(100vh-var(--app-header-height))] min-h-[calc(100vh-var(--app-header-height))]")}>
+          <div className={cn("flex h-full min-h-0 flex-col", writing && styles.layout)}>
+            <header className="z-20 flex min-h-14 shrink-0 items-center gap-2 border-b border-sidebar-border bg-card/95 px-3 py-2 shadow-[0_2px_8px_hsl(var(--foreground)/0.06)] backdrop-blur-sm supports-backdrop-filter:bg-card/85 sm:px-4">
+              <SidebarTrigger aria-label="History" title="History" className="size-11 shrink-0" />
+              <Separator orientation="vertical" className="h-5" />
+              <div className="min-w-0 flex-1">
+                <h1
+                  className="truncate font-serif text-base font-semibold text-foreground sm:text-lg"
+                  dir="auto"
+                >
+                  {title}
+                </h1>
+              </div>
+              {toolbarEnd}
+            </header>
+            <main className={cn("min-h-0 flex-1", contentClassName)}>{children}</main>
+          </div>
+        </SidebarInset>
+      </SidebarProvider>
+    </div>
   );
 }

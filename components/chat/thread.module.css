@@ -1,8 +1,30 @@
-/* The browser can pan past part or all of the sticky app header. */
+.slot, .viewport {
+  height: calc(100dvh - var(--app-header-height));
+}
+
+/* Reserve the header's normal space while it follows the keyboard layout. */
+.slot[data-reduced] { height: 100dvh; }
+:global(.app-header):has(~ .slot[data-reduced]) {
+  position: fixed;
+  inset-inline: 0;
+}
+
+/* The optional prompt returns when the keyboard closes, without dismissal. */
+:global(aside[aria-label="Profile reminder"]):has(+ .slot[data-reduced]) {
+  display: none;
+}
+
+.slot[data-reduced] .viewport {
+  --start: max(var(--app-header-height), var(--visible-top));
+  position: fixed;
+  inset-inline: 0;
+  top: var(--start);
+  height: calc(var(--visible-height) + var(--visible-top) - var(--start));
+}
+
 .frame {
   container: chat-frame / size;
-  align-self: flex-end;
-  height: calc(var(--visible-height, 100dvh) - max(0px, var(--app-header-height) - var(--visible-top, 0px)));
+  height: 100%;
 }
 
 /* Keep the toolbar reachable above the thread when both won't fit. */

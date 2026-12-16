@@ -28,13 +28,14 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
-it("fits the thread to keyboard resize and pan, and stops tracking after leaving the chat", async () => {
-  const viewport = Object.assign(new EventTarget(), { height: 390, offsetTop: 0 });
+async function renderThread() {
+  const viewport = Object.assign(new EventTarget(), { height: 390, offsetTop: 0, scale: 1 });
   vi.stubGlobal("visualViewport", viewport);
   vi.stubGlobal("innerHeight", 390);
   const resizeThread = vi.fn((resize: () => void) => resize());
@@ -48,33 +49,77 @@ it("fits the thread to keyboard resize and pan, and stops tracking after leaving
     </ChatShell>,
   ));
   const shell = host.firstElementChild as HTMLElement;
-  const size = () => ["--visible-height", "--visible-top", "--visible-bottom"].map(key => shell.style.getPropertyValue(key));
-  expect(size()).toEqual(["390px", "0px", "390px"]);
+  const size = () => shell.hasAttribute("data-reduced")
+    ? ["--visible-height", "--visible-top"].map(key => shell.style.getPropertyValue(key))
+    : null;
+  return { shell, viewport, resizeThread, size };
+}
+
+it("follows visual pan independently of document bounce and leaves pinch zoom alone", async () => {
+  const { viewport, resizeThread, size } = await renderThread();
+  expect(size()).toBeNull();
   viewport.height = 190;
   viewport.dispatchEvent(new Event("resize"));
-  expect(size()).toEqual(["190px", "0px", "190px"]);
-  vi.stubGlobal("scrollY", 95);
-  window.dispatchEvent(new Event("scroll"));
-  expect(size()).toEqual(["190px", "0px", "285px"]);
-  viewport.offsetTop = 60;
+  expect(size()).toEqual(["190px", "0px"]);
+  for (const y of [-79, 95, 295]) {
+    vi.stubGlobal("scrollY", y);
+    window.dispatchEvent(new Event("scroll"));
+    expect(size()).toEqual(["190px", "0px"]);
+  }
+  viewport.offsetTop = 110;
   viewport.dispatchEvent(new Event("scroll"));
-  expect(size()).toEqual(["190px", "60px", "345px"]);
-  vi.stubGlobal("scrollY", 240);
-  window.dispatchEvent(new Event("scroll"));
-  expect(size()).toEqual(["190px", "60px", "390px"]);
-  vi.stubGlobal("innerHeight", 844);
-  Object.assign(viewport, { height: 844, offsetTop: 0 });
-  window.dispatchEvent(new Event("resize"));
-  expect(size()).toEqual(["844px", "0px", "844px"]);
+  expect(size()).toEqual(["190px", "110px"]);
+  viewport.scale = 2;
   viewport.dispatchEvent(new Event("resize"));
-  expect(resizeThread).toHaveBeenCalledTimes(6);
+  expect(size()).toBeNull();
+  vi.stubGlobal("innerHeight", 844);
+  Object.assign(viewport, { height: 844, offsetTop: 0, scale: 1 });
+  window.dispatchEvent(new Event("resize"));
+  viewport.dispatchEvent(new Event("resize"));
+  expect(resizeThread).toHaveBeenCalledTimes(3);
+  expect(size()).toBeNull();
+});
+
+it("rechecks silent Safari changes after focus, rotation and blur, then cancels pending reads", async () => {
+  vi.useFakeTimers();
+  const { shell, viewport, resizeThread, size } = await renderThread();
+  const field = shell.querySelector("textarea")!;
+  Object.assign(viewport, { height: 268, offsetTop: 79 });
+  field.focus();
+  expect(size()).toEqual(["268px", "79px"]);
+  vi.advanceTimersByTime(140);
+  viewport.offsetTop = 0;
+  vi.advanceTimersByTime(360);
+  expect(size()).toEqual(["268px", "0px"]);
+
+  Object.assign(viewport, { height: 174, offsetTop: 40 });
+  window.dispatchEvent(new Event("orientationchange"));
+  vi.advanceTimersByTime(295);
+  Object.assign(viewport, { height: 134, offsetTop: 0 });
+  vi.advanceTimersByTime(205);
+  expect(size()).toEqual(["134px", "0px"]);
+
+  viewport.offsetTop = 40;
+  viewport.dispatchEvent(new Event("scroll"));
+  vi.advanceTimersByTime(685);
+  viewport.offsetTop = 0;
+  vi.advanceTimersByTime(315);
+  expect(size()).toEqual(["134px", "0px"]);
+
+  field.blur();
+  vi.advanceTimersByTime(230);
+  viewport.height = 390;
+  vi.advanceTimersByTime(270);
+  expect(size()).toBeNull();
+  field.focus();
   await act(async () => root.render(<ChatComposer {...props} size="hero" layout="stacked" />));
   expect(action("Expand editor")).toBeNull();
-  viewport.height = 400;
+  resizeThread.mockClear();
+  viewport.height = 190;
   window.dispatchEvent(new Event("resize"));
-  window.dispatchEvent(new Event("scroll"));
-  viewport.dispatchEvent(new Event("resize"));
-  expect(size()).toEqual(["844px", "0px", "844px"]);
+  viewport.dispatchEvent(new Event("scroll"));
+  vi.advanceTimersByTime(1100);
+  expect(resizeThread).not.toHaveBeenCalled();
 });
 
 it("uses the empty row before the next frame and grows on the first multiline paste", async () => {
