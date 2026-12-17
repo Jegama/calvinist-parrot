@@ -23,6 +23,7 @@ import { createChurch, deleteChurch } from "@/app/church-finder/api";
 import { secondaryDifferenceBadges } from "@/lib/church-evaluation/policy";
 import { discoveryWebsite } from "@/lib/church-evaluation/website";
 import { isClientAdminUser } from "@/lib/admin";
+import { ChurchStatusBadges } from "./church-status-badges";
 
 function normalizeDenomination(label: string): string {
   const trimmed = label.trim();
@@ -44,27 +45,11 @@ const CORE_LABELS: Record<CoreDoctrineKey, string> = {
   character_of_god: "Character of God",
 };
 
-const STATUS_CONFIG = {
-  recommended: {
-    title: "Recommended",
-    className: "status--recommended",
-    description: "The church affirms the required essentials and publishes strong evidence of Reformed beliefs.",
-  },
-  biblically_sound_with_differences: {
-    title: "Biblically Sound (With Differences)",
-    className: "status--info",
-    description: "The church affirms the required essentials. The difference may involve secondary beliefs, the detail available or how the church identifies its tradition.",
-  },
-  limited_information: {
-    title: "Limited Information",
-    className: "status--warning",
-    description: "We couldn’t confirm every required essential from the available statements. Ask the church about any gaps.",
-  },
-  not_endorsed: {
-    title: "Not Endorsed",
-    className: "status--danger",
-    description: "We cannot endorse this church based on the published positions shown here.",
-  },
+const STATUS_DESCRIPTIONS = {
+  recommended: "The church affirms the required essentials and publishes strong evidence of Reformed beliefs.",
+  biblically_sound_with_differences: "The church affirms the required essentials. The difference may involve secondary beliefs, the detail available or how the church identifies its tradition.",
+  limited_information: "We couldn’t confirm every required essential from the available statements. Ask the church about any gaps.",
+  not_endorsed: "We cannot endorse this church based on the published positions shown here.",
 };
 
 const sourceUrl = z.httpUrl();
@@ -148,7 +133,6 @@ export function ChurchDetailDialog({
 
   const site = church?.website && discoveryWebsite(church.website);
   const confidence = church?.denomination?.confidence;
-  const status = evaluation && STATUS_CONFIG[evaluation.status];
   const sources = referencePages(church);
   // Coverage includes affirmations through adopted confessions. A direct
   // disagreement has a source but does not count as support for an essential.
@@ -301,7 +285,7 @@ export function ChurchDetailDialog({
               <section className="space-y-3 text-sm">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="mr-auto text-lg font-semibold">Evaluation evidence</h3>
-                  {status && <span className={cn("rounded-full px-3 py-1 font-medium", status.className)}>{status.title}</span>}
+                  <ChurchStatusBadges status={evaluation?.status ?? null} confessionAdopted={church.confessionAdopted} />
                 </div>
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div className="min-w-0 space-y-1">
@@ -335,12 +319,12 @@ export function ChurchDetailDialog({
                     )}
                   </div>
                 </div>
-                {status && <p>{status.description}</p>}
+                {evaluation && <p>{STATUS_DESCRIPTIONS[evaluation.status]}</p>}
                 {church.confessionAdopted && (
                   <div className="flex items-center gap-3">
                     <Image src="/confessional_seal.png" alt="" width={52} height={52} className="shrink-0" />
                     <div>
-                      <p className="font-semibold">Confessional Reformed</p>
+                      <p className="font-semibold">Adopted confession</p>
                       <p>{evaluation?.raw?.church?.confession?.name || "The church publicly adopts a historic Reformed confession."}</p>
                     </div>
                   </div>

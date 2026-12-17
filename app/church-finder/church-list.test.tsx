@@ -95,10 +95,22 @@ it("keeps website, badge action and text selection independent of a card click",
   expect(select).toHaveBeenLastCalledWith(listing, more);
 });
 
+it("distinguishes an adopted confession from a general Reformed recommendation", async () => {
+  const recommended = { ...chapel, status: "recommended" as const, badges: ["📜 Reformed"] };
+  await render([recommended]);
+  expect(host.querySelector("[data-church-badge]")?.textContent).toBe("Historic Reformed (Confessional)");
+  expect(host.querySelectorAll(".status--confessional")).toHaveLength(1);
+  expect(host.textContent).not.toContain("Recommended");
+
+  await render([{ ...recommended, confessionAdopted: false }]);
+  expect(host.querySelector("[data-church-badge]")?.textContent).toBe("Recommended");
+  expect(host.querySelector(".status--confessional")).toBeNull();
+});
+
 it("keeps the evaluation visible alongside a confession and names the percentage it shows", async () => {
   await render([chapel]);
   expect(host.textContent).toContain("Not Endorsed");
-  expect(host.textContent).toContain("Confessional Reformed");
+  expect(host.textContent).toContain("Historic Reformed (Confessional)");
   expect(host.textContent).toContain("Denomination confidence");
   expect(host.textContent).toContain("92%");
   expect(host.textContent).not.toContain("60%");

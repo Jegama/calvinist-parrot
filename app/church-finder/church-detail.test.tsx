@@ -92,6 +92,14 @@ it("keeps focus on the same heading as details load and leaves Close outside the
   expect(details.contains(button("Close"))).toBe(false);
 });
 
+it("shows the historic Reformed badge in place of a generic recommendation for an adopted confession", async () => {
+  await show({ ...church, confessionAdopted: true, evaluation: { ...evaluation, status: "recommended" } });
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.querySelector(".status--confessional")?.textContent).toBe("Historic Reformed (Confessional)");
+  expect(dialog.textContent).not.toContain("Recommended");
+  expect(dialog.textContent).toContain("Test confession");
+});
+
 it("shows visit details first and distinguishes confidence, confession, missing evidence and explicit differences", async () => {
   await show({ ...church, evaluation, confessionAdopted: true });
   const dialog = document.querySelector('[role="dialog"]')!;
@@ -102,7 +110,7 @@ it("shows visit details first and distinguishes confidence, confession, missing 
   expect(dialog.textContent).toContain("Evidence found for 8 of 10 essentials");
   expect(dialog.textContent).toContain("7 affirmed directly and 1 through an adopted confession");
   expect(dialog.textContent).not.toContain("80%");
-  expect(dialog.textContent).toContain("Confessional Reformed");
+  expect(dialog.textContent).toContain("Historic Reformed (Confessional)");
   expect(dialog.textContent).toContain("Not Endorsed");
   expect(dialog.textContent).toContain("No statement found for 1 essential");
   expect(dialog.textContent).toContain("The church states a different belief on Return & Judgment.");
