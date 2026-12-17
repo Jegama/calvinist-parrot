@@ -14,9 +14,9 @@ const buttonVariants = cva(
         destructive:
           "bg-destructive text-destructive-foreground shadow-xs transition-colors hover:bg-destructive/90",
         outline:
-          "border border-input bg-card text-card-foreground shadow-xs hover:bg-accent hover:text-accent-foreground disabled:border-dashed",
+          "border border-control bg-card text-card-foreground shadow-xs hover:bg-accent hover:text-accent-foreground disabled:border-dashed",
         secondary:
-          "border border-input bg-secondary text-secondary-foreground shadow-xs hover:bg-secondary/80 disabled:border-dashed",
+          "border border-control bg-secondary text-secondary-foreground shadow-xs hover:bg-secondary/80 disabled:border-dashed",
         ghost: "hover:bg-accent hover:text-accent-foreground",
         link: "text-primary underline underline-offset-4 hover:decoration-2",
       },

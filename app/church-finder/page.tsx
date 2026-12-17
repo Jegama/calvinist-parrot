@@ -284,7 +284,7 @@ function ChurchFinderClient() {
               <Input
                 id="city-filter"
                 type="search"
-                className="h-11 pl-9"
+                className="h-11 pl-9 pointer-coarse:text-base"
                 placeholder="e.g., Houston"
                 value={filters.city ?? ""}
                 onChange={event => {

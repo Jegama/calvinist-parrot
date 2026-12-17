@@ -38,7 +38,7 @@ export function ChurchFiltersBar({
         <CardTitle>Filter churches</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4 p-5">
-        <div role="group" aria-label="Directory view" className="flex w-full flex-wrap gap-1 rounded-md border border-input bg-muted/30 p-1">
+        <div role="group" aria-label="Directory view" className="flex w-full flex-wrap gap-1 rounded-md border border-control bg-muted/30 p-1">
           {(["list", "map"] as const).map(mode => (
             <Button
               key={mode}

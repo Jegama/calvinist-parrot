@@ -464,7 +464,7 @@ export function MonthlyVisionSection({ userId, memberId, childName, childBirthda
               {pastVisions.map((vision) => (
                 <Collapsible key={vision.id}>
                   <CollapsibleTrigger asChild>
-                    <Button variant="ghost" size="sm" className="w-full justify-between p-3 h-auto rounded-lg bg-muted/30 border border-input hover:bg-muted/50 hover:text-foreground">
+                    <Button variant="ghost" size="sm" className="w-full justify-between p-3 h-auto rounded-lg bg-muted/30 border border-control hover:bg-muted/50 hover:text-foreground">
                       <div className="flex items-center gap-2">
                         <Badge variant="secondary">{formatMonthLabel(vision.yearMonth)}</Badge>
                         {vision.characterFocus && (

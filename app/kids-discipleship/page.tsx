@@ -310,7 +310,7 @@ function HeritageJournal() {
                     key={child.id}
                     ref={child.id === currentChildId ? activeTab : undefined}
                     value={child.id}
-                    className="group shrink-0 scroll-mx-1 flex flex-col items-start gap-1.5 px-5 py-3 h-auto min-w-[140px] max-w-full whitespace-normal text-left rounded-xl border border-input bg-muted/30 hover:bg-muted/60 data-[state=active]:border-primary data-[state=active]:bg-primary data-[state=active]:hover:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md"
+                    className="group shrink-0 scroll-mx-1 flex flex-col items-start gap-1.5 px-5 py-3 h-auto min-w-[140px] max-w-full whitespace-normal text-left rounded-xl border border-control bg-muted/30 hover:bg-muted/60 data-[state=active]:border-primary data-[state=active]:bg-primary data-[state=active]:hover:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md"
                   >
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-serif font-bold text-lg tracking-tight group-data-[state=active]:underline underline-offset-4">{child.displayName}</span>

@@ -211,11 +211,11 @@ export function ChurchList({ items, page, pageSize, total, loading, onPageChange
   }, [page]);
 
   const paginationControls = (
-    <div className="flex items-center justify-between text-xs text-foreground/80">
+    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground/80">
       <span>
         {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}
       </span>
-      <div className="flex items-center gap-1.5">
+      <div className="flex max-w-full flex-wrap items-center gap-1.5">
         <Button
           type="button"
           size="sm"

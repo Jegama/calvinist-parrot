@@ -78,6 +78,20 @@ function button(text: string) {
   return Array.from(document.querySelectorAll("button")).find(element => element.textContent?.trim() === text)!;
 }
 
+it("keeps focus on the same heading as details load and leaves Close outside the scrollable region", async () => {
+  await show(null);
+  const title = document.querySelector('[role="dialog"] h2');
+  expect(document.activeElement).toBe(title);
+  await show({ ...church, evaluation });
+  expect(document.activeElement).toBe(title);
+  expect(title?.textContent).toBe(church.name);
+  const details = document.querySelector<HTMLElement>('[role="region"][aria-label="Church details"]')!;
+  expect(details.tabIndex).toBe(0);
+  expect(details.contains(button("Core doctrines"))).toBe(true);
+  expect(details.contains(title)).toBe(false);
+  expect(details.contains(button("Close"))).toBe(false);
+});
+
 it("shows visit details first and distinguishes confidence, confession, missing evidence and explicit differences", async () => {
   await show({ ...church, evaluation, confessionAdopted: true });
   const dialog = document.querySelector('[role="dialog"]')!;

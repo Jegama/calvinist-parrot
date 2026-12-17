@@ -141,7 +141,7 @@ export function ChatComposer({
   return (
     <section
       aria-label="Message composer"
-      className={cn("border border-input bg-input-bg p-3 shadow-[0_8px_30px_hsl(var(--foreground)/0.08)] sm:p-4", inThread && styles.composer)}
+      className={cn("border border-control bg-input-bg p-3 shadow-[0_8px_30px_hsl(var(--foreground)/0.08)] sm:p-4", inThread && styles.composer)}
       style={{ borderRadius: "var(--radius)" }}
     >
       <form
@@ -189,7 +189,7 @@ export function ChatComposer({
           dir="auto"
           disabled={isLoading || isStreaming}
           className={cn(
-            "resize-none border-input bg-input-bg text-base/relaxed shadow-none md:text-sm/5",
+            "resize-none bg-input-bg text-base/relaxed shadow-none md:text-sm/5",
             layout === "inline" ? "flex-1" : "w-full shrink-0",
             inThread ? [styles.field, expanded ? styles.expanded : !value && styles.empty] : size === "hero"
               ? "min-h-36 max-h-[60vh] px-4 py-4 sm:text-base/6"

@@ -33,7 +33,7 @@
 }
 
 .mapShell :global(.leaflet-control-zoom) {
-  border: 1px solid hsl(var(--input));
+  border: 1px solid hsl(var(--control));
   border-radius: 0.75rem;
   overflow: hidden;
   box-shadow: 0 20px 35px -25px rgba(15, 23, 42, 0.55);

@@ -51,6 +51,7 @@
   --color-parrot-message-foreground: hsl(var(--parrot-message-foreground));
 
   --color-border: hsl(var(--border));
+  --color-control: hsl(var(--control));
   --color-input: hsl(var(--input));
   --color-input-bg: hsl(var(--input-bg));
   --color-ring: hsl(var(--ring));
@@ -126,6 +127,7 @@
     --border: 0 0% 90%;
     /* Gray-teal outlines editable controls, including on tinted panels. */
     --input: 180 5% 42%;
+    --control: var(--input);
     /* Input background - Pure white in light mode for better contrast */
     --input-bg: 0 0% 100%;
     /* Brand: Deep Blue - Focus rings */
@@ -202,7 +204,9 @@
     --destructive-foreground: 0 0% 10%;
     /* Dark borders */
     --border: 0 0% 25%;
-    --input: 0 0% 62%;
+    /* Keep the stronger edge just along the bottom of editable fields. */
+    --control: var(--border);
+    --input: 0 0% 56%;
     /* Input background - Dark charcoal in dark mode */
     --input-bg: 0 0% 10%;
     /* Light ring for dark mode */
@@ -260,6 +264,12 @@
     font-family: var(--font-sans), sans-serif;
   }
 
+  /* Mobile Safari can scroll the root behind a dialog even with the body locked. */
+  html:has(body > [data-church-detail]) {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
   h1, h2, h3, h4, h5, h6 {
     font-family: var(--font-serif), serif;
     font-weight: 600;
@@ -276,7 +286,7 @@
   }
 
   .form-field {
-    @apply border border-input bg-input-bg;
+    @apply border border-control border-b-input bg-input-bg;
   }
 
   .form-field:focus {
