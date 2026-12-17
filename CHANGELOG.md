@@ -2,7 +2,7 @@
 
 ## 4.12.3 — December 17, 2026
 
-- Dark mode uses softer borders on buttons and boxes. On smaller screens, More opens below the header button, the Sermon Evaluation guide stays readable, and you can scroll through church details with the close button in reach. [#220](https://github.com/Jegama/calvinist-parrot/pull/220)
+- Fields and buttons have softer edges in both themes and stronger borders when you request increased contrast. Start Chat sits inside the writing area, and a checkmark identifies the selected child in Heritage Journal. On smaller screens, More opens below the header button, the Sermon Evaluation guide stays readable, and you can scroll through church details with the close button in reach. [#220](https://github.com/Jegama/calvinist-parrot/pull/220)
 - Church Finder again shows **Historic Reformed (Confessional)** in place of **Recommended** on listings and in church details when a church has adopted a historic Reformed confession. Other evaluation warnings stay visible. [#220](https://github.com/Jegama/calvinist-parrot/pull/220)
 
 ## 4.12.2 — December 16, 2026

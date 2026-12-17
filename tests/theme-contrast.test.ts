@@ -65,6 +65,22 @@ describe.each([":root", ".dark"])("%s theme contrast", selector => {
     }
   });
 
+  it("keeps field focus and muted actions distinct on the form surfaces", () => {
+    for (const surface of ["background", "card", "input-bg"]) {
+      const base = color[surface];
+      for (const [role, opacity] of [["primary", 0.15], ["destructive", 0.2]] as const) {
+        check(role + " focus against halo", color[role], over(color[role], opacity, base), 3);
+      }
+      check("disabled action label", color["muted-foreground"], over(color.primary, 0.1, base));
+    }
+  });
+
+  it("keeps the age bracket readable on both child tab states", () => {
+    const selected = color["primary-foreground"];
+    check("selected", selected, over(selected, 0.15, color.primary));
+    check("unselected", color.accent, over(color.accent, 0.1, color.card));
+  });
+
   it("distinguishes the active conversation and its menu action when focused", () => {
     check("sidebar focus", color["sidebar-ring"], color["sidebar-background"], 3);
     check("active focus", color["sidebar-ring"], color["sidebar-accent"], 3);

@@ -9,7 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/use-auth";
 import { ProtectedView } from "@/components/ProtectedView";
-import { LayoutDashboard, ListChecks, Users2 } from "lucide-react";
+import { BookOpen, LayoutDashboard, ListChecks, Users2 } from "lucide-react";
 import { HouseholdSetup } from "./components/HouseholdSetup";
 import type { UnifiedRequest } from "./types";
 import { RotationCard } from "./components/RotationCard";
@@ -24,6 +24,8 @@ import { useFamilyManager } from "./hooks/use-family-manager";
 import { useRequestManager } from "./hooks/use-request-manager";
 import { useRotationWorkflow } from "./hooks/use-rotation-workflow";
 import { useSpaceSync } from "./hooks/use-space-sync";
+
+const tabStyle = "flex items-center gap-2 data-[state=active]:bg-card data-[state=active]:text-primary dark:data-[state=active]:bg-background dark:data-[state=active]:text-foreground";
 
 function PrayerTrackerContent({ user, loading: authLoading }: Pick<ReturnType<typeof useAuth>, "user" | "loading">) {
   const queryClient = useQueryClient();
@@ -171,34 +173,28 @@ function PrayerTrackerContent({ user, loading: authLoading }: Pick<ReturnType<ty
               <p className="text-muted-foreground">Prayer partners: {memberNames}</p>
             </div>
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
-              <Button asChild variant="outline" className="w-full sm:w-auto">
-                <Link href="/prayer-tracker/family-worship">Why Family Worship?</Link>
+              <Button asChild variant="outline" className="h-auto min-h-11 w-full whitespace-normal text-center sm:w-auto">
+                <Link href="/prayer-tracker/family-worship">
+                  <BookOpen aria-hidden="true" />
+                  Why Family Worship?
+                </Link>
               </Button>
             </div>
           </div>
         </header>
 
         <div className="space-y-6">
-          <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full">
-            <TabsList className="grid h-auto w-full grid-cols-3 bg-primary/5 p-1 dark:bg-muted/50 [&>button]:min-h-11 [&>button]:whitespace-normal [&>button]:px-1 [&>button]:[overflow-wrap:anywhere]">
-              <TabsTrigger 
-                value="overview" 
-                className="flex items-center gap-2 data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:shadow-none dark:data-[state=active]:bg-background dark:data-[state=active]:text-foreground"
-              >
+          <Tabs value={activeTab} onValueChange={handleTabChange} className="@container w-full">
+            <TabsList className="grid h-auto w-full grid-cols-1 @min-[16rem]:grid-cols-3 bg-primary/5 p-1 dark:bg-muted/50 [&>button]:min-h-11 [&>button]:whitespace-normal [&>button]:px-1">
+              <TabsTrigger value="overview" className={tabStyle}>
                 <LayoutDashboard className="hidden h-4 w-4 sm:block" />
                 <span>Overview</span>
               </TabsTrigger>
-              <TabsTrigger 
-                value="requests" 
-                className="flex items-center gap-2 data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:shadow-none dark:data-[state=active]:bg-background dark:data-[state=active]:text-foreground"
-              >
+              <TabsTrigger value="requests" className={tabStyle}>
                 <ListChecks className="hidden h-4 w-4 sm:block" />
                 <span>Requests</span>
               </TabsTrigger>
-              <TabsTrigger 
-                value="families" 
-                className="flex items-center gap-2 data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:shadow-none dark:data-[state=active]:bg-background dark:data-[state=active]:text-foreground"
-              >
+              <TabsTrigger value="families" className={tabStyle}>
                 <Users2 className="hidden h-4 w-4 sm:block" />
                 <span>Families</span>
               </TabsTrigger>

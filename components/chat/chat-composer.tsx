@@ -141,13 +141,13 @@ export function ChatComposer({
   return (
     <section
       aria-label="Message composer"
-      className={cn("border border-control bg-input-bg p-3 shadow-[0_8px_30px_hsl(var(--foreground)/0.08)] sm:p-4", inThread && styles.composer)}
-      style={{ borderRadius: "var(--radius)" }}
+      className={cn(size !== "hero" && "rounded-lg border border-control bg-card p-3 shadow-sm sm:p-4", inThread && styles.composer)}
     >
       <form
         className={cn(
           "flex gap-3",
           layout === "stacked" ? "flex-col" : "items-end",
+          size === "hero" && "form-field items-end rounded-2xl p-3 shadow-sm",
         )}
         onSubmit={(event) => {
           event.preventDefault();
@@ -185,14 +185,15 @@ export function ChatComposer({
             }
           }}
           placeholder={isLoading ? "Loading conversation…" : placeholder}
+          aria-label={size === "hero" ? "Your question" : "Your message"}
           aria-describedby={disclaimerId}
           dir="auto"
           disabled={isLoading || isStreaming}
           className={cn(
-            "resize-none bg-input-bg text-base/relaxed shadow-none md:text-sm/5",
+            "resize-none text-base/relaxed md:text-sm/5",
             layout === "inline" ? "flex-1" : "w-full shrink-0",
             inThread ? [styles.field, expanded ? styles.expanded : !value && styles.empty] : size === "hero"
-              ? "min-h-36 max-h-[60vh] px-4 py-4 sm:text-base/6"
+              ? "min-h-36 max-h-[60vh] border-0 bg-transparent p-1.5 shadow-none focus:outline-none focus:ring-0 sm:text-base/6"
               : "min-h-12 max-h-[200px] sm:min-h-[72px] sm:text-sm/5 [@media(max-height:500px)]:min-h-12",
           )}
         />
@@ -206,10 +207,7 @@ export function ChatComposer({
           <Button
             type="button"
             variant="outline"
-            className={cn(
-              "min-h-11 min-w-20 shrink-0 whitespace-normal",
-              layout === "stacked" && "w-full",
-            )}
+            className="min-h-11 min-w-20 shrink-0 whitespace-normal"
             onClick={onStop}
           >
             <Square className="h-4 w-4 fill-current" aria-hidden="true" />
@@ -223,7 +221,7 @@ export function ChatComposer({
             title={retrySend ? "Send again" : submitLabel}
             className={cn(
               "min-h-11 min-w-20 shrink-0 whitespace-normal",
-              layout === "stacked" && "w-full",
+              size === "hero" && "h-auto max-w-full",
               canExpand && !retrySend && styles.send,
             )}
             disabled={tooLong || isLoading || isSubmitting || !value.trim()}
@@ -283,7 +281,7 @@ export function ChatComposer({
         className={cn(
           "mt-3 leading-relaxed text-muted-foreground",
           !inThread && "pb-[max(0rem,env(safe-area-inset-bottom))]",
-          size === "hero" ? "text-xs" : "text-[10px] sm:text-[11px]",
+          size === "hero" ? "text-center text-xs" : "text-[10px] sm:text-[11px]",
         )}
       >
         {disclaimer}

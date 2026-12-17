@@ -17,6 +17,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   Baby,
   BookOpen,
+  Check,
   Users,
 } from "lucide-react";
 import { formatAge, getAgeBracket, AGE_BRACKET_CONFIG } from "@/utils/ageUtils";
@@ -239,7 +240,10 @@ function HeritageJournal() {
               </p>
             </div>
             <Button variant="outline" asChild className="h-auto min-h-11 w-full whitespace-normal text-center sm:w-auto">
-              <Link href="/kids-discipleship/framework">View our Plan of Discipleship Framework</Link>
+              <Link href="/kids-discipleship/framework">
+                <BookOpen aria-hidden="true" />
+                View our Plan of Discipleship Framework
+              </Link>
             </Button>
           </div>
         </header>
@@ -310,20 +314,21 @@ function HeritageJournal() {
                     key={child.id}
                     ref={child.id === currentChildId ? activeTab : undefined}
                     value={child.id}
-                    className="group shrink-0 scroll-mx-1 flex flex-col items-start gap-1.5 px-5 py-3 h-auto min-w-[140px] max-w-full whitespace-normal text-left rounded-xl border border-control bg-muted/30 hover:bg-muted/60 data-[state=active]:border-primary data-[state=active]:bg-primary data-[state=active]:hover:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md"
+                    className="group shrink-0 scroll-mx-1 flex flex-col items-start gap-1.5 px-4 py-3 h-auto min-w-[140px] max-w-full whitespace-normal text-left rounded-xl border border-control bg-card text-card-foreground shadow-xs hover:border-primary data-[state=active]:border-primary data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:no-underline"
                   >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-serif font-bold text-lg tracking-tight group-data-[state=active]:underline underline-offset-4">{child.displayName}</span>
+                    <div className="flex w-full flex-wrap items-center gap-2">
+                      <span className="font-serif font-bold text-lg tracking-tight">{child.displayName}</span>
                       {child.birthdate && (
                         <span className="text-xs font-sans font-normal text-muted-foreground group-data-[state=active]:text-primary-foreground">
                           {formatAge(child.birthdate)}
                         </span>
                       )}
+                      <Check aria-hidden="true" className="invisible ml-auto size-4 group-data-[state=active]:visible" />
                     </div>
                     {bracketInfo && (
                       <Badge
                         variant="outline"
-                        className="text-[10px] min-h-5 font-bold tracking-wide border-0 bg-card text-accent"
+                        className="text-[10px] min-h-5 font-bold tracking-wide border-0 bg-accent/10 text-accent group-data-[state=active]:bg-primary-foreground/15 group-data-[state=active]:text-primary-foreground"
                       >
                         {bracketInfo.label}
                       </Badge>
