@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { z } from "zod";
 import Image from "next/image";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -23,6 +23,7 @@ import { createChurch, deleteChurch } from "@/app/church-finder/api";
 import { secondaryDifferenceBadges } from "@/lib/church-evaluation/policy";
 import { discoveryWebsite } from "@/lib/church-evaluation/website";
 import { isClientAdminUser } from "@/lib/admin";
+import { ChurchStatusBadges } from "./church-status-badges";
 
 function normalizeDenomination(label: string): string {
   const trimmed = label.trim();
@@ -44,31 +45,15 @@ const CORE_LABELS: Record<CoreDoctrineKey, string> = {
   character_of_god: "Character of God",
 };
 
-const STATUS_CONFIG = {
-  recommended: {
-    title: "Recommended",
-    className: "status--recommended",
-    description: "The church affirms the required essentials and publishes strong evidence of Reformed beliefs.",
-  },
-  biblically_sound_with_differences: {
-    title: "Biblically Sound (With Differences)",
-    className: "status--info",
-    description: "The church affirms the required essentials. The difference may involve secondary beliefs, the detail available or how the church identifies its tradition.",
-  },
-  limited_information: {
-    title: "Limited Information",
-    className: "status--warning",
-    description: "We couldn’t confirm every required essential from the available statements. Ask the church about any gaps.",
-  },
-  not_endorsed: {
-    title: "Not Endorsed",
-    className: "status--danger",
-    description: "We cannot endorse this church based on the published positions shown here.",
-  },
+const STATUS_DESCRIPTIONS = {
+  recommended: "The church affirms the required essentials and publishes strong evidence of Reformed beliefs.",
+  biblically_sound_with_differences: "The church affirms the required essentials. The difference may involve secondary beliefs, the detail available or how the church identifies its tradition.",
+  limited_information: "We couldn’t confirm every required essential from the available statements. Ask the church about any gaps.",
+  not_endorsed: "We cannot endorse this church based on the published positions shown here.",
 };
 
 const sourceUrl = z.httpUrl();
-const sectionTrigger = "group flex w-full items-center justify-between rounded-lg border border-input bg-card p-4 text-left font-semibold shadow-xs hover:bg-muted/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
+const sectionTrigger = "group flex w-full items-center justify-between rounded-lg border border-control bg-card p-4 text-left font-semibold shadow-xs hover:bg-muted/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 
 function referencePages(church: ChurchDetail | null) {
   const pages = new Map<string, string>();
@@ -106,6 +91,7 @@ export function ChurchDetailDialog({
   const evaluation = church?.evaluation;
   const confessionInferredCore = evaluation?.raw?.metadata?.confession_inferred_core ?? [];
   const [copied, setCopied] = useState(false);
+  const titleRef = useRef<HTMLHeadingElement>(null);
 
   const isAdmin = isClientAdminUser(user);
 
@@ -147,7 +133,6 @@ export function ChurchDetailDialog({
 
   const site = church?.website && discoveryWebsite(church.website);
   const confidence = church?.denomination?.confidence;
-  const status = evaluation && STATUS_CONFIG[evaluation.status];
   const sources = referencePages(church);
   // Coverage includes affirmations through adopted confessions. A direct
   // disagreement has a source but does not count as support for an essential.
@@ -171,16 +156,29 @@ export function ChurchDetailDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        data-church-detail=""
+        onOpenAutoFocus={event => {
+          event.preventDefault();
+          titleRef.current?.focus({ preventScroll: true });
+        }}
         onCloseAutoFocus={onCloseAutoFocus}
-        className="max-h-[92dvh] max-w-[95vw] overflow-y-auto overscroll-contain rounded-lg p-4 sm:max-w-2xl sm:p-6 lg:max-w-4xl [&>button:last-child]:right-1 [&>button:last-child]:top-1 [&>button:last-child]:grid [&>button:last-child]:size-11 [&>button:last-child]:place-items-center"
+        className="inset-0 m-auto flex h-fit max-h-[92dvh] max-w-[95vw] translate-none flex-col gap-0 overflow-hidden rounded-lg p-0 sm:max-w-2xl lg:max-w-4xl [&>button:last-child]:right-1 [&>button:last-child]:top-1 [&>button:last-child]:grid [&>button:last-child]:size-11 [&>button:last-child]:place-items-center"
       >
+        <DialogHeader className="shrink-0 border-b py-3 pr-14 pl-4 text-left sm:pl-6">
+          <DialogTitle ref={titleRef} tabIndex={-1} className="max-h-[25dvh] overflow-y-auto text-xl leading-tight font-semibold wrap-anywhere sm:text-2xl">
+            {church?.name ?? "Loading…"}
+          </DialogTitle>
+        </DialogHeader>
         <TooltipProvider delayDuration={0}>
           {church ? (
-            <div key={church.id} className="min-w-0 space-y-5 wrap-anywhere">
-              <DialogHeader className="text-left">
-                <DialogTitle className="pr-9 text-xl leading-tight font-semibold sm:text-2xl">
-                  {church.name}
-                </DialogTitle>
+            <div
+              key={church.id}
+              role="region"
+              aria-label="Church details"
+              tabIndex={0}
+              className="min-h-0 space-y-5 overflow-y-auto overscroll-contain p-4 wrap-anywhere focus-visible:-outline-offset-2 sm:px-6 sm:pb-6"
+            >
+              <div>
                 <DialogDescription className="text-foreground/80">
                   {[church.city, church.state].filter(Boolean).join(", ") || "Location unavailable"}
                   {site && <span className="block sm:ml-3 sm:inline">{site.domain}</span>}
@@ -242,7 +240,7 @@ export function ChurchDetailDialog({
                     )}
                   </Button>
                 </div>
-              </DialogHeader>
+              </div>
 
               <section className="grid gap-4 rounded-lg border border-border bg-card p-4 text-sm shadow-xs sm:grid-cols-2">
                 <div className="min-w-0 space-y-1">
@@ -287,7 +285,7 @@ export function ChurchDetailDialog({
               <section className="space-y-3 text-sm">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="mr-auto text-lg font-semibold">Evaluation evidence</h3>
-                  {status && <span className={cn("rounded-full px-3 py-1 font-medium", status.className)}>{status.title}</span>}
+                  <ChurchStatusBadges status={evaluation?.status ?? null} confessionAdopted={church.confessionAdopted} />
                 </div>
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div className="min-w-0 space-y-1">
@@ -321,12 +319,12 @@ export function ChurchDetailDialog({
                     )}
                   </div>
                 </div>
-                {status && <p>{status.description}</p>}
+                {evaluation && <p>{STATUS_DESCRIPTIONS[evaluation.status]}</p>}
                 {church.confessionAdopted && (
                   <div className="flex items-center gap-3">
                     <Image src="/confessional_seal.png" alt="" width={52} height={52} className="shrink-0" />
                     <div>
-                      <p className="font-semibold">Confessional Reformed</p>
+                      <p className="font-semibold">Adopted confession</p>
                       <p>{evaluation?.raw?.church?.confession?.name || "The church publicly adopts a historic Reformed confession."}</p>
                     </div>
                   </div>
@@ -649,15 +647,9 @@ export function ChurchDetailDialog({
               )}
             </div>
           ) : (
-            <div>
-              <DialogHeader>
-                <DialogTitle className="text-2xl font-semibold text-foreground">Loading...</DialogTitle>
-                <DialogDescription className="text-foreground/80">Please wait while we fetch church details.</DialogDescription>
-              </DialogHeader>
-              <div className="flex h-48 items-center justify-center text-sm text-foreground/80">
-                Loading church details…
-              </div>
-            </div>
+            <DialogDescription className="flex h-48 items-center justify-center text-foreground/80">
+              Loading church details…
+            </DialogDescription>
           )}
         </TooltipProvider>
       </DialogContent>

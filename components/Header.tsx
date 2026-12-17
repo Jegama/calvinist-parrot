@@ -42,7 +42,7 @@ const readingPages = [
   "/kids-discipleship/framework", "/llm-evaluation-dashboard/framework",
 ];
 const currentStyle = "aria-[current]:underline decoration-2 underline-offset-4";
-const menuStyle = "min-w-0 max-w-[calc(100vw-1rem)] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto [overflow-wrap:anywhere]";
+const menuStyle = "min-w-0 max-w-(--radix-dropdown-menu-content-available-width) max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto overscroll-contain wrap-anywhere";
 
 export function Header() {
   const pathname = usePathname();
@@ -223,7 +223,8 @@ export function Header() {
                   More
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" collisionPadding={8} className={menuStyle}>
+              {/* Fit the long menu below the sticky header even on short screens. */}
+              <DropdownMenuContent side="bottom" align="start" avoidCollisions={false} collisionPadding={8} className={menuStyle}>
                 {primaryLinks.map(menuLink)}
                 <DropdownMenuSeparator />
                 {labsLinks.map(({ href, label, mobile }) => menuLink({ href, label: mobile ?? label }))}

@@ -36,7 +36,7 @@ function QuestionList({
           key={question}
           type="button"
           variant="ghost"
-          className="h-auto min-h-11 justify-start whitespace-normal border border-input bg-card/45 px-3 py-2 text-start font-normal text-foreground hover:bg-card hover:text-foreground hover:underline"
+          className="h-auto min-h-11 justify-start whitespace-normal border border-control bg-card/45 px-3 py-2 text-start font-normal text-foreground hover:bg-card hover:text-foreground hover:underline"
           onClick={() => onSelect(question)}
           dir="auto"
         >

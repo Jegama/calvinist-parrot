@@ -103,7 +103,7 @@ Key tokens (light theme):
 - Foregrounds: `--foreground`, `--card-foreground`, `--popover-foreground`
 - Brand: `--primary` (Deep Blue), `--accent` (Deep Teal)
 - Messaging: `--user-message` (Sage), `--parrot-message` (Deep Blue)
-- System: `--success`, `--destructive`, `--warning`, `--info`, `--ring`, `--border`, `--input`
+- System: `--success`, `--destructive`, `--warning`, `--info`, `--ring`, `--border`, `--control`, `--input`
 - Charts: `--chart-1..5` (Gold, Teal, Purple, Sage, Mint)
 
 Dark tokens adjust for contrast (see Color System Mapping for exact values).
@@ -174,7 +174,7 @@ All main feature pages use a standardized header pattern for consistency:
 
 ### 4.4 Forms & Inputs
 
-- Use `form-field` for inputs, with `border-input` and a visible focus ring. Reserve `border-border` for decorative separators.
+- Use `form-field` on inputs, textareas and select triggers. It provides an even border, a solid fill and a primary focus outline. Buttons and fields share `--radius-control` and `border-control`. Increased contrast uses the stronger `--input` edge.
 - Use `text-foreground` for labels and `text-muted-foreground` for helper text.
 - Long-form textareas should auto-grow until they reach a viewport-aware ceiling, then scroll internally. Use the shared `useAutoGrowingTextarea` behavior instead of fixed heights.
 - New Journal Entry and Kids Discipleship log dialogs keep the header and actions in view while the editor scrolls. On very short screens or with enlarged text, let the whole dialog scroll as needed to reach each control. Leave space between the editor and draft actions for the focus ring.
@@ -198,7 +198,7 @@ Use `.status--confessional`, `.status--recommended`, `.status--info`, `.status--
 - User: `bg-user-message text-user-message-foreground` (Sage)
 - Long-form Parrot answers: `bg-card text-card-foreground` with a subtle `border-border` edge. Keep the prose measure near `66–72ch`; this limits line length, never total answer length.
 - `bg-parrot-message text-parrot-message-foreground` (Deep Blue) remains available for legacy or compact assistant bubbles, but it is not the preferred surface for long-form answers.
-- Composer: `bg-input-bg border-input` with subtle elevation so it remains distinct from the Cream page and legible in dark mode. The landing composer is the entry screen’s visual anchor: it starts at 144px and auto-grows to `min(560px, 60vh)`. The in-conversation composer starts at 48px below 640px wide or at heights of 500px and below; otherwise it starts at 72px. It auto-grows to `min(200px, 40vh)` and recomputes its CSS minimum on resize. Keep the status live region mounted but visually hidden when idle; reserve a stable 40px status row throughout loading, submitting, streaming, or errors so progress changes do not move the transcript. Collapse it when idle to reclaim empty space.
+- The landing composer uses one `form-field` surface around the textarea and Start Chat button. Focus follows the textarea and moves to the button independently. The textarea starts at 144px and auto-grows to `min(560px, 60vh)`. The in-conversation composer starts at 48px below 640px wide or at heights of 500px and below. Otherwise it starts at 72px. It auto-grows to `min(200px, 40vh)` and recomputes its CSS minimum on resize. Keep the status live region mounted but visually hidden when idle. Reserve a stable 40px status row throughout loading, submitting, streaming or errors so progress changes do not move the transcript. Collapse it when idle to reclaim empty space.
 - Place message actions immediately outside both user and Parrot surfaces. Use icon-only controls with accessible names and tooltips to keep the transcript visually quiet.
 - Keep user and assistant content wrapped with `MarkdownWithBibleVerses` so headings, lists, tables, code, links, and Bible popovers retain their semantics.
 - The landing disclaimer is exactly: “The Parrot is not a substitute for your own study, prayer, or pastoral counsel.”
@@ -266,4 +266,4 @@ Use `.status--confessional`, `.status--recommended`, `.status--info`, `.status--
 - User bubble: `className="bg-user-message text-user-message-foreground"`
 - Long-form Parrot answer: `className="max-w-[72ch] bg-card text-card-foreground border border-border"`
 - Legacy/compact Parrot bubble: `className="bg-parrot-message text-parrot-message-foreground"`
-- Chat composer: `className="bg-input-bg border-input"`
+- Landing chat composer uses `className="form-field rounded-2xl p-3"`.

@@ -51,6 +51,7 @@
   --color-parrot-message-foreground: hsl(var(--parrot-message-foreground));
 
   --color-border: hsl(var(--border));
+  --color-control: hsl(var(--control));
   --color-input: hsl(var(--input));
   --color-input-bg: hsl(var(--input-bg));
   --color-ring: hsl(var(--ring));
@@ -124,8 +125,9 @@
     --destructive-foreground: 0 0% 100%;
     /* Brand: Light Gray #E5E5E5 - Borders */
     --border: 0 0% 90%;
-    /* Gray-teal outlines editable controls, including on tinted panels. */
+    /* Soft edges at rest, with a stronger stroke for increased contrast. */
     --input: 180 5% 42%;
+    --control: 200 12% 85%;
     /* Input background - Pure white in light mode for better contrast */
     --input-bg: 0 0% 100%;
     /* Brand: Deep Blue - Focus rings */
@@ -156,6 +158,7 @@
     /* Claude Terracotta */
     --chart-anthropic: 18 80% 60%;
     --radius: 1rem;
+    --radius-control: 0.625rem;
     --success: 142 60% 23%;
     --success-foreground: 0 0% 100%;
     /* Brand: Sage Green #A3B18A - User message bubbles */
@@ -202,9 +205,9 @@
     --destructive-foreground: 0 0% 10%;
     /* Dark borders */
     --border: 0 0% 25%;
-    --input: 0 0% 62%;
-    /* Input background - Dark charcoal in dark mode */
-    --input-bg: 0 0% 10%;
+    --control: 0 0% 28%;
+    --input: 0 0% 56%;
+    --input-bg: 0 0% 17%;
     /* Light ring for dark mode */
     --ring: 0 0% 98%;
     /* Semantic roles (dark mode adjustments) */
@@ -238,6 +241,12 @@
     --sidebar-border: 0 0% 20%;
     --sidebar-ring: 0 0% 98%;
   }
+
+  @media (prefers-contrast: more) {
+    :root, .dark {
+      --control: var(--input);
+    }
+  }
 }
 
 @layer base {
@@ -260,6 +269,12 @@
     font-family: var(--font-sans), sans-serif;
   }
 
+  /* Mobile Safari can scroll the root behind a dialog even with the body locked. */
+  html:has(body > [data-church-detail]) {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
   h1, h2, h3, h4, h5, h6 {
     font-family: var(--font-serif), serif;
     font-weight: 600;
@@ -276,15 +291,24 @@
   }
 
   .form-field {
-    @apply border border-input bg-input-bg;
+    @apply rounded-(--radius-control) border border-control bg-input-bg shadow-xs dark:shadow-none;
+    @apply motion-safe:transition-[border-color,box-shadow];
   }
 
-  .form-field:focus {
-    @apply outline-hidden ring-2 ring-ring ring-offset-2 ring-offset-background;
+  @media (hover: hover) {
+    .form-field:where(:hover:not(:disabled)) {
+      border-color: color-mix(in srgb, hsl(var(--control)), hsl(var(--input)) 35%);
+    }
   }
 
-  :where(.dark) .form-field {
-    @apply bg-transparent;
+  /* The composer and calendar wrap the native field in a shared surface. */
+  .form-field:focus,
+  .form-field:has(> :is(textarea, select):focus) {
+    @apply outline-2 -outline-offset-1 outline-primary ring-4 ring-primary/15;
+  }
+
+  .form-field[aria-invalid="true"] {
+    @apply border-destructive outline-destructive ring-destructive/20;
   }
 
   /* Brand: Deep Teal text on cream background - matches main site header */

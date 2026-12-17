@@ -3,32 +3,14 @@
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { ChurchObservation } from "./church-observation";
-import type { ChurchListItem, EvaluationStatus } from "@/types/church";
+import { ChurchStatusBadges } from "./church-status-badges";
+import type { ChurchListItem } from "@/types/church";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, ExternalLink, MapPin } from "lucide-react";
 import badgesJson from "@/lib/references/badges.json";
 import { secondaryDifferenceBadges } from "@/lib/church-evaluation/policy";
 import { discoveryWebsite } from "@/lib/church-evaluation/website";
 import { useEffect, useRef, type MouseEvent } from "react";
-
-const STATUS: Record<EvaluationStatus, { style: string; label: string; description: string }> = {
-  recommended: {
-    style: "status--recommended", label: "Recommended",
-    description: "We can commend this church based on essentials affirmed on its site.",
-  },
-  biblically_sound_with_differences: {
-    style: "status--info", label: "Biblically Sound",
-    description: "Affirms essentials but differs on secondary positions or Reformed identity.",
-  },
-  limited_information: {
-    style: "status--warning", label: "Limited Information",
-    description: "We found too little information to confirm the church’s beliefs. Ask the church for clarification.",
-  },
-  not_endorsed: {
-    style: "status--danger", label: "Not Endorsed",
-    description: "We cannot endorse this church based on its published beliefs.",
-  },
-};
 
 const badgeDetails: Record<string, { category: string; description: string }> = badgesJson;
 const categoryPriority: Record<string, number> = { red_flag: 0, theological: 1, practice: 2, structure: 3, info: 4 };
@@ -59,7 +41,6 @@ function plainClick(event: MouseEvent) {
 function ChurchCard({ church, onSelect }: { church: ChurchListItem; onSelect: ChurchListProps["onSelect"] }) {
   const title = useRef<HTMLAnchorElement>(null);
   const website = church.website && discoveryWebsite(church.website);
-  const status = church.status && STATUS[church.status];
   const { label, confidence } = church.denomination;
   const badges = [...church.badges].sort((a, b) => priority(a) - priority(b) || a.localeCompare(b));
   const maxBadges = church.serviceTimes.length > 2 ? 5 : 3;
@@ -129,17 +110,11 @@ function ChurchCard({ church, onSelect }: { church: ChurchListItem; onSelect: Ch
         </div>
 
         <div className="space-y-2 border-t pt-3">
-          {status ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span data-church-badge className={`inline-block rounded-full px-3 py-1 font-medium ${status.style}`}>
-                  {status.label}
-                </span>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" className="max-w-xs">{status.description}</TooltipContent>
-            </Tooltip>
-          ) : <p>Evaluation unavailable</p>}
-          {status && <p className="text-foreground/80">Open details for evidence on essential beliefs.</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            <ChurchStatusBadges status={church.status} confessionAdopted={church.confessionAdopted} />
+            {!church.status && <p>Evaluation unavailable</p>}
+          </div>
+          {church.status && <p className="text-foreground/80">Open details for evidence on essential beliefs.</p>}
           {badges.length > 0 && (
             <div className="flex flex-wrap items-center gap-1">
               {badges.slice(0, maxBadges).map(badge => {
@@ -180,9 +155,6 @@ function ChurchCard({ church, onSelect }: { church: ChurchListItem; onSelect: Ch
           {label?.trim() && typeof confidence === "number" && confidence >= 0 && confidence <= 1 && (
             <p className="text-foreground/80">Denomination confidence {Math.round(confidence * 100)}%</p>
           )}
-          {church.confessionAdopted && (
-            <span className="status--confessional inline-block rounded-full px-3 py-1">Confessional Reformed</span>
-          )}
         </div>
       </CardContent>
     </Card>
@@ -211,11 +183,11 @@ export function ChurchList({ items, page, pageSize, total, loading, onPageChange
   }, [page]);
 
   const paginationControls = (
-    <div className="flex items-center justify-between text-xs text-foreground/80">
+    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground/80">
       <span>
         {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}
       </span>
-      <div className="flex items-center gap-1.5">
+      <div className="flex max-w-full flex-wrap items-center gap-1.5">
         <Button
           type="button"
           size="sm"

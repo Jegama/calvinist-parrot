@@ -104,6 +104,23 @@ describe("header scroll source", () => {
     }
   });
 
+  it("opens More below its trigger even when the full menu would fit better above", async () => {
+    vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(375);
+    vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(320);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute("data-radix-popper-content-wrapper") ? 460 : 0;
+    });
+    await act(async () => { root.render(<Harness />); });
+    const more = [...container.querySelectorAll("button")].find(button => button.textContent === "More")!;
+    vi.spyOn(more, "getBoundingClientRect").mockReturnValue(new DOMRect(80, 180, 46, 32));
+    await act(async () => {
+      more.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    const menu = document.querySelector('[role="menu"]')!;
+    expect(menu.getAttribute("data-side")).toBe("bottom");
+    expect(menu.querySelector('a[href="/sermon-evaluation"]')).not.toBeNull();
+  });
+
   it("gives each account destination one native focus target and labels the signed-in profile", async () => {
     page.path = "/login";
     await act(async () => { root.render(<Harness chat={false} />); });

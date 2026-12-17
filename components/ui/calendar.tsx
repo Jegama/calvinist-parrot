@@ -70,7 +70,7 @@ function Calendar({
           defaultClassNames.dropdowns
         ),
         dropdown_root: cn(
-          "has-focus:border-ring border-input shadow-2xs has-focus:ring-ring has-focus:ring-offset-2 has-focus:ring-offset-background has-focus:ring-[3px] relative rounded-md border",
+          "form-field relative",
           defaultClassNames.dropdown_root
         ),
         dropdown: cn(

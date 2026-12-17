@@ -32,11 +32,12 @@ This document maps the Brand Identity colors to their usage in the application's
 | **Light Gray** | `#E5E5E5` | `0, 0%, 90%` | `--border` | General borders and dividers |
 | **Warm Neutral** | token-derived | `42, 20%, 74%` | `--sidebar-border` | Light-mode sidebar and chat-toolbar dividers |
 | **Very Light Gray** | `#F5F5F5` | `0, 0%, 96%` | `--muted`<br>`--secondary` | Muted backgrounds and secondary actions |
-| **Gray-teal** | `#667070` | `180, 5%, 42%` | `--input` | Form fields and button outlines |
+| **Soft gray** | `#D4DADD` | `200, 12%, 85%` | `--control` | Resting field and button borders |
+| **Gray-teal** | `#667070` | `180, 5%, 42%` | `--input` | Stronger edges for increased contrast |
 | **Muted gray** | `#595959` | `0, 0%, 35%` | `--muted-foreground` | Secondary labels, placeholders and inactive tabs |
 | **Pure White** | `#FFFFFF` | `0, 0%, 100%` | `--input-bg` | Input backgrounds in light mode |
 
-Pair `bg-input-bg` with `border-input` and subtle elevation for the main chat composer. Shared fields and buttons use a 2 px focus ring with a 2 px background gap. The gap keeps the ring visible even on a solid Deep Blue button. Tab labels use an inset focus outline to stay visible in a scrolling list and an underline to identify the active tab.
+Use `form-field` for a continuous border and a 2 px primary focus outline with a soft halo. Invalid fields use the destructive color. When the user requests increased contrast, `--control` takes the stronger `--input` color. Buttons keep a 2 px gap between the button and the keyboard focus ring. Tabs use an inset focus outline and mark selection with an underline or a checkmark.
 
 ## Semantic Color Variables
 
@@ -57,12 +58,13 @@ In dark mode, brand colors are adjusted for better contrast and readability:
   - Main background: Very dark charcoal `0, 0%, 10%`
   - Cards: Dark charcoal `0, 0%, 15%`
   - Sidebar: Darker `0, 0%, 8%`
-- **Foregrounds** use near-white (`0, 0%, 98%`) on charcoal and muted gray (`0, 0%, 77%`) for secondary text. The `--input` boundary uses `0, 0%, 62%`.
+- **Foregrounds** use near-white (`0, 0%, 98%`) on charcoal and muted gray (`0, 0%, 77%`) for secondary text.
+- **Fields** use a charcoal fill at `0, 0%, 17%` with an even edge at `0, 0%, 28%`. Increased contrast raises the edge to `0, 0%, 56%`.
 - **Brand colors** become lighter on dark backgrounds. On solid fills, their labels use `0, 0%, 10%`.
   - Primary blue uses `199, 90%, 69%`.
   - Accent teal uses `180, 63%, 63%`.
   - Sidebar mint uses `172, 45%, 41%`.
-  - The focus ring uses near-white `0, 0%, 98%` both in the main content and the sidebar.
+  - Button and sidebar focus rings use near-white `0, 0%, 98%`. Field focus uses the light primary blue.
 - **Message Surfaces**:
   - **User Messages**: Darker Sage Green `82, 25%, 35%` with white text
   - **Long-form Parrot Answers**: Dark `--card` surface with `--card-foreground` text and a visible `--border` edge
@@ -206,7 +208,7 @@ When making color changes or adding new components:
 <div className="bg-parrot-message text-parrot-message-foreground">AI response</div>
 
 // Main chat composer
-<form className="border border-input bg-input-bg">...</form>
+<form className="form-field rounded-2xl p-3">...</form>
 
 // Edit/branch explanation inset
 <div className="border border-primary/35 border-s-4 border-s-primary bg-card">

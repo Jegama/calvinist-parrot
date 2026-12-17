@@ -130,8 +130,8 @@ export function SermonEvaluationFeature() {
       <main className="min-h-[calc(100vh-var(--app-header-height))] bg-background px-4 py-8 sm:px-6">
         <div className="container mx-auto max-w-7xl [overflow-wrap:anywhere]">
           <header className="mb-8">
-            <div className="mb-4 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-              <div className="max-w-3xl">
+            <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
+              <div className="max-w-3xl grow basis-[30rem]">
                 <div className="mb-2 flex items-center gap-2 text-sm font-medium text-accent">
                   <Beaker className="h-4 w-4" />
                   Labs · Private beta
@@ -141,7 +141,7 @@ export function SermonEvaluationFeature() {
                   Detailed, private coaching feedback that preserves the sermon&apos;s structure, rubric, aggregates, and practical next steps.
                 </p>
               </div>
-              <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+              <div className="flex w-full max-w-full shrink-0 flex-wrap gap-2 sm:w-auto">
                 <Button asChild variant="outline" className="h-auto min-h-11 w-full whitespace-normal sm:w-auto">
                   <Link href="/sermon-evaluation/framework">
                     <BookOpenText />
@@ -149,7 +149,7 @@ export function SermonEvaluationFeature() {
                   </Link>
                 </Button>
                 {capabilitiesQuery.data?.hasAccess && (
-                  <Button className="w-full sm:w-auto" onClick={() => setTab("new")}>
+                  <Button className="h-auto min-h-11 w-full whitespace-normal sm:w-auto" onClick={() => setTab("new")}>
                     <FilePlus2 />
                     New evaluation
                   </Button>
