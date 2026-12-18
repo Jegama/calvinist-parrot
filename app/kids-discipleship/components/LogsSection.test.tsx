@@ -491,6 +491,8 @@ describe("LogsSection recovery", () => {
     await click("Save Log");
     await vi.waitFor(() => expect(container.textContent).toContain(partialCall1.summary));
     expect(container.textContent).not.toContain("Resume draft");
+    // A replay renders immediately. Let its history refresh finish before replacing the fetch mock.
+    await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
     const [first, retry] = vi.mocked(fetch).mock.calls;
     expect(JSON.parse(String(first[1]?.body))).toMatchObject({
       draftId: expect.any(String), memberId: "child-1", entryText: longEntry,
