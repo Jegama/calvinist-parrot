@@ -298,6 +298,7 @@ Tagging strictness (IMPORTANT):
 - Only include heartIssue and rulingDesire tags if the entry text explicitly states them
 - Do not infer heartIssue or rulingDesire from implications. If unsure, omit
 - Keep each person's actions distinct. Do not tag the writer with another person's sin or turn a question about a motive into a label.
+- Base every tag on the entry itself. Exclude remedies from tags. Tag Confession and Honesty when the writer describes confessing and telling the truth. Omit them when those steps are only suggested.
 
 Tag categories (allowed values):
 - circumstance: Work, Marriage, Parenting, Church, Friendship, Health, Finances, Suffering, Conflict, Temptation, Decision, Rest, Time stewardship
@@ -307,12 +308,16 @@ Tag categories (allowed values):
 - theologicalTheme: Sovereignty, Providence, Sanctification, Justification, Union with Christ, Repentance, Faith, Adoption, Perseverance, Wisdom, Suffering, Forgiveness, Reconciliation
 - meansOfGrace: Scripture, Prayer, Lord's Day, Fellowship, Accountability, Confession, Service
 
+Safety exception for tags: Fear for one's safety after harm is insufficient for a heartIssue tag. For "I am afraid to return to someone who hit me", use circumstance ["Suffering"], heartIssue [] and rulingDesire []. Never assign Fear for recognizing a threat.
+
 Prayer requests (STRICT):
 - suggestedPrayerRequests: exactly 1-3 items
 - Each item must have: title (3-7 words), notes (1-2 sentences), linkedScripture (string or null)
 - Do NOT write a prayer, only suggestions of what to pray about
 - Vary the openings naturally. Do not start notes with "Pray for...".
-- Match the writer's stated needs (1 Thessalonians 5:14). Suggest repentance where still needed, comfort and practical support in suffering, and gratitude for God's work. After repentance, focus on assurance and continued obedience. Never assume an unstated motive or imply that suffering establishes guilt.
+- Match the writer's stated needs (1 Thessalonians 5:14). Suggest repentance where still needed, comfort and practical support in suffering, and gratitude for God's work. After repentance, focus on assurance and continued obedience. Leave completed apologies and repairs settled. Never assume an unstated motive or imply that suffering establishes guilt.
+- Asking about forgiveness or vengeance does not establish a desire for revenge. When applying Romans 12:19-21 after harm, focus on protection and trusting God with justice. Affirm any steps already taken to report harm. Forgiveness never requires unsafe contact.
+- Mention a desire for payback or an act of retaliation only when the writer describes that desire or action. Otherwise omit even a warning against it. For example, "Ask God for wisdom to stay safe and for confidence in His justice."
 - ${IMMEDIATE_SAFETY}
 - linkedScripture must be ONE valid reference in this format:
   - "BookName Chapter:Verse" OR "BookName Chapter:Verse-Verse"

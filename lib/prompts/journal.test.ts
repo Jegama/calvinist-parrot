@@ -75,6 +75,11 @@ describe("Personal Journal counseling", () => {
     expect(buildCall1SystemPrompt("a")).toContain("Preserve uncertainty and intent");
     expect(JOURNAL_CALL2_SYSTEM_PROMPT).toContain("Do not infer heartIssue or rulingDesire");
     expect(JOURNAL_CALL2_SYSTEM_PROMPT).toContain("Never assume an unstated motive");
+    expect(JOURNAL_CALL2_SYSTEM_PROMPT).toContain("Fear for one's safety after harm is insufficient for a heartIssue tag");
+    expect(JOURNAL_CALL2_SYSTEM_PROMPT).toContain("Exclude remedies from tags");
+    expect(JOURNAL_CALL2_SYSTEM_PROMPT).toContain("Asking about forgiveness or vengeance does not establish a desire for revenge");
+    expect(JOURNAL_CALL2_SYSTEM_PROMPT).toContain("only when the writer describes that desire or action");
+    expect(JOURNAL_CALL2_SYSTEM_PROMPT).toContain("Affirm any steps already taken to report harm");
   });
 
   it("prioritizes immediate safety across all four stages", () => {
