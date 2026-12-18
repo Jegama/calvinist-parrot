@@ -16,6 +16,8 @@ const labels = {
 };
 
 interface Props {
+  triggerRef: React.RefObject<HTMLButtonElement | null>;
+  reviewTab?: React.RefObject<HTMLButtonElement | null>;
   entryText: string;
   category: "NURTURE" | "ADMONITION";
   tags: HeritageTags;
@@ -23,7 +25,7 @@ interface Props {
   onSave: (tags: HeritageTags) => Promise<void>;
 }
 
-export function LogTagReview({ entryText, category, tags, pending, onSave }: Props) {
+export function LogTagReview({ triggerRef, reviewTab, entryText, category, tags, pending, onSave }: Props) {
   const [draft, setDraft] = useState<HeritageTags | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -57,11 +59,20 @@ export function LogTagReview({ entryText, category, tags, pending, onSave }: Pro
   return (
     <Dialog open={!!draft} onOpenChange={openEditor}>
       <DialogTrigger asChild>
-        <Button type="button" variant={pending ? "outline" : "ghost"} size="sm" className="h-auto min-h-8 whitespace-normal">
+        <Button ref={triggerRef} type="button" variant={pending ? "outline" : "ghost"} size="sm" className="h-auto min-h-8 whitespace-normal">
           <Tags aria-hidden="true" />{pending ? "Review tags" : "Edit tags"}
         </Button>
       </DialogTrigger>
-      <DialogContent className="flex max-h-[90dvh] w-[calc(100vw-2rem)] flex-col overflow-y-auto rounded-2xl p-4 sm:p-6">
+      <DialogContent
+        className="flex max-h-[90dvh] w-[calc(100vw-2rem)] flex-col overflow-y-auto rounded-2xl p-4 sm:p-6"
+        onCloseAutoFocus={event => {
+          // A reviewed card leaves the filtered queue. Its tab stays visible with the new count.
+          const target = triggerRef.current ?? reviewTab?.current;
+          if (!target) return;
+          event.preventDefault();
+          target.focus();
+        }}
+      >
         <DialogHeader className="pr-6 text-left">
           <DialogTitle>Review tags for this moment</DialogTitle>
           <DialogDescription>

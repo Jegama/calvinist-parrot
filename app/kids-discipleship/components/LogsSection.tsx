@@ -240,6 +240,7 @@ function keepWritingFieldVisible(panel: HTMLDivElement | null) {
 export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props) {
   const queryClient = useQueryClient();
   const logTitle = useRef<HTMLHeadingElement>(null);
+  const reviewTab = useRef<HTMLButtonElement>(null);
   const draft = useJournalDraft({ userId, memberId, kind: "log", schema: logDraftSchema });
   const fields = draft.fields ?? emptyLog;
   const { category: selectedCategory, entryText, gospelConnection } = fields;
@@ -1022,7 +1023,7 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
               Admonition
             </TabsTrigger>
             {(awaitingReview.length > 0 || filterCategory === "review") && (
-              <TabsTrigger value="review" className="max-w-full whitespace-normal">
+              <TabsTrigger ref={reviewTab} value="review" className="max-w-full whitespace-normal">
                 Review tags ({awaitingReview.length})
               </TabsTrigger>
             )}
@@ -1049,6 +1050,7 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
                   <LogCard
                     key={log.id}
                     entry={log}
+                    reviewTab={filterCategory === "review" ? reviewTab : undefined}
                     onSaveTags={saveTags}
                     statusUnknown={isRefetchError}
                     isProcessing={retryingLogId === log.id}
@@ -1144,6 +1146,7 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
 // Log Card Component
 function LogCard({
   entry,
+  reviewTab,
   isNew,
   statusUnknown,
   isProcessing = false,
@@ -1155,6 +1158,7 @@ function LogCard({
   onDelete,
 }: {
   entry: LogEntry;
+  reviewTab?: React.RefObject<HTMLButtonElement | null>;
   isNew?: boolean;
   statusUnknown: boolean;
   isProcessing?: boolean;
@@ -1166,6 +1170,8 @@ function LogCard({
   onDelete: () => void;
 }) {
   const [showReflection, setShowReflection] = useState(isNew);
+  // The editor remounts on every tag version. Keep the trigger ref on the card.
+  const tagButton = useRef<HTMLButtonElement>(null);
   const pending = entry.generationStatus === "pending";
   const incomplete = entry.generationStatus
     ? ["partial", "failed"].includes(entry.generationStatus)
@@ -1252,6 +1258,8 @@ function LogCard({
           {entry.aiOutput?.call2?.tags && !incomplete && !isProcessing && !pending && !isDeleting && (
             <LogTagReview
               key={JSON.stringify([entry.revision ?? entry.id, entry.aiOutput.call2.tagReviewVersion])}
+              triggerRef={tagButton}
+              reviewTab={reviewTab}
               category={entry.category}
               entryText={entry.entryText}
               tags={entry.aiOutput.call2.tags}

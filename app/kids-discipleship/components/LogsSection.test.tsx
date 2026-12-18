@@ -180,6 +180,7 @@ describe("LogsSection recovery", () => {
     await click("Honesty");
     await click("Save tags");
     await vi.waitFor(() => expect(container.textContent).toContain("Edit tags"));
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Edit tags"));
     expect(fetch).toHaveBeenCalledWith("/api/kids-discipleship/logs/log-1", {
       method: "PATCH", headers: { ...await journalHeaders("user-1"), "x-parrot-log-revision": "revision-2" },
       body: JSON.stringify({ tags, tagReviewVersion: 0 }),
@@ -196,6 +197,7 @@ describe("LogsSection recovery", () => {
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ tags: empty, tagReviewVersion: 2 }));
     await click("Save tags");
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Edit tags"));
     expect(queryClient.getQueryData(reviewedLogKey)).toMatchObject({ logs: [{ tags: [], aiOutput: { call2: { tagReviewVersion: 2 } } }] });
     expect(fetch).toHaveBeenCalledTimes(2);
   });
@@ -207,6 +209,7 @@ describe("LogsSection recovery", () => {
     await click("Save tags");
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe("Provider unavailable"));
     await click("Cancel");
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Review tags"));
     expect(queryClient.getQueryData(reviewedLogKey)).toMatchObject({ logs: [original] });
   });
 
@@ -225,6 +228,24 @@ describe("LogsSection recovery", () => {
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ tags: suggestions, tagReviewVersion: 1 }));
     await click("Save tags");
     await vi.waitFor(() => expect(container.textContent).toContain("All tags reviewed."));
+    await vi.waitFor(() => expect(document.activeElement === tab).toBe(true));
+  });
+
+  it("returns focus to the selected review tab with the remaining count after a save removes the card", async () => {
+    const log = await seedTagReview();
+    await act(async () => {
+      queryClient.setQueryData(reviewedLogKey, {
+        logs: [log, { ...log, id: "log-2" }], total: 2, page: 1, limit: 20, totalPages: 1,
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    const tab = Array.from(container.querySelectorAll('[role="tab"]')).find(el => el.textContent === "Review tags (2)")!;
+    await act(async () => tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    await click("Review tags");
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ tags: suggestions, tagReviewVersion: 1 }));
+    await click("Save tags");
+    await vi.waitFor(() => expect(tab.textContent).toBe("Review tags (1)"));
+    await vi.waitFor(() => expect(document.activeElement === tab).toBe(true));
   });
 
   it("opens a new log on the visible heading without adding a tab stop", async () => {
