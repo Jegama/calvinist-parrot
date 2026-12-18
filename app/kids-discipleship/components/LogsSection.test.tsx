@@ -603,6 +603,61 @@ describe("LogsSection recovery", () => {
     for (const [, options] of vi.mocked(fetch).mock.calls) expect(options?.headers).toEqual(headers);
   });
 
+  it("polls the latest page and older pending IDs without downloading settled pages again", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const key = ["kids-discipleship", "logs", "child-2", "user-1"];
+    const focusKey = ["kids-discipleship", "prayer-focus", "child-2"];
+    queryClient.setQueryData(focusKey, { stats: { pendingTagReviews: 1 } });
+    const url = "/api/kids-discipleship/logs?memberId=child-2";
+    const recent = { ...partialLog, id: "recent", generationStatus: "pending" };
+    const older = { ...recent, id: "older" };
+    const settled = { ...recent, id: "settled", generationStatus: "complete",
+      aiOutput: { call1: partialCall1, call2: { tags: suggestions, tagReviewVersion: 0 } } };
+    const page = (log: object, page = 1) => Response.json({ logs: [log], page, total: 3, limit: 1, totalPages: 3 });
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(page(recent))
+      .mockResolvedValueOnce(page(older, 2))
+      .mockResolvedValueOnce(page(settled, 3))
+      .mockResolvedValueOnce(page({ ...recent, generationStatus: "partial" }))
+      .mockResolvedValueOnce(Response.json({ log: older }))
+      .mockResolvedValueOnce(page({ ...recent, generationStatus: "partial" }))
+      .mockResolvedValueOnce(Response.json({ log: { ...settled, id: "older" } }));
+    await showChild("child-2");
+    await vi.waitFor(() => expect(container.textContent).toContain("Review tags (1)"));
+    await poll();
+    await vi.waitFor(() => expect(queryClient.getQueryData(key)).toMatchObject({
+      logs: [{ generationStatus: "partial" }, older, settled],
+    }));
+    expect(queryClient.getQueryState(focusKey)?.isInvalidated).toBe(false);
+    await poll();
+    await vi.waitFor(() => expect(container.textContent).toContain("Review tags (2)"));
+    expect(queryClient.getQueryState(focusKey)?.isInvalidated).toBe(true);
+    await poll();
+    const detail = "/api/kids-discipleship/logs/older";
+    expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual([
+      url, url + "&page=2", url + "&page=3", url, detail, url, detail,
+    ]);
+  });
+
+  it("refreshes older pages on explicit invalidation even while a reflection is pending", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const key = ["kids-discipleship", "logs", "child-2", "user-1"];
+    const pending = { ...partialLog, generationStatus: "pending" };
+    const older = { ...partialLog, id: "older", generationStatus: "complete", tags: ["Anger"],
+      aiOutput: { call1: partialCall1, call2: { tags: suggestions, tagReviewVersion: 0 } } };
+    const corrected = { ...older, tags: ["Honesty"], aiOutput: { call1: partialCall1,
+      call2: { tags: { ...suggestions, heartIssue: [], virtue: ["Honesty"] }, tagReviewVersion: 1 } } };
+    const meta = { page: 1, limit: 1, totalPages: 2, total: 2 };
+    queryClient.setQueryData(key, { ...meta, logs: [pending, older] });
+    await showChild("child-2");
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ ...meta, logs: [pending] }))
+      .mockResolvedValueOnce(Response.json({ ...meta, page: 2, logs: [corrected] }));
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: key }); });
+    expect(queryClient.getQueryData(key)).toMatchObject({ logs: [pending, corrected] });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("polls pending rows on reload and offers Retry only on a terminal failure", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const pending = { ...partialLog, generationStatus: "pending", aiOutput: null };

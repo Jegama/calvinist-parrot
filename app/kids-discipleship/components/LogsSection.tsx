@@ -171,38 +171,54 @@ function keepCheckpoints(saved: LogEntry, previous?: LogEntry): LogEntry {
   };
 }
 
-async function fetchLogs(memberId: string, headers: HeadersInit, previous: LogEntry[], signal: AbortSignal): Promise<LogsResponse> {
+async function fetchLogs(
+  memberId: string, headers: HeadersInit, previous: LogEntry[], signal: AbortSignal, refreshHistory: boolean,
+): Promise<{ data: LogsResponse; reflectionCompleted: boolean }> {
   const params = new URLSearchParams({ memberId });
   const res = await fetch(`/api/kids-discipleship/logs?${params}`, { headers, signal }).then(verifyJournalResponse);
   if (!res.ok) throw new Error("Failed to fetch logs");
   const page: LogsResponse = await res.json();
-  // Keep tags from earlier pages available for review, even in a busy month.
+  // Reuse the history during status polls. A changed page boundary, a change
+  // in the number of logs or an explicit invalidation calls for a fresh list.
+  const pendingLogs = previous.filter(log => log.generationStatus === "pending");
+  const reuseHistory = !refreshHistory && pendingLogs.length > 0 && page.totalPages > 1
+    && page.total === previous.length && page.logs.every((log, i) => log.id === previous[i]?.id);
   const entries = new Map(page.logs.map(log => [log.id, log]));
-  for (let n = 2; n <= page.totalPages; n++) {
-    params.set("page", String(n));
-    const more = await fetch(`/api/kids-discipleship/logs?${params}`, { headers, signal }).then(verifyJournalResponse);
-    if (!more.ok) throw new Error("Failed to fetch older logs");
-    const older: LogsResponse = await more.json();
-    for (const log of older.logs) entries.set(log.id, log);
+  if (reuseHistory) {
+    for (const log of previous.slice(page.logs.length)) entries.set(log.id, log);
+  } else {
+    for (let n = 2; n <= page.totalPages; n++) {
+      params.set("page", String(n));
+      const more = await fetch(`/api/kids-discipleship/logs?${params}`, { headers, signal }).then(verifyJournalResponse);
+      if (!more.ok) throw new Error("Failed to fetch older logs");
+      const older: LogsResponse = await more.json();
+      for (const log of older.logs) entries.set(log.id, log);
+    }
   }
-  const prior = new Map(previous.map(log => [log.id, log]));
-  const logs = Array.from(entries.values(), log => keepCheckpoints(log, prior.get(log.id)));
-  // A partner's edit between page reads can move a log past the cursor.
-  // Resolve a missing pending record until its run finishes.
-  for (const pending of previous) {
-    if (pending.generationStatus !== "pending" || logs.some(log => log.id === pending.id)) continue;
+  // Check pending rows outside the refreshed page, including replays that
+  // have not appeared in the list yet. Updating a Map preserves their order.
+  for (const pending of pendingLogs) {
+    if (reuseHistory ? page.logs.some(log => log.id === pending.id) : entries.has(pending.id)) continue;
     try {
       const detail = await fetch(`/api/kids-discipleship/logs/${pending.id}`, { headers, signal }).then(verifyJournalResponse);
-      if (detail.status === 404 || detail.status === 403) continue;
+      if (detail.status === 404 || detail.status === 403) {
+        entries.delete(pending.id);
+        continue;
+      }
       const saved = detail.ok && (await detail.json()).log;
       if (saved?.id === pending.id && saved.generationStatus) {
-        logs.push(keepCheckpoints(saved, pending));
+        entries.set(pending.id, saved);
         continue;
       }
     } catch { /* A lost status check is not a failed reflection. */ }
-    logs.push({ ...pending, statusUnknown: true });
+    entries.set(pending.id, { ...pending, statusUnknown: true });
   }
-  return { ...page, logs };
+  const prior = new Map(previous.map(log => [log.id, log]));
+  const logs = Array.from(entries.values(), log => keepCheckpoints(log, prior.get(log.id)));
+  return {
+    data: { ...page, logs },
+    reflectionCompleted: pendingLogs.some(log => entries.get(log.id)?.generationStatus === "complete"),
+  };
 }
 
 // The keyboard or a wrapping footer can shrink the form without a new
@@ -276,10 +292,16 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
   const logsKey = useMemo(() => ["kids-discipleship", "logs", memberId, userId], [memberId, userId]);
   const { data, isLoading, isRefetchError } = useQuery({
     queryKey: logsKey,
-    queryFn: async ({ signal }) => fetchLogs(
-      memberId, await journalHeaders(userId),
-      queryClient.getQueryData<LogsResponse>(logsKey)?.logs ?? [], signal,
-    ),
+    queryFn: async ({ signal }) => {
+      const headers = await journalHeaders(userId);
+      const cached = queryClient.getQueryState<LogsResponse>(logsKey);
+      const result = await fetchLogs(memberId, headers, cached?.data?.logs ?? [], signal, !!cached?.isInvalidated);
+      // Polling can be the only completion signal after a reload or a dropped stream.
+      if (result.reflectionCompleted && !signal.aborted) {
+        void queryClient.invalidateQueries({ queryKey: ["kids-discipleship", "prayer-focus", memberId] });
+      }
+      return result.data;
+    },
     enabled: !!userId && !!memberId,
     refetchInterval: query => query.state.data?.logs.some(log => log.generationStatus === "pending") ? 3000 : false,
   });
