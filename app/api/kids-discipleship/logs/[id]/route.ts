@@ -1,9 +1,11 @@
 // app/api/kids-discipleship/logs/[id]/route.ts
 // GET: Get log detail
-// PATCH: Update log inputs and invalidate their generated output
+// PATCH: Update log inputs or review the tags of a completed reflection
 
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
+import { z } from "zod";
+import { flattenKidsTags, HERITAGE_TAG_OPTIONS, MAX_TAGS_PER_GROUP } from "@/lib/heritage-tags";
 import prisma from "@/lib/prisma";
 import { leaseExpiry, reflectionStatus } from "@/lib/journal-reflection";
 import { checkJournalScope } from "@/lib/journal-write";
@@ -86,9 +88,56 @@ export async function GET(
   });
 }
 
+const tagList = (options: readonly string[]) => z.array(z.enum(options))
+  .max(MAX_TAGS_PER_GROUP)
+  .refine(values => new Set(values).size === values.length);
+
+const tagReview = z.strictObject({
+  tagReviewVersion: z.number().int().nonnegative(),
+  tags: z.strictObject({
+    circumstance: tagList(HERITAGE_TAG_OPTIONS.circumstance),
+    heartIssue: tagList(HERITAGE_TAG_OPTIONS.heartIssue),
+    virtue: tagList(HERITAGE_TAG_OPTIONS.virtue),
+    developmentalArea: tagList(HERITAGE_TAG_OPTIONS.developmentalArea),
+  }),
+});
+
+async function reviewTags(id: string, revision: string | null, body: unknown) {
+  const parsed = tagReview.safeParse(body);
+  if (!parsed.success || !revision) {
+    return NextResponse.json({ error: "Invalid tag review." }, { status: 400 });
+  }
+  const { tags, tagReviewVersion } = parsed.data;
+  // Serialize with edits and generation. Two parents can review the same input revision.
+  const result = await prisma.$transaction(async tx => {
+    const current = await lockKidsLog(tx, id);
+    if (!current || revision !== (current.heritageOperationId ?? id)) return null;
+    if (current.category === "NURTURE" && tags.heartIssue.length) {
+      return NextResponse.json({ error: "Nurture logs cannot have heart issue tags." }, { status: 400 });
+    }
+    const saved = await tx.journalEntryAI.findUnique({
+      where: { entryId: id }, select: { call1: true, call2: true },
+    });
+    const output = saved?.call2;
+    if (!saved?.call1 || !output || typeof output !== "object" || Array.isArray(output)
+      || !output.tags || (output.tagReviewVersion ?? 0) !== tagReviewVersion) return null;
+
+    const review = { tags, tagReviewVersion: tagReviewVersion + 1 };
+    await tx.journalEntryAI.update({
+      where: { entryId: id }, data: { call2: { ...output, ...review } },
+    });
+    await tx.journalEntry.update({ where: { id }, data: { tags: flattenKidsTags(review) } });
+    return NextResponse.json(review);
+  });
+  return result ?? NextResponse.json(
+    { error: "This log or its tags changed. Review the latest version before saving." },
+    { status: 409 },
+  );
+}
+
 /**
  * PATCH /api/kids-discipleship/logs/[id]
- * Body: { entryText?, category? }
+ * Body: { entryText?, category? } or { tags, tagReviewVersion } with x-parrot-log-revision
  * Note: Changing entryText or category does NOT automatically re-run AI
  * Use POST to /reprocess if needed
  */
@@ -97,11 +146,15 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const body = await request.json();
-  const { entryText, category } = body;
-
   const { userId, errorResponse } = await requireAuthenticatedUser();
   if (errorResponse) return errorResponse;
+  const mismatch = await checkJournalScope(request, userId);
+  if (mismatch) return mismatch;
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "Invalid log update." }, { status: 400 });
+  }
+  const { entryText, category } = body;
 
   const log = await prisma.journalEntry.findUnique({
     where: { id },
@@ -122,10 +175,10 @@ export async function PATCH(
 
   const child = await prisma.prayerMember.findUnique({
     where: { id: log.subjectMemberId },
-    select: { spaceId: true },
+    select: { spaceId: true, isChild: true },
   });
 
-  if (!child) {
+  if (!child?.isChild) {
     return NextResponse.json({ error: "Child not found" }, { status: 404 });
   }
 
@@ -133,6 +186,10 @@ export async function PATCH(
     await assertHouseholdAccess(userId, child.spaceId);
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
+  }
+
+  if ("tags" in body || "tagReviewVersion" in body) {
+    return reviewTags(id, request.headers.get("x-parrot-log-revision"), body);
   }
 
   // Build update data

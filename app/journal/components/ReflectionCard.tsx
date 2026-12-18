@@ -1,7 +1,7 @@
 // app/journal/components/ReflectionCard.tsx
 // Displays the pastoral reflection (Call 1) output with progressive loading support
 
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { BookOpen, Heart, ArrowDownUp, Lightbulb, Loader2 } from "lucide-react";
@@ -57,49 +57,28 @@ export function ReflectionCard({ call1, isStreaming = false, streamMessage }: Re
   const legacySafetyFlags = (call1?.safetyFlags || []).filter((f) => !isUrgentSafetyFlag(f));
 
   // Check which sections have arrived
-  const hasTitle = !!call1?.title;
-  const hasSummary = !!call1?.oneSentenceSummary;
   const hasSituation = !!call1?.situationSummary;
   const hasHeart = call1?.heartReflection && call1.heartReflection.length > 0;
-  const hasPutOffPutOn = call1?.putOffPutOn && call1.putOffPutOn.length > 0;
+  const applications = call1?.putOffPutOn ?? [];
+  const hasPutOff = applications.some(item => item.putOff);
   const hasScripture = call1?.scripture && call1.scripture.length > 0;
   const hasNextSteps = call1?.practicalNextSteps && call1.practicalNextSteps.length > 0;
 
   return (
     <Card>
-      <CardHeader className="pb-3">
-        {hasTitle ? (
-          <CardTitle className="font-serif text-xl flex items-center gap-2">
-            {isStreaming && <Loader2 className="h-5 w-5 animate-spin text-accent" />}
-            <BookOpen className="h-5 w-5 text-accent" />
-            {call1!.title}
-          </CardTitle>
-        ) : (
-          <div className="flex items-center gap-2">
-            <Loader2 className="h-5 w-5 animate-spin text-accent" />
-            <CardTitle className="font-serif text-xl">Preparing Reflection...</CardTitle>
-          </div>
-        )}
-        {hasSummary ? (
-          <p className="text-muted-foreground text-sm italic">
-            {call1!.oneSentenceSummary}
+      <h3 className="sr-only">Journal reflection</h3>
+      <CardContent className="space-y-6 pt-6">
+        {isStreaming && (
+          <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin text-accent" />
+            {streamMessage || "Preparing your reflection…"}
           </p>
-        ) : (
-          <Skeleton className="h-4 w-3/4 mt-1" />
         )}
-        {isStreaming && streamMessage && (
-          <p className="text-xs text-muted-foreground mt-1">{streamMessage}</p>
-        )}
-      </CardHeader>
-      <CardContent className="space-y-6">
-        {/* Situation Summary */}
-        <div>
-          {hasSituation ? (
-            <p className="text-sm leading-relaxed">{call1!.situationSummary}</p>
-          ) : (
-            <SectionSkeleton lines={3} />
-          )}
-        </div>
+        {hasSituation ? (
+          <p className="text-sm leading-relaxed">{call1!.situationSummary}</p>
+        ) : isStreaming ? (
+          <SectionSkeleton lines={3} />
+        ) : null}
 
         {/* Heart Reflection - show skeleton if streaming and not yet arrived */}
         {hasHeart ? (
@@ -128,24 +107,26 @@ export function ReflectionCard({ call1, isStreaming = false, streamMessage }: Re
         ) : null}
 
         {/* Put Off / Put On Pairs */}
-        {hasPutOffPutOn ? (
+        {applications.length > 0 ? (
           <div>
             <h4 className="text-sm font-semibold flex items-center gap-2 mb-3">
               <ArrowDownUp className="h-4 w-4 text-primary" />
-              Put Off / Put On
+              {hasPutOff ? "Put Off / Put On" : "Put On"}
             </h4>
             <div className="space-y-3">
-              {call1!.putOffPutOn!.map((pair, i) => (
-                <div key={i} className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <div className="bg-muted/30 rounded-lg p-3">
-                    <span className="text-xs font-medium text-destructive uppercase tracking-wide">Put Off</span>
-                    <div className="text-sm mt-1">
-                      <MarkdownWithBibleVerses content={pair.putOff} />
+              {applications.map((pair, i) => (
+                <div key={i} className={pair.putOff ? "grid grid-cols-1 md:grid-cols-2 gap-3" : undefined}>
+                  {pair.putOff && (
+                    <div className="bg-muted/30 rounded-lg p-3">
+                      <span className="text-xs font-medium text-destructive uppercase tracking-wide">Put Off</span>
+                      <div className="text-sm mt-1">
+                        <MarkdownWithBibleVerses content={pair.putOff} />
+                      </div>
                     </div>
-                  </div>
+                  )}
                   <div className="bg-accent/5 rounded-lg p-3">
-                    <span className="text-xs font-medium text-accent uppercase tracking-wide">Put On</span>
-                    <div className="text-sm mt-1">
+                    {hasPutOff && <span className="text-xs font-medium text-accent uppercase tracking-wide">Put On</span>}
+                    <div className={hasPutOff ? "text-sm mt-1" : "text-sm"}>
                       <MarkdownWithBibleVerses content={pair.putOn} />
                     </div>
                   </div>

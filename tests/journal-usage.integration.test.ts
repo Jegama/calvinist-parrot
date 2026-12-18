@@ -17,6 +17,7 @@ import { journalHeaders, journalRevisionId } from "@/lib/journal-draft";
 import { GET as listHeritage, POST as createHeritage } from "@/app/api/kids-discipleship/logs/route";
 import { GET as readHeritage, PATCH as editHeritage } from "@/app/api/kids-discipleship/logs/[id]/route";
 import { POST as retryHeritage } from "@/app/api/kids-discipleship/logs/[id]/reprocess/route";
+import { GET as readPrayerFocus } from "@/app/api/kids-discipleship/prayer-focus/route";
 import { GET as readDevotional } from "@/app/api/devotional-generation/route";
 import { getDevotionalId } from "@/utils/devotionalUtils";
 import { journalResponses } from "./fixtures/journal-responses";
@@ -561,6 +562,45 @@ describe.skipIf(!databaseUrl)("structured generation through the HTTP handlers a
     if (heritageOperationId) operationIds.push(heritageOperationId);
     return { log: (await response.json()).log, operationId: heritageOperationId };
   }
+
+  it("counts reviewed growth alongside correction and serializes simultaneous household reviews", async () => {
+    invalidStage = undefined;
+    const id = randomUUID();
+    const context = { params: Promise.resolve({ id }) };
+    operationIds.push(id);
+    const stats = async () => {
+      const response = await readPrayerFocus(new Request("http://localhost/api?memberId=" + memberId));
+      expect(response.status).toBe(200);
+      return (await response.json()).stats;
+    };
+    const initial = await stats();
+    const events = await readEvents(await createHeritage(submit({
+      draftId: id, memberId, category: "ADMONITION",
+      entryText: "My son lied about the missing money, then told the truth and returned it to his brother.",
+    })));
+    expect(events.at(-1)).toMatchObject({ type: "done", call2: { tagReviewVersion: 0 } });
+    expect(await stats()).toMatchObject({
+      pendingTagReviews: initial.pendingTagReviews + 1, topVirtues: initial.topVirtues,
+    });
+    const before = transport.mock.calls.length;
+    const tags = { circumstance: [], heartIssue: ["Dishonesty"], virtue: ["Honesty"], developmentalArea: [] };
+    const review = () => editHeritage(new Request("http://localhost/api", {
+      method: "PATCH", headers: { "x-parrot-log-revision": id },
+      body: JSON.stringify({ tags, tagReviewVersion: 0 }),
+    }), context);
+    const results = await Promise.all([review(), review()]);
+    expect(results.map(response => response.status).sort()).toEqual([200, 409]);
+    const saved = await (await readHeritage(request(), context)).json();
+    expect(saved.log).toMatchObject({
+      revision: id, tags: ["Dishonesty", "Honesty"], generationStatus: "complete",
+      aiOutput: { call1: events.at(-1).call1, call2: { ...events.at(-1).call2, tags, tagReviewVersion: 1 } },
+    });
+    expect(await stats()).toMatchObject({
+      pendingTagReviews: initial.pendingTagReviews, topHeartIssues: expect.arrayContaining(["Dishonesty"]),
+      topVirtues: expect.arrayContaining(["Honesty"]),
+    });
+    expect(transport).toHaveBeenCalledTimes(before);
+  });
 
   it("allows only one Heritage retry through both checkpoints", async () => {
     invalidStage = undefined;

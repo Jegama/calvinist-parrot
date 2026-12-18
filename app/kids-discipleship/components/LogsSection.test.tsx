@@ -153,6 +153,80 @@ describe("LogsSection recovery", () => {
     });
   }
 
+  const reviewedLogKey = ["kids-discipleship", "logs", "child-1", "user-1"];
+  const suggestions = { circumstance: [], heartIssue: ["Dishonesty", "Anger"], virtue: [], developmentalArea: [] };
+
+  async function seedTagReview() {
+    const log = {
+      ...partialLog, revision: "revision-2", category: "ADMONITION", generationStatus: "complete",
+      entryText: "He lied and then admitted it.", tags: suggestions.heartIssue,
+      aiOutput: { call1: partialCall1, call2: { tags: suggestions, tagReviewVersion: 0 } },
+    };
+    await act(async () => {
+      queryClient.setQueryData(reviewedLogKey, { logs: [log], total: 1, page: 1, limit: 20, totalPages: 1 });
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    return log;
+  }
+
+  it("allows correcting and clearing suggestions, refreshes the monthly review and leaves the reflection intact", async () => {
+    await seedTagReview();
+    const focusKey = ["kids-discipleship", "prayer-focus", "child-1"];
+    queryClient.setQueryData(focusKey, { stats: {} });
+    const tags = { ...suggestions, heartIssue: ["Dishonesty"], virtue: ["Honesty"] };
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ tags, tagReviewVersion: 1 }));
+    await click("Review tags");
+    await click("Anger");
+    await click("Honesty");
+    await click("Save tags");
+    await vi.waitFor(() => expect(container.textContent).toContain("Edit tags"));
+    expect(fetch).toHaveBeenCalledWith("/api/kids-discipleship/logs/log-1", {
+      method: "PATCH", headers: { ...await journalHeaders("user-1"), "x-parrot-log-revision": "revision-2" },
+      body: JSON.stringify({ tags, tagReviewVersion: 0 }),
+    });
+    expect(queryClient.getQueryState(focusKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryData(reviewedLogKey)).toMatchObject({ logs: [{
+      tags: ["Dishonesty", "Honesty"], aiOutput: { call1: partialCall1, call2: { tags, tagReviewVersion: 1 } },
+    }] });
+    expect(container.textContent).not.toContain("Awaiting review");
+    await click("Edit tags");
+    await click("Dishonesty");
+    await click("Honesty");
+    const empty = { ...tags, heartIssue: [], virtue: [] };
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ tags: empty, tagReviewVersion: 2 }));
+    await click("Save tags");
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(queryClient.getQueryData(reviewedLogKey)).toMatchObject({ logs: [{ tags: [], aiOutput: { call2: { tagReviewVersion: 2 } } }] });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the review editable on a failed save and lets the parent cancel without changing the log", async () => {
+    const original = await seedTagReview();
+    await click("Review tags");
+    await click("Anger");
+    await click("Save tags");
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe("Provider unavailable"));
+    await click("Cancel");
+    expect(queryClient.getQueryData(reviewedLogKey)).toMatchObject({ logs: [original] });
+  });
+
+  it("finds pending reviews beyond the first page of logs and clears the queue after saving", async () => {
+    const log = await seedTagReview();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ logs: [partialLog], totalPages: 2 }))
+      .mockResolvedValueOnce(Response.json({ logs: [{ ...log, id: "log-2" }], totalPages: 2 }));
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: reviewedLogKey }); });
+    expect(fetch).toHaveBeenCalledWith(logsURL + "&page=2", expect.anything());
+    const tab = Array.from(container.querySelectorAll('[role="tab"]')).find(el => el.textContent === "Review tags (1)")!;
+    await act(async () => tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    expect(container.textContent).not.toContain(partialLog.entryText);
+    expect(container.textContent).toContain(log.entryText);
+    await click("Review tags");
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ tags: suggestions, tagReviewVersion: 1 }));
+    await click("Save tags");
+    await vi.waitFor(() => expect(container.textContent).toContain("All tags reviewed."));
+  });
+
   it("opens a new log on the visible heading without adding a tab stop", async () => {
     await click("New Log");
     const title = document.querySelector('[role="dialog"] h2')!;

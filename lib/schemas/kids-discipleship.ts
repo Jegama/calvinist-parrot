@@ -1,5 +1,6 @@
 // lib/schemas/kids-discipleship.ts
 // JSON schemas for Kids Discipleship LLM structured outputs - Phase 3
+import { HERITAGE_TAG_OPTIONS, MAX_TAGS_PER_GROUP } from "@/lib/heritage-tags";
 
 export const KIDS_CALL1_SCHEMA = {
   name: "parent_shepherding_schema",
@@ -10,7 +11,7 @@ export const KIDS_CALL1_SCHEMA = {
       summary: {
         type: "string",
         description:
-          "A 1-2 sentence summary of the parenting moment and key insight",
+          "A factual 1-2 sentence summary distinguishing the child's actions from the parent's response",
       },
       whatMightBeGoingOnInTheHeart: {
         type: "array",
@@ -18,7 +19,7 @@ export const KIDS_CALL1_SCHEMA = {
         minItems: 2,
         maxItems: 3,
         description:
-          "2-3 gentle possibilities of what might be going on in the child's heart (one sentence each)",
+          "Two or three brief, varied reflections for the parent grounded in the account, one sentence each",
       },
       gospelConnectionSuggestion: {
         type: "object",
@@ -26,7 +27,7 @@ export const KIDS_CALL1_SCHEMA = {
           ageAppropriatePhrase: {
             type: "string",
             description:
-              "A simple phrase the parent could use to point the child to Jesus",
+              "6-20 simple words about what Jesus did or promised, spoken to the child as 'you'. Use first person for the speaker, never a family title.",
           },
           scriptureToShare: {
             type: "string",
@@ -139,27 +140,27 @@ export const KIDS_CALL2_SCHEMA = {
         properties: {
           circumstance: {
             type: "array",
-            items: { type: "string" },
-            description:
-              "1-3 circumstance tags from: Parenting, Sibling conflict, School, Sleep, Mealtime, Church, Friendship, Health, Discipline moment, Teaching moment",
+            maxItems: MAX_TAGS_PER_GROUP,
+            items: { type: "string", enum: HERITAGE_TAG_OPTIONS.circumstance },
+            description: "0-3 circumstances explicitly described. Sibling conflict requires conflict.",
           },
           heartIssue: {
             type: "array",
-            items: { type: "string" },
-            description:
-              "1-3 heart issue tags from: Defiance, Fear, Anxiety, Selfishness, Anger, Impatience, Dishonesty, Laziness, Jealousy, Pride",
+            maxItems: MAX_TAGS_PER_GROUP,
+            items: { type: "string", enum: HERITAGE_TAG_OPTIONS.heartIssue },
+            description: "0-3 heart issues explicitly evidenced in the child alone. Empty if unclear or NURTURE. Omit inferred motives.",
           },
           virtue: {
             type: "array",
-            items: { type: "string" },
-            description:
-              "1-3 virtue tags from: Obedience, Patience, Gentleness, Self-control, Kindness, Honesty, Diligence, Courage, Contentment, Generosity",
+            maxItems: MAX_TAGS_PER_GROUP,
+            items: { type: "string", enum: HERITAGE_TAG_OPTIONS.virtue },
+            description: "0-3 virtues displayed by the child, including honest confession after wrongdoing in ADMONITION. Empty if unclear.",
           },
           developmentalArea: {
             type: "array",
-            items: { type: "string" },
-            description:
-              "1-3 developmental area tags from: Authority acceptance, Social skills, Motor skills, Communication, Independence, Responsibility",
+            maxItems: MAX_TAGS_PER_GROUP,
+            items: { type: "string", enum: HERITAGE_TAG_OPTIONS.developmentalArea },
+            description: "0-3 developmental areas actually observed.",
           },
         },
         required: ["circumstance", "heartIssue", "virtue", "developmentalArea"],
@@ -178,7 +179,7 @@ export const KIDS_CALL2_SCHEMA = {
             notes: {
               type: "string",
               description:
-                "Longer description of what to pray for (1-2 sentences)",
+                "1-2 sentences about this child's actual need or growth, with a distinct opening for each note",
             },
             linkedScripture: {
               type: ["string", "null"],

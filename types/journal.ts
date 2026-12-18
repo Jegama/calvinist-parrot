@@ -6,7 +6,7 @@ export type Call1aOutput = {
 
 export type Call1bOutput = {
     heartReflection: string[];
-    putOffPutOn: { putOff: string; putOn: string }[];
+    putOffPutOn: { putOff: string | null; putOn: string }[];
 };
 
 export type Call1cOutput = {
@@ -27,7 +27,7 @@ export type PartialCall1Output = {
     oneSentenceSummary?: string;
     situationSummary?: string;
     heartReflection?: string[];
-    putOffPutOn?: { putOff: string; putOn: string }[];
+    putOffPutOn?: Call1bOutput["putOffPutOn"];
     scripture?: { reference: string; whyItApplies: string }[];
     practicalNextSteps?: string[];
     safetyFlags?: string[];

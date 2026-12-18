@@ -50,7 +50,7 @@ describe("storeKidsSuggestions", () => {
     expect(mocks.updateAIOutput).toHaveBeenCalledWith({
       where: { id: "checkpoint" },
       data: {
-        call2,
+        call2: { ...call2, tagReviewVersion: 0 },
         modelInfo: {
           call1Model: "gemini-3.6-flash",
           call2Model: "returned-haiku",

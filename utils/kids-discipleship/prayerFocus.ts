@@ -104,6 +104,7 @@ export async function getLogStats(
 ): Promise<{
   nurtureCount: number;
   admonitionCount: number;
+  pendingTagReviews: number;
   topHeartIssues: string[];
   topVirtues: string[];
   topDevelopmentalAreas: string[];
@@ -128,6 +129,7 @@ export async function getLogStats(
 
   let nurtureCount = 0;
   let admonitionCount = 0;
+  let pendingTagReviews = 0;
   const heartIssueCounts: Record<string, number> = {};
   const virtueCounts: Record<string, number> = {};
   const developmentalAreaCounts: Record<string, number> = {};
@@ -138,20 +140,22 @@ export async function getLogStats(
 
     const call2 = log.aiOutput?.call2 as KidsCall2Output | null;
     if (call2?.tags) {
-      // Heart issues primarily from ADMONITION logs (struggles)
+      // Keep pre-review logs in the history. New suggestions only count after a parent saves them.
+      if (call2.tagReviewVersion === 0) {
+        pendingTagReviews++;
+        continue;
+      }
       if (log.category === LogCategory.ADMONITION) {
-        for (const issue of call2.tags.heartIssue || []) {
+        for (const issue of new Set(call2.tags.heartIssue)) {
           heartIssueCounts[issue] = (heartIssueCounts[issue] || 0) + 1;
         }
       }
-      // Virtues primarily from NURTURE logs (wins)
-      if (log.category === LogCategory.NURTURE) {
-        for (const virtue of call2.tags.virtue || []) {
-          virtueCounts[virtue] = (virtueCounts[virtue] || 0) + 1;
-        }
+      // A child can lie and then tell the truth in the same Admonition entry.
+      for (const virtue of new Set(call2.tags.virtue)) {
+        virtueCounts[virtue] = (virtueCounts[virtue] || 0) + 1;
       }
       // Developmental areas from all logs
-      for (const area of call2.tags.developmentalArea || []) {
+      for (const area of new Set(call2.tags.developmentalArea)) {
         developmentalAreaCounts[area] = (developmentalAreaCounts[area] || 0) + 1;
       }
     }
@@ -176,6 +180,7 @@ export async function getLogStats(
   return {
     nurtureCount,
     admonitionCount,
+    pendingTagReviews,
     topHeartIssues,
     topVirtues,
     topDevelopmentalAreas,

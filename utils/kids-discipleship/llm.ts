@@ -30,6 +30,7 @@ import {
 } from "@/utils/ageUtils";
 import { Prisma, type LogCategory } from "@prisma/client";
 import { lockKidsLog } from "./lock-log";
+import { flattenKidsTags } from "@/lib/heritage-tags";
 
 const PROMPT_HASH = createHash("sha256")
   .update(KIDS_CALL1_SYSTEM_PROMPT)
@@ -168,18 +169,6 @@ export async function runKidsCall2(
 }
 
 /**
- * Flatten tags from Call 2 output into a string array for storage
- */
-export function flattenKidsTags(call2: KidsCall2Output): string[] {
-  const tags: string[] = [];
-  if (call2.tags.circumstance) tags.push(...call2.tags.circumstance);
-  if (call2.tags.heartIssue) tags.push(...call2.tags.heartIssue);
-  if (call2.tags.virtue) tags.push(...call2.tags.virtue);
-  if (call2.tags.developmentalArea) tags.push(...call2.tags.developmentalArea);
-  return tags;
-}
-
-/**
  * Get the current annual plan for a child (current year)
  */
 export async function getCurrentAnnualPlan(memberId: string) {
@@ -271,10 +260,11 @@ export async function storeKidsSuggestions(
     // suggestions against a newer reflection, even if the parent reverted the edit.
     const saved = await tx.journalEntryAI.findUniqueOrThrow({ where: { id: checkpointId } });
     if (isKidsCall2Output(saved.call2)) return saved.call2;
+    const call2 = { ...suggestions.output, tagReviewVersion: 0 };
     await tx.journalEntryAI.update({
       where: { id: checkpointId },
       data: {
-        call2: JSON.parse(JSON.stringify(suggestions.output)),
+        call2: JSON.parse(JSON.stringify(call2)),
         modelInfo: {
           call1Model: savedModel(saved.modelInfo, "call1Model"),
           call2Model: suggestions.model,
@@ -284,9 +274,9 @@ export async function storeKidsSuggestions(
     });
     await tx.journalEntry.update({
       where: { id: entry.id },
-      data: { tags: flattenKidsTags(suggestions.output) },
+      data: { tags: flattenKidsTags(call2) },
     });
-    return suggestions.output;
+    return call2;
   });
 }
 
