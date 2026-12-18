@@ -33,7 +33,7 @@ export const JOURNAL_CALL1B_SCHEMA = {
                 items: { type: "string" },
                 minItems: 2,
                 maxItems: 3,
-                description: "2-3 varied questions, observations, admonitions or encouragements grounded in the entry, one concise sentence each"
+                description: "2-3 varied questions, observations, admonitions or encouragements grounded in the entry, one concise sentence each. Give two safety statements and no questions in immediate danger."
             },
             putOffPutOn: {
                 type: "array",

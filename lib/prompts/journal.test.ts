@@ -83,8 +83,22 @@ describe("Personal Journal counseling", () => {
     ]) {
       expect(prompt).toContain("contact local emergency services now");
       expect(prompt).toContain("stay with a trusted person");
+      expect(prompt).toContain("Never assume someone else knows");
     }
     expect(buildCall1SystemPrompt("c")).toContain("URGENT_SELF_HARM");
+  });
+
+  it("overrides the invitation to ask questions when the writer needs immediate help", () => {
+    const message = buildCall1bUserMessage({
+      entryText: "I need help staying safe right now. My sister is in the next room.",
+      situationSummary: "You need immediate help and your sister is nearby.",
+    });
+    for (const prompt of [buildCall1SystemPrompt("b"), message]) {
+      expect(prompt).toContain("In immediate danger, give only two safety statements");
+      expect(prompt).toContain("Ask no questions");
+      expect(prompt).toContain("set putOff to null");
+    }
+    expect(JOURNAL_CALL1B_SCHEMA.schema.properties.heartReflection.description).toContain("no questions in immediate danger");
   });
 });
 
