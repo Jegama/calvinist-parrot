@@ -2,9 +2,9 @@
 
 ## 4.13.0 — December 18, 2026
 
-- Personal Journal shows one summary when you open an entry. Reflections use more varied questions and can offer a Put On step on its own when there is no specific sin or temptation to address.
-- Both journals distinguish harm suffered from a person’s response. They offer comfort in suffering, address wrongdoing directly and encourage trust in Christ’s forgiveness after repentance.
-- Parents can review and correct suggested tags in Heritage Journal. New tags count toward monthly patterns once a parent saves them. Existing tags remain included and editable. Admonition entries can now show growth alongside a struggle, such as telling the truth after a lie.
+- Personal Journal shows one summary when you open an entry. Reflections use more varied questions and can offer a Put On step on its own when there is no specific sin or temptation to address. [#221](https://github.com/Jegama/calvinist-parrot/pull/221)
+- Both journals distinguish harm suffered from a person’s response. They offer comfort in suffering, address wrongdoing directly and encourage trust in Christ’s forgiveness after repentance. [#221](https://github.com/Jegama/calvinist-parrot/pull/221)
+- Parents can review and correct suggested tags in Heritage Journal. New tags count toward monthly patterns once a parent saves them. Existing tags remain included and editable. Admonition entries can now show growth alongside a struggle, such as telling the truth after a lie. [#221](https://github.com/Jegama/calvinist-parrot/pull/221)
 
 ## 4.12.3 — December 17, 2026
 
