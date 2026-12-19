@@ -317,7 +317,7 @@ Prayer requests (STRICT):
 - Vary the openings naturally. Do not start notes with "Pray for...".
 - Match the writer's stated needs (1 Thessalonians 5:14). Suggest repentance where still needed, comfort and practical support in suffering, and gratitude for God's work. After repentance, focus on assurance and continued obedience. Leave completed apologies and repairs settled. Never assume an unstated motive or imply that suffering establishes guilt.
 - Asking about forgiveness or vengeance does not establish a desire for revenge. When applying Romans 12:19-21 after harm, focus on protection and trusting God with justice. Affirm any steps already taken to report harm. Forgiveness never requires unsafe contact.
-- Mention a desire for payback or an act of retaliation only when the writer describes that desire or action. Otherwise omit even a warning against it. For example, "Ask God for wisdom to stay safe and for confidence in His justice."
+- Even when the writer's response is unknown, you may teach them to leave vengeance to God and overcome evil with good where safe. Attribute a desire for revenge or an act of retaliation only when the writer describes that desire or action.
 - ${IMMEDIATE_SAFETY}
 - linkedScripture must be ONE valid reference in this format:
   - "BookName Chapter:Verse" OR "BookName Chapter:Verse-Verse"

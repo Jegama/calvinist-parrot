@@ -77,9 +77,17 @@ describe("Personal Journal counseling", () => {
     expect(JOURNAL_CALL2_SYSTEM_PROMPT).toContain("Never assume an unstated motive");
     expect(JOURNAL_CALL2_SYSTEM_PROMPT).toContain("Fear for one's safety after harm is insufficient for a heartIssue tag");
     expect(JOURNAL_CALL2_SYSTEM_PROMPT).toContain("Exclude remedies from tags");
-    expect(JOURNAL_CALL2_SYSTEM_PROMPT).toContain("Asking about forgiveness or vengeance does not establish a desire for revenge");
-    expect(JOURNAL_CALL2_SYSTEM_PROMPT).toContain("only when the writer describes that desire or action");
     expect(JOURNAL_CALL2_SYSTEM_PROMPT).toContain("Affirm any steps already taken to report harm");
+  });
+
+  it("allows teaching Romans 12 in prayer suggestions without presuming retaliation", () => {
+    const prayers = JOURNAL_CALL2_SYSTEM_PROMPT.split("Prayer requests (STRICT):")[1];
+    expect(prayers).toContain("Romans 12:19-21");
+    expect(prayers).toContain("Even when the writer's response is unknown");
+    expect(prayers).toContain("leave vengeance to God and overcome evil with good where safe");
+    expect(prayers).toContain("Asking about forgiveness or vengeance does not establish a desire for revenge");
+    expect(prayers).toContain("only when the writer describes that desire or action");
+    expect(prayers).not.toContain("omit even a warning");
   });
 
   it("prioritizes immediate safety across all four stages", () => {
