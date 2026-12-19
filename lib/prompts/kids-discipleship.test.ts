@@ -6,7 +6,7 @@ import {
   buildKidsCall1UserMessage,
   type KidsPromptContext,
 } from "@/lib/prompts/kids-discipleship";
-import { KIDS_CALL1_SCHEMA } from "@/lib/schemas/kids-discipleship";
+import { KIDS_CALL1_SCHEMA, KIDS_CALL2_SCHEMA } from "@/lib/schemas/kids-discipleship";
 
 const TODDLER_DISCIPLINE_CONTEXT: KidsPromptContext = {
   childName: "A child",
@@ -21,6 +21,59 @@ const TODDLER_DISCIPLINE_CONTEXT: KidsPromptContext = {
 };
 
 describe("kids discipleship counseling prompt", () => {
+  it("distinguishes harm, response and completed repair in both stages", () => {
+    for (const prompt of [buildKidsCall1SystemPrompt(TODDLER_DISCIPLINE_CONTEXT), KIDS_CALL2_SYSTEM_PROMPT]) {
+      expect(prompt).toContain("1 Thessalonians 5:14");
+      expect(prompt).toContain("Consider parent and child separately");
+      expect(prompt).toContain("Romans 12:19-21");
+      expect(prompt).toContain("Joyful Remembrance");
+      expect(prompt).toContain("Distinguish repair already completed");
+      expect(prompt).toContain("Never urge unsafe contact");
+      expect(prompt).toContain("a sinful response to mistreatment");
+      expect(prompt).toContain("without demanding a repeated apology");
+      expect(prompt).toContain("ask what they saw or did before suggesting an apology");
+    }
+  });
+
+  it.each([
+    ["INFANT_TODDLER", "17 months", "Ask the parent what they observed"],
+    ["EARLY_CHILDHOOD", "5 years", "one simple question"],
+    ["MIDDLE_CHILDHOOD", "9 years", "describe a choice in their own words"],
+    ["ADOLESCENCE", "15 years", "weigh possible responses together"],
+  ] as const)("adapts heart questions for %s without prescribing opening phrases", (ageBracket, childAge, guidance) => {
+    const prompt = buildKidsCall1SystemPrompt({ ...TODDLER_DISCIPLINE_CONTEXT, childAge, ageBracket });
+    expect(prompt).toContain(guidance);
+    expect(prompt).toContain("open-ended questions");
+    expect(prompt).not.toMatch(/it could be that|one possibility is/i);
+    expect(KIDS_CALL1_SCHEMA.schema.properties.whatMightBeGoingOnInTheHeart).toMatchObject({
+      minItems: 2, maxItems: 3,
+    });
+  });
+
+  it("directs repair to the responsible person and preserves grace in the gospel connection", () => {
+    const prompt = buildKidsCall1SystemPrompt(TODDLER_DISCIPLINE_CONTEXT);
+    expect(prompt).toContain("guide the parent to confess");
+    expect(prompt).toContain("teach age-appropriate repentance and repair");
+    expect(prompt).toContain("Never imply that an apology or good behavior earns forgiveness");
+    expect(prompt).toContain("without speculating about pride or hidden motives");
+  });
+
+  it("allows empty child tags even in Admonition and keeps inferred faults out of prayer suggestions", () => {
+    const tags = KIDS_CALL2_SCHEMA.schema.properties.tags.properties;
+    expect(KIDS_CALL2_SYSTEM_PROMPT).toContain("heartIssue and virtue describe only the named child");
+    expect(KIDS_CALL2_SYSTEM_PROMPT).toContain("ADMONITION can have an empty heartIssue array");
+    expect(KIDS_CALL2_SYSTEM_PROMPT).toContain("For NURTURE, keep heartIssue empty");
+    expect(KIDS_CALL2_SYSTEM_PROMPT).toContain("Never introduce an unstated fault or motive");
+    expect(KIDS_CALL2_SYSTEM_PROMPT).toContain("Repeated child behavior alone is insufficient");
+    expect(KIDS_CALL2_SYSTEM_PROMPT).toContain("Look for actual virtues in ADMONITION");
+    expect(tags.heartIssue.items.enum).toContain("Dishonesty");
+    expect(tags.virtue.items.enum).toContain("Honesty");
+    for (const field of Object.values(tags)) {
+      expect(field.description).toMatch(/^0-3 /);
+      expect(field).not.toHaveProperty("minItems");
+    }
+  });
+
   it("requires biblical counseling rather than psychological techniques", () => {
     const prompt = buildKidsCall1SystemPrompt(TODDLER_DISCIPLINE_CONTEXT);
 

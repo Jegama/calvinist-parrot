@@ -24,6 +24,7 @@ import {
 interface LogStats {
   nurtureCount: number;
   admonitionCount: number;
+  pendingTagReviews: number;
   topHeartIssues: string[];
   topVirtues: string[];
   topDevelopmentalAreas: string[];
@@ -86,6 +87,7 @@ export function MonthlyReviewSection({ userId, memberId, childName }: Props) {
   const stats: LogStats = focusData?.stats || {
     nurtureCount: 0,
     admonitionCount: 0,
+    pendingTagReviews: 0,
     topHeartIssues: [],
     topVirtues: [],
     topDevelopmentalAreas: [],
@@ -180,6 +182,16 @@ export function MonthlyReviewSection({ userId, memberId, childName }: Props) {
                 </div>
                 <p className="text-xs font-medium uppercase tracking-wider text-destructive">Admonition Moments</p>
               </div>
+            </div>
+
+            <div className="space-y-1 text-sm text-muted-foreground">
+              <p>Both Nurture and Admonition entries can show growth. A child’s honest confession counts here too.</p>
+              {stats.pendingTagReviews > 0 && (
+                <p>
+                  {stats.pendingTagReviews === 1 ? "1 log has" : `${stats.pendingTagReviews} logs have`} tags awaiting review.
+                  {" "}Choose Review tags in the log to include them in these patterns.
+                </p>
+              )}
             </div>
 
             {/* Top patterns */}

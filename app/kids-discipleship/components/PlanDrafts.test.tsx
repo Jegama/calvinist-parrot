@@ -651,6 +651,19 @@ it("preserves Home and End, ignores another writer's selection and clears select
   expect(sessionStorage.getItem(partner)).toBeNull();
 });
 
+it("shows both struggles and growth in an Admonition month and explains pending reviews", async () => {
+  client.setQueryData(["kids-discipleship", "prayer-focus", child.memberId], {
+    stats: {
+      nurtureCount: 0, admonitionCount: 2, pendingTagReviews: 1,
+      topHeartIssues: ["Dishonesty"], topVirtues: ["Honesty"], topDevelopmentalAreas: [],
+    },
+  });
+  await render(<MonthlyReviewSection {...child} />);
+  expect(host.querySelector('[aria-label="Top heart issues observed"]')?.textContent).toBe("Dishonesty");
+  expect(host.querySelector('[aria-label="Top virtues observed"]')?.textContent).toBe("Honesty");
+  expect(host.textContent).toContain("1 log has tags awaiting review");
+});
+
 it("keeps December notes copyable after a refresh without publishing them for January", async () => {
   const key = ["kids-discipleship", "prayer-focus", child.memberId];
   const stats = { nurtureCount: 1, admonitionCount: 0, topHeartIssues: [], topVirtues: [], topDevelopmentalAreas: [] };

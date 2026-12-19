@@ -9,6 +9,8 @@ import { useAutoGrowingTextarea } from "@/hooks/use-auto-growing-textarea";
 import { JournalDraftPrompt, JournalDraftStatus, useJournalDraft } from "@/hooks/use-journal-draft";
 import { journalHeaders, verifyJournalResponse } from "@/lib/journal-draft";
 import { journalWordError } from "@/lib/journal-words";
+import { flattenKidsTags, type HeritageTags } from "@/lib/heritage-tags";
+import { LogTagReview } from "./LogTagReview";
 import { JournalSaveInfo } from "@/components/journal-save-info";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -157,6 +159,7 @@ function keepCheckpoints(saved: LogEntry, previous?: LogEntry): LogEntry {
   // A poll can land between a streamed stage and its durable checkpoint.
   // Never carry a previous revision's output over a household edit.
   if (!previous?.aiOutput || !sameRevision(saved, previous)) return saved;
+  if ((previous.aiOutput.call2?.tagReviewVersion ?? 0) > (saved.aiOutput?.call2?.tagReviewVersion ?? 0)) return previous;
   if (previous.generationStatus === "complete" && saved.generationStatus !== "complete") return previous;
   if (saved.aiOutput?.call2) return saved;
   return {
@@ -168,28 +171,54 @@ function keepCheckpoints(saved: LogEntry, previous?: LogEntry): LogEntry {
   };
 }
 
-async function fetchLogs(memberId: string, headers: HeadersInit, previous: LogEntry[], signal: AbortSignal): Promise<LogsResponse> {
+async function fetchLogs(
+  memberId: string, headers: HeadersInit, previous: LogEntry[], signal: AbortSignal, refreshHistory: boolean,
+): Promise<{ data: LogsResponse; reflectionCompleted: boolean }> {
   const params = new URLSearchParams({ memberId });
   const res = await fetch(`/api/kids-discipleship/logs?${params}`, { headers, signal }).then(verifyJournalResponse);
   if (!res.ok) throw new Error("Failed to fetch logs");
   const page: LogsResponse = await res.json();
-  const logs = page.logs.map(log => keepCheckpoints(log, previous.find(item => item.id === log.id)));
-  // A pending reflection can drop out of the first page when a partner
-  // saves another log. Resolve that exact record until its run finishes.
-  for (const pending of previous) {
-    if (pending.generationStatus !== "pending" || logs.some(log => log.id === pending.id)) continue;
+  // Reuse the history during status polls. A changed page boundary, a change
+  // in the number of logs or an explicit invalidation calls for a fresh list.
+  const pendingLogs = previous.filter(log => log.generationStatus === "pending");
+  const reuseHistory = !refreshHistory && pendingLogs.length > 0 && page.totalPages > 1
+    && page.total === previous.length && page.logs.every((log, i) => log.id === previous[i]?.id);
+  const entries = new Map(page.logs.map(log => [log.id, log]));
+  if (reuseHistory) {
+    for (const log of previous.slice(page.logs.length)) entries.set(log.id, log);
+  } else {
+    for (let n = 2; n <= page.totalPages; n++) {
+      params.set("page", String(n));
+      const more = await fetch(`/api/kids-discipleship/logs?${params}`, { headers, signal }).then(verifyJournalResponse);
+      if (!more.ok) throw new Error("Failed to fetch older logs");
+      const older: LogsResponse = await more.json();
+      for (const log of older.logs) entries.set(log.id, log);
+    }
+  }
+  // Check pending rows outside the refreshed page, including replays that
+  // have not appeared in the list yet. Updating a Map preserves their order.
+  for (const pending of pendingLogs) {
+    if (reuseHistory ? page.logs.some(log => log.id === pending.id) : entries.has(pending.id)) continue;
     try {
       const detail = await fetch(`/api/kids-discipleship/logs/${pending.id}`, { headers, signal }).then(verifyJournalResponse);
-      if (detail.status === 404 || detail.status === 403) continue;
+      if (detail.status === 404 || detail.status === 403) {
+        entries.delete(pending.id);
+        continue;
+      }
       const saved = detail.ok && (await detail.json()).log;
       if (saved?.id === pending.id && saved.generationStatus) {
-        logs.push(keepCheckpoints(saved, pending));
+        entries.set(pending.id, saved);
         continue;
       }
     } catch { /* A lost status check is not a failed reflection. */ }
-    logs.push({ ...pending, statusUnknown: true });
+    entries.set(pending.id, { ...pending, statusUnknown: true });
   }
-  return { ...page, logs };
+  const prior = new Map(previous.map(log => [log.id, log]));
+  const logs = Array.from(entries.values(), log => keepCheckpoints(log, prior.get(log.id)));
+  return {
+    data: { ...page, logs },
+    reflectionCompleted: pendingLogs.some(log => entries.get(log.id)?.generationStatus === "complete"),
+  };
 }
 
 // The keyboard or a wrapping footer can shrink the form without a new
@@ -211,6 +240,7 @@ function keepWritingFieldVisible(panel: HTMLDivElement | null) {
 export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props) {
   const queryClient = useQueryClient();
   const logTitle = useRef<HTMLHeadingElement>(null);
+  const reviewTab = useRef<HTMLButtonElement>(null);
   const draft = useJournalDraft({ userId, memberId, kind: "log", schema: logDraftSchema });
   const fields = draft.fields ?? emptyLog;
   const { category: selectedCategory, entryText, gospelConnection } = fields;
@@ -248,6 +278,7 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
   const [logActionError, setLogActionError] = useState<{
     id: string;
     message: string;
+    review?: boolean;
   } | null>(null);
   const [pendingDeleteLog, setPendingDeleteLog] = useState<LogEntry | null>(null);
   const [deletingLogId, setDeletingLogId] = useState<string | null>(null);
@@ -262,10 +293,16 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
   const logsKey = useMemo(() => ["kids-discipleship", "logs", memberId, userId], [memberId, userId]);
   const { data, isLoading, isRefetchError } = useQuery({
     queryKey: logsKey,
-    queryFn: async ({ signal }) => fetchLogs(
-      memberId, await journalHeaders(userId),
-      queryClient.getQueryData<LogsResponse>(logsKey)?.logs ?? [], signal,
-    ),
+    queryFn: async ({ signal }) => {
+      const headers = await journalHeaders(userId);
+      const cached = queryClient.getQueryState<LogsResponse>(logsKey);
+      const result = await fetchLogs(memberId, headers, cached?.data?.logs ?? [], signal, !!cached?.isInvalidated);
+      // Polling can be the only completion signal after a reload or a dropped stream.
+      if (result.reflectionCompleted && !signal.aborted) {
+        void queryClient.invalidateQueries({ queryKey: ["kids-discipleship", "prayer-focus", memberId] });
+      }
+      return result.data;
+    },
     enabled: !!userId && !!memberId,
     refetchInterval: query => query.state.data?.logs.some(log => log.generationStatus === "pending") ? 3000 : false,
   });
@@ -346,11 +383,14 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
   );
 
   // Filter logs client-side based on selected category
+  const awaitingReview = useMemo(() =>
+    data?.logs.filter(log => log.aiOutput?.call2?.tagReviewVersion === 0) ?? [], [data?.logs]);
   const logs = useMemo(() => {
     const allLogs: LogEntry[] = data?.logs || [];
     if (filterCategory === "all") return allLogs;
+    if (filterCategory === "review") return awaitingReview;
     return allLogs.filter((log) => log.category === filterCategory);
-  }, [data?.logs, filterCategory]);
+  }, [data?.logs, filterCategory, awaitingReview]);
 
   // Pagination logic
   const total = logs.length;
@@ -388,7 +428,7 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
 
   const canPrev = currentPage > 1;
   const canNext = currentPage < totalPages;
-  const filterSuffix = filterCategory === "all" ? "" : ` in ${filterCategory}`;
+  const filterSuffix = filterCategory === "all" ? "" : filterCategory === "review" ? " awaiting review" : ` in ${filterCategory}`;
 
   // Pagination controls component
   const paginationControls = (
@@ -668,6 +708,39 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
     ]
   );
 
+  async function saveTags(entry: LogEntry, tags: HeritageTags) {
+    const response = await fetch(`/api/kids-discipleship/logs/${entry.id}`, {
+      method: "PATCH",
+      headers: { ...await journalHeaders(userId), "x-parrot-log-revision": entry.revision ?? entry.id },
+      body: JSON.stringify({ tags, tagReviewVersion: entry.aiOutput?.call2?.tagReviewVersion ?? 0 }),
+    }).then(verifyJournalResponse);
+    const focusKey = ["kids-discipleship", "prayer-focus", memberId];
+    if (!response.ok) {
+      const message = await readApiError(response, "Couldn’t save tags. Please try again.");
+      if (response.status === 409 || response.status === 404) {
+        setLogActionError({ id: entry.id, message, review: true });
+        void queryClient.invalidateQueries({ queryKey: logsKey });
+        void queryClient.invalidateQueries({ queryKey: focusKey });
+      }
+      throw new Error(message);
+    }
+    const review: { tags: HeritageTags; tagReviewVersion: number } = await response.json();
+    // Stop a poll started before the review from replacing these tags with stale suggestions.
+    await queryClient.cancelQueries({ queryKey: logsKey });
+    const apply = (log: LogEntry): LogEntry => {
+      if (!sameRevision(log, entry) || !log.aiOutput?.call2 ||
+        (log.aiOutput.call2.tagReviewVersion ?? 0) >= review.tagReviewVersion) return log;
+      return {
+        ...log, tags: flattenKidsTags(review),
+        aiOutput: { ...log.aiOutput, call2: { ...log.aiOutput.call2, ...review } },
+      };
+    };
+    setLogActionError(current => current?.id === entry.id ? null : current);
+    setStreamedLog(current => current && apply(current));
+    queryClient.setQueryData<LogsResponse>(logsKey, page => page && { ...page, logs: page.logs.map(apply) });
+    void queryClient.invalidateQueries({ queryKey: focusKey });
+  }
+
   const handleDelete = useCallback(async () => {
     if (!pendingDeleteLog || deletingLogId) return;
 
@@ -908,10 +981,13 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
           </div>
         )}
 
+        {logActionError?.review && <p role="alert" className="text-sm text-warning">{logActionError.message}</p>}
+
         {/* New log entry with AI reflection */}
         {newLogEntry && (
           <LogCard
             entry={newLogEntry}
+            onSaveTags={saveTags}
             isNew
             statusUnknown={isRefetchError}
             isProcessing={
@@ -946,11 +1022,18 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
             <TabsTrigger value="ADMONITION" className="max-w-full whitespace-normal data-[state=active]:text-warning">
               Admonition
             </TabsTrigger>
+            {(awaitingReview.length > 0 || filterCategory === "review") && (
+              <TabsTrigger ref={reviewTab} value="review" className="max-w-full whitespace-normal">
+                Review tags ({awaitingReview.length})
+              </TabsTrigger>
+            )}
           </TabsList>
         </Tabs>
 
         {/* Logs list */}
-        {logs.length === 0 && !newLogEntry ? (
+        {filterCategory === "review" && !logs.length ? (
+          <p role="status" className="py-6 text-center text-sm text-muted-foreground">All tags reviewed.</p>
+        ) : logs.length === 0 && !newLogEntry ? (
           <div className="text-center py-12 text-muted-foreground">
             <Heart className="h-12 w-12 mx-auto mb-4 opacity-50 text-accent" />
             <h3 className="text-lg font-medium mb-1">No logs yet</h3>
@@ -967,6 +1050,8 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
                   <LogCard
                     key={log.id}
                     entry={log}
+                    reviewTab={filterCategory === "review" ? reviewTab : undefined}
+                    onSaveTags={saveTags}
                     statusUnknown={isRefetchError}
                     isProcessing={retryingLogId === log.id}
                     processMessage={
@@ -1061,6 +1146,7 @@ export function LogsSection({ userId, memberId, childName, recoveryOnly }: Props
 // Log Card Component
 function LogCard({
   entry,
+  reviewTab,
   isNew,
   statusUnknown,
   isProcessing = false,
@@ -1068,9 +1154,11 @@ function LogCard({
   actionError,
   isDeleting = false,
   onRetry,
+  onSaveTags,
   onDelete,
 }: {
   entry: LogEntry;
+  reviewTab?: React.RefObject<HTMLButtonElement | null>;
   isNew?: boolean;
   statusUnknown: boolean;
   isProcessing?: boolean;
@@ -1078,9 +1166,12 @@ function LogCard({
   actionError?: string | null;
   isDeleting?: boolean;
   onRetry: () => void;
+  onSaveTags: (entry: LogEntry, tags: HeritageTags) => Promise<void>;
   onDelete: () => void;
 }) {
   const [showReflection, setShowReflection] = useState(isNew);
+  // The editor remounts on every tag version. Keep the trigger ref on the card.
+  const tagButton = useRef<HTMLButtonElement>(null);
   const pending = entry.generationStatus === "pending";
   const incomplete = entry.generationStatus
     ? ["partial", "failed"].includes(entry.generationStatus)
@@ -1154,13 +1245,28 @@ function LogCard({
         </div>
       )}
 
-      {entry.tags.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 mb-4">
+      {(entry.tags.length > 0 || entry.aiOutput?.call2?.tags) && (
+        <div className="mb-4 flex flex-wrap items-center gap-1.5">
+          {entry.aiOutput?.call2?.tagReviewVersion === 0 && (
+            <span className="w-full text-xs text-muted-foreground">Suggested tags · Awaiting review</span>
+          )}
           {entry.tags.map((tag) => (
             <Badge key={tag} variant="outline" className="text-xs bg-muted">
               {tag}
             </Badge>
           ))}
+          {entry.aiOutput?.call2?.tags && !incomplete && !isProcessing && !pending && !isDeleting && (
+            <LogTagReview
+              key={JSON.stringify([entry.revision ?? entry.id, entry.aiOutput.call2.tagReviewVersion])}
+              triggerRef={tagButton}
+              reviewTab={reviewTab}
+              category={entry.category}
+              entryText={entry.entryText}
+              tags={entry.aiOutput.call2.tags}
+              pending={entry.aiOutput.call2.tagReviewVersion === 0}
+              onSave={tags => onSaveTags(entry, tags)}
+            />
+          )}
         </div>
       )}
 

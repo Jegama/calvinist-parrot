@@ -10,7 +10,7 @@ export const JOURNAL_CALL1A_SCHEMA = {
             },
             oneSentenceSummary: {
                 type: "string",
-                description: "A one-sentence summary of the entry and reflection"
+                description: "A one-sentence preview of the journal entry for the entry list (15-25 words)"
             },
             situationSummary: {
                 type: "string",
@@ -33,22 +33,22 @@ export const JOURNAL_CALL1B_SCHEMA = {
                 items: { type: "string" },
                 minItems: 2,
                 maxItems: 3,
-                description: "2-3 concise possibilities of what might be going on in the heart (one sentence each)"
+                description: "2-3 varied questions, observations, admonitions or encouragements grounded in the entry, one concise sentence each. Give two safety statements and no questions in immediate danger."
             },
             putOffPutOn: {
                 type: "array",
                 items: {
                     type: "object",
                     properties: {
-                        putOff: { type: "string", description: "A pattern or behavior to put off, may include Scripture reference" },
-                        putOn: { type: "string", description: "The corresponding virtue or behavior to put on, may include Scripture reference" }
+                        putOff: { type: ["string", "null"], description: "Direct command to turn from actual sin. For a specific temptation, start with 'Guard against'. Otherwise null, including after completed repair." },
+                        putOn: { type: "string", description: "A corresponding concrete step of faith and obedience in dependence on Christ" }
                     },
                     required: ["putOff", "putOn"],
                     additionalProperties: false
                 },
                 minItems: 1,
                 maxItems: 3,
-                description: "1-3 pairs of put off/put on patterns (each pair has a matching put off and put on)"
+                description: "One application, up to three only for distinct sins still needing correction"
             }
         },
         required: ["heartReflection", "putOffPutOn"],

@@ -620,6 +620,32 @@ describe("Personal Journal draft recovery", () => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 
+  it.each([null, "Stop lying."])("shows a positive step with only the applicable correction (%s)", async putOff => {
+    const putOn = "Speak truthfully today.";
+    const call1 = { ...journalResponses.title, putOffPutOn: [{ putOff, putOn }] };
+    await seed({ ...pending, generationStatus: "complete", aiOutput: { call1, call2: null } });
+    await open(0);
+    const detail = document.querySelector('section[aria-labelledby="entry-title"]')!;
+    expect(detail.textContent).toContain(putOn);
+    expect(detail.textContent?.includes("Put Off")).toBe(!!putOff);
+    if (putOff) expect(detail.textContent).toContain(putOff);
+    else expect(detail.textContent?.split("Put On")).toHaveLength(2);
+  });
+
+  it.each([false, true])("keeps the preview in the list and shows one title and situation in the detail (mobile %s)", async mobile => {
+    viewport.mobile = mobile;
+    const { title, oneSentenceSummary, situationSummary } = journalResponses.title;
+    await seed({
+      ...pending, generationStatus: "complete", aiOutput: { call1: journalResponses.title, call2: null },
+    });
+    expect(container.querySelector(`#journal-preview-${pending.id}`)?.textContent).toBe(oneSentenceSummary);
+    await open(0);
+    const detail = document.querySelector(mobile ? '[role="dialog"]' : 'section[aria-labelledby="entry-title"]')!;
+    expect(detail.textContent).not.toContain(oneSentenceSummary);
+    expect(detail.textContent?.split(title)).toHaveLength(2);
+    expect(detail.textContent?.split(situationSummary)).toHaveLength(2);
+  });
+
   it.each([false, true])("opens all four title buttons and restores focus and search after close (mobile %s)", async mobile => {
     viewport.mobile = mobile;
     const entries = ["Trip", "Friend", "School", "Home"].map(id => ({
