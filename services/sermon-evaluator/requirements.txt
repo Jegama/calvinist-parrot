@@ -44,7 +44,7 @@ httpx2==2.16.2
     # via
     #   calvinist-parrot-sermon-evaluator (pyproject.toml)
     #   google-genai
-idna==3.20
+idna==3.22
     # via
     #   anyio
     #   httpx
