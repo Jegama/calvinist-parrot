@@ -54,7 +54,7 @@ mutagen==1.48.1
     # via calvinist-parrot-sermon-evaluator (pyproject.toml)
 psycopg==3.3.9
     # via calvinist-parrot-sermon-evaluator (pyproject.toml)
-psycopg-binary==3.3.9
+psycopg-binary==3.3.10
     # via psycopg
 psycopg-pool==3.3.3
     # via psycopg
