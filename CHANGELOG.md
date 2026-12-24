@@ -2,8 +2,8 @@
 
 ## 4.14.0 — December 24, 2026
 
-- Compare Gemini Helium and GPT-6.1 Terra on the [AI Model Performance Dashboard](https://www.calvinistparrot.com/llm-evaluation-dashboard). The dashboard opens on the December panel, where Gemini Helium takes Gemini 4 Hydrogen’s place as a judge. You can still select November and earlier panels.
-- Daily devotionals, conversation titles, Church Finder evaluations, new sermon evaluations and optional Gemini chat now use Gemini Helium by default. Titles use minimal thinking. Claude Haiku 5.5 remains the default for chat and both journals.
+- Compare Gemini Helium and GPT-6.1 Terra on the [AI Model Performance Dashboard](https://www.calvinistparrot.com/llm-evaluation-dashboard). The dashboard opens on the December panel, where Gemini Helium takes Gemini 4 Hydrogen’s place as a judge. You can still select November and earlier panels. [#233](https://github.com/Jegama/calvinist-parrot/pull/233)
+- Daily devotionals, conversation titles, Church Finder evaluations, new sermon evaluations and optional Gemini chat now use Gemini Helium by default. Titles use minimal thinking. Claude Haiku 5.5 remains the default for chat and both journals. [#233](https://github.com/Jegama/calvinist-parrot/pull/233)
 
 ## 4.13.2 — December 24, 2026
 
