@@ -25,7 +25,7 @@ import {
   Calendar,
 } from "lucide-react";
 import { BibleVerse } from "@/components/BibleVerse";
-import { AGE_BRACKET_CONFIG } from "@/utils/ageUtils";
+import { AGE_BRACKET_CONFIG, birthdateAtUtcMidnight, calculateAge } from "@/utils/ageUtils";
 
 interface PrayerFocusItem {
   title: string;
@@ -129,26 +129,15 @@ export function PrayerFocusSection({
   });
 
   // Annual Review calculations
-  const currentMonth = now.getMonth(); // 0-11
-  const isYearEnd = currentMonth >= 10; // November or December
+  const isYearEnd = now.getMonth() >= 10; // November or December
 
   let isBirthdayMonth = false;
-  let upcomingBirthday: Date | null = null;
   let nextAgeBracket: string | null = null;
 
   if (childBirthdate) {
-    const birthDate = new Date(childBirthdate);
-    isBirthdayMonth = birthDate.getMonth() === currentMonth;
-
-    // Calculate next birthday
-    upcomingBirthday = new Date(birthDate);
-    upcomingBirthday.setFullYear(now.getFullYear());
-    if (upcomingBirthday < now) {
-      upcomingBirthday.setFullYear(now.getFullYear() + 1);
-    }
-
-    // Check if approaching new age bracket
-    const ageInMonths = Math.floor((now.getTime() - birthDate.getTime()) / (1000 * 60 * 60 * 24 * 30));
+    isBirthdayMonth = birthdateAtUtcMidnight(childBirthdate).getUTCMonth() === now.getUTCMonth();
+    const { years, months } = calculateAge(childBirthdate);
+    const ageInMonths = years * 12 + months;
 
     // Get bracket boundaries from AGE_BRACKET_CONFIG
     const bracketBoundaries = Object.values(AGE_BRACKET_CONFIG).map(b => b.min).filter(min => min > 0);

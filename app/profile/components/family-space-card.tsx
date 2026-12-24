@@ -23,7 +23,7 @@ import { Calendar } from "@/components/ui/calendar";
 import type { PrayerSpace, MembershipInfo, SpaceMember } from "../types";
 import { useProfileUiStore } from "../ui-store";
 import { DEFAULT_ADULT_CAPACITY, DEFAULT_CHILD_CAPACITY } from "@/app/prayer-tracker/constants";
-import { formatAge, getAgeBracket, getBracketLabel, isValidBirthdate } from "@/utils/ageUtils";
+import { birthdateAtUtcMidnight, formatAge, getAgeBracket, getBracketLabel, isValidBirthdate } from "@/utils/ageUtils";
 import {
   createPrayerSpace,
   joinPrayerSpace,
@@ -54,6 +54,14 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
   const [isAddingChild, setIsAddingChild] = useState(false);
   const [savingMemberId, setSavingMemberId] = useState<string | null>(null);
   const [capacityDrafts, setCapacityDrafts] = useState<Record<string, number>>({});
+
+  const year = new Date().getUTCFullYear();
+  const birthdateCalendar = {
+    timeZone: "UTC",
+    startMonth: new Date(Date.UTC(year - 18, 0)),
+    endMonth: new Date(Date.UTC(year, 11)),
+    disabled: { after: new Date() },
+  };
 
   // Edit member dialog state
   const birthdateTrigger = useRef<HTMLButtonElement>(null);
@@ -159,7 +167,7 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
     if (!newChildName.trim()) return;
     setIsAddingChild(true);
     try {
-      const birthdateStr = newChildBirthdate ? newChildBirthdate.toISOString() : undefined;
+      const birthdateStr = newChildBirthdate?.toISOString().slice(0, 10);
       await addChildMember(newChildName.trim(), newChildCapacity, birthdateStr);
       setNewChildName("");
       setNewChildCapacity(1);
@@ -393,7 +401,7 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
                                   onClick={event => {
                                     birthdateTrigger.current = event.currentTarget;
                                     setMemberToEdit(member);
-                                    setEditBirthdate(hasValidBirthdate ? new Date(member.birthdate!) : undefined);
+                                    setEditBirthdate(hasValidBirthdate ? birthdateAtUtcMidnight(member.birthdate!) : undefined);
                                     setEditMemberDialogOpen(true);
                                   }}
                                 >
@@ -499,7 +507,7 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
                             <PopoverTrigger asChild>
                               <Button variant="outline" className="w-40 justify-start font-normal">
                                 {newChildBirthdate
-                                  ? newChildBirthdate.toLocaleDateString()
+                                  ? newChildBirthdate.toLocaleDateString(undefined, { timeZone: "UTC" })
                                   : "Select date"}
                               </Button>
                             </PopoverTrigger>
@@ -509,8 +517,7 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
                                 selected={newChildBirthdate}
                                 defaultMonth={newChildBirthdate}
                                 captionLayout="dropdown"
-                                startMonth={new Date(new Date().getFullYear() - 18, 0)}
-                                endMonth={new Date(new Date().getFullYear(), 11)}
+                                {...birthdateCalendar}
                                 onSelect={(date) => {
                                   flushSync(() => {
                                     setNewChildBirthdate(date);
@@ -741,7 +748,7 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
               <Popover open={editBirthdateOpen} onOpenChange={setEditBirthdateOpen}>
                 <PopoverTrigger asChild>
                   <Button variant="outline" className="w-44 justify-start font-normal">
-                    {editBirthdate ? editBirthdate.toLocaleDateString() : "Select date"}
+                    {editBirthdate ? editBirthdate.toLocaleDateString(undefined, { timeZone: "UTC" }) : "Select date"}
                   </Button>
                 </PopoverTrigger>
                 <PopoverContent className="w-auto overflow-hidden p-0" align="start">
@@ -750,8 +757,7 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
                     selected={editBirthdate}
                     defaultMonth={editBirthdate}
                     captionLayout="dropdown"
-                    startMonth={new Date(new Date().getFullYear() - 18, 0)}
-                    endMonth={new Date(new Date().getFullYear(), 11)}
+                    {...birthdateCalendar}
                     onSelect={(date) => {
                       flushSync(() => {
                         setEditBirthdate(date);
@@ -803,7 +809,7 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
                 if (!memberToEdit) return;
                 setIsUpdatingBirthdate(true);
                 try {
-                  const birthdateStr = editBirthdate ? editBirthdate.toISOString() : null;
+                  const birthdateStr = editBirthdate?.toISOString().slice(0, 10) ?? null;
                   await updateMember(memberToEdit.id, { birthdate: birthdateStr });
                   await onUpdate();
                   setEditMemberDialogOpen(false);

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { DEFAULT_ADULT_CAPACITY, DEFAULT_CHILD_CAPACITY } from "@/app/prayer-tracker/constants";
-import { parseBirthdate } from "@/utils/ageUtils";
+import { birthdateAtUtcMidnight, parseBirthdate } from "@/utils/ageUtils";
 import { requireAuthenticatedUser } from "@/lib/auth";
 import { bumpSpaceVersion, getHouseholdFirstNames, withHouseholdName } from "@/lib/householdService";
 
@@ -28,7 +28,7 @@ export async function POST(request: Request) {
 
   // Validate birthdate if provided
   let parsedBirthdate: Date | null = null;
-  if (birthdate) {
+  if (birthdate != null) {
     parsedBirthdate = parseBirthdate(birthdate);
     if (!parsedBirthdate) {
       return NextResponse.json({ error: "Invalid birthdate format. Use ISO 8601 (YYYY-MM-DD)." }, { status: 400 });
@@ -98,12 +98,15 @@ export async function PATCH(request: Request) {
   if (birthdate !== undefined) {
     if (birthdate === null) {
       if (target.birthdate !== null) data.birthdate = null;
-    } else if (typeof birthdate === "string") {
+    } else {
       const parsedBirthdate = parseBirthdate(birthdate);
       if (!parsedBirthdate) {
         return NextResponse.json({ error: "Invalid birthdate format. Use ISO 8601 (YYYY-MM-DD)." }, { status: 400 });
       }
-      if (parsedBirthdate.getTime() !== target.birthdate?.getTime()) data.birthdate = parsedBirthdate;
+      // Saving an unchanged day must leave the original timestamp intact.
+      if (!target.birthdate || parsedBirthdate.getTime() !== birthdateAtUtcMidnight(target.birthdate).getTime()) {
+        data.birthdate = parsedBirthdate;
+      }
     }
   }
 
