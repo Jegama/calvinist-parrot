@@ -52,7 +52,7 @@ idna==3.20
     #   requests
 mutagen==1.48.1
     # via calvinist-parrot-sermon-evaluator (pyproject.toml)
-psycopg==3.3.9
+psycopg==3.3.10
     # via calvinist-parrot-sermon-evaluator (pyproject.toml)
 psycopg-binary==3.3.10
     # via psycopg
