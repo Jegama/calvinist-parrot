@@ -16,6 +16,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Calendar, ChevronDown, ChevronRight, History, Save, BookOpen } from "lucide-react";
+import { calculateAge } from "@/utils/ageUtils";
 import { cn } from "@/lib/utils";
 
 import { BibleVerse } from "@/components/BibleVerse";
@@ -47,17 +48,6 @@ interface Props {
   childName: string;
   childBirthdate?: string | null;
   recoveryOnly?: boolean;
-}
-
-/**
- * Check if child is in Infant/Toddler bracket (0-3 years) - exempt from memory verse
- */
-function isInfantToddler(birthdate: string | null | undefined): boolean {
-  if (!birthdate) return false;
-  const birth = new Date(birthdate);
-  const now = new Date();
-  const ageInYears = (now.getTime() - birth.getTime()) / (1000 * 60 * 60 * 24 * 365.25);
-  return ageInYears < 3;
 }
 
 /**
@@ -94,8 +84,7 @@ export function MonthlyVisionSection({ userId, memberId, childName, childBirthda
   // Get previous month's vision for pre-filling
   const previousMonthVision = pastVisions.length > 0 ? pastVisions[0] : null;
 
-  // Check if child is exempt from memory verse (0-3 years)
-  const isMemoryVerseExempt = isInfantToddler(childBirthdate);
+  const isMemoryVerseExempt = childBirthdate && calculateAge(childBirthdate).years < 3;
 
   const draft = useJournalDraft({ userId, memberId, period: currentYearMonth, kind: "monthly", schema: visionDraft });
   const { editing: isEditing, fields: formData = {}, update: setFormData } = draft;
@@ -165,7 +154,7 @@ export function MonthlyVisionSection({ userId, memberId, childName, childBirthda
         <JournalDraftPrompt draft={draft} title={`Resume ${childName}’s ${month} vision?`} />
         {isEditing ? (
           <fieldset className="min-w-0 space-y-6" disabled={mutation.isPending}>
-            {/* Memory verse - hidden for infants/toddlers (0-3 years) */}
+            {/* Memory verse - hidden before the third birthday */}
             {!isMemoryVerseExempt && (
               <div className="p-5 rounded-xl border border-primary/20 bg-primary/5 shadow-xs space-y-3">
                 <div className="flex items-center gap-2">

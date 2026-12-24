@@ -2,6 +2,8 @@
 // Age calculation utilities for Kids Discipleship and member display.
 // Based on Dr. Gifford's Four Elements of Discipleship framework.
 
+import { z } from "zod";
+
 export type AgeBracket =
   | "INFANT_TODDLER" // 0-3 years
   | "EARLY_CHILDHOOD" // 3-6 years
@@ -43,6 +45,21 @@ export const AGE_BRACKET_CONFIG: Record<
 };
 
 /**
+ * New birthdays use UTC midnight. Older pickers saved local midnight as a UTC
+ * instant, without a zone. Recover the nearest midnight without changing the
+ * stored value. For ambiguous offsets (10:00–12:00 UTC), keep the UTC day.
+ */
+export function birthdateAtUtcMidnight(value: string | Date): Date {
+  const date = new Date(value);
+  const instant = date.getTime();
+  date.setUTCHours(0, 0, 0, 0);
+  if (instant - date.getTime() > 12 * 60 * 60 * 1000) {
+    date.setUTCDate(date.getUTCDate() + 1);
+  }
+  return date;
+}
+
+/**
  * Calculate age from birthdate.
  * Returns years and months since birth.
  */
@@ -50,17 +67,18 @@ export function calculateAge(birthdate: string | Date): {
   years: number;
   months: number;
 } {
-  const birth = typeof birthdate === "string" ? new Date(birthdate) : birthdate;
+  const birth = birthdateAtUtcMidnight(birthdate);
+  // Use the same UTC day as the date pickers and the server validation.
   const now = new Date();
 
-  let years = now.getFullYear() - birth.getFullYear();
-  let months = now.getMonth() - birth.getMonth();
+  let years = now.getUTCFullYear() - birth.getUTCFullYear();
+  let months = now.getUTCMonth() - birth.getUTCMonth();
 
-  if (months < 0 || (months === 0 && now.getDate() < birth.getDate())) {
+  if (months < 0 || (months === 0 && now.getUTCDate() < birth.getUTCDate())) {
     years--;
     months += 12;
   }
-  if (now.getDate() < birth.getDate()) {
+  if (now.getUTCDate() < birth.getUTCDate()) {
     months--;
     if (months < 0) months += 12;
   }
@@ -119,19 +137,21 @@ export function getBracketDescription(bracket: AgeBracket): string {
  * Check if a birthdate is valid for age calculation.
  */
 export function isValidBirthdate(birthdate: string | Date): boolean {
-  const date =
-    typeof birthdate === "string" ? new Date(birthdate) : birthdate;
-  return !isNaN(date.getTime()) && date <= new Date();
+  return birthdateAtUtcMidnight(birthdate) <= new Date();
 }
 
-/**
- * Parse and validate a birthdate string (ISO 8601 format).
- * Returns the Date object if valid, null otherwise.
- */
+const calendarDate = z.iso.date();
+const legacyTimestamp = z.iso.datetime({ offset: true, local: true });
+
+/** Accept calendar days and previously supported ISO timestamps from older clients. */
 export function parseBirthdate(birthdate: string): Date | null {
-  // Accept ISO 8601 date strings (YYYY-MM-DD or full datetime)
-  const date = new Date(birthdate);
-  if (isNaN(date.getTime())) return null;
-  if (date > new Date()) return null; // Can't be born in the future
-  return date;
+  if (!calendarDate.safeParse(birthdate).success && !legacyTimestamp.safeParse(birthdate).success) {
+    return null;
+  }
+
+  // With an explicit offset, the sender's calendar date is still available.
+  const date = birthdate.endsWith("Z")
+    ? birthdateAtUtcMidnight(birthdate)
+    : new Date(birthdate.slice(0, 10));
+  return date <= new Date() ? date : null;
 }
