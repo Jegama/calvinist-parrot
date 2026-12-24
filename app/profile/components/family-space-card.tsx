@@ -56,6 +56,7 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
   const [capacityDrafts, setCapacityDrafts] = useState<Record<string, number>>({});
 
   // Edit member dialog state
+  const birthdateTrigger = useRef<HTMLButtonElement>(null);
   const [editMemberDialogOpen, setEditMemberDialogOpen] = useState(false);
   const [memberToEdit, setMemberToEdit] = useState<SpaceMember | null>(null);
   const [editBirthdate, setEditBirthdate] = useState<Date | undefined>(undefined);
@@ -389,7 +390,8 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
                                   variant="ghost"
                                   size="sm"
                                   className="min-h-6 px-1.5 text-[10px] text-muted-foreground"
-                                  onClick={() => {
+                                  onClick={event => {
+                                    birthdateTrigger.current = event.currentTarget;
                                     setMemberToEdit(member);
                                     setEditBirthdate(hasValidBirthdate ? new Date(member.birthdate!) : undefined);
                                     setEditMemberDialogOpen(true);
@@ -723,14 +725,17 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
 
       {/* Edit Member Birthdate Dialog */}
       <Dialog open={editMemberDialogOpen} onOpenChange={setEditMemberDialogOpen}>
-        <DialogContent>
+        <DialogContent onCloseAutoFocus={event => {
+          event.preventDefault();
+          birthdateTrigger.current?.focus();
+        }}>
           <DialogHeader>
             <DialogTitle>Edit birthdate</DialogTitle>
             <DialogDescription>
               Set or update the birthdate for {memberToEdit?.displayName}. This helps track their age and developmental stage.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4">
+          <div className="min-w-0 space-y-4">
             <div className="flex items-center gap-3">
               <label className="text-sm text-muted-foreground">Birthdate</label>
               <Popover open={editBirthdateOpen} onOpenChange={setEditBirthdateOpen}>
@@ -770,7 +775,7 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
             {editBirthdate && (() => {
               const editBracket = getAgeBracket(editBirthdate);
               return (
-                <div className="flex items-center gap-2 text-sm">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="text-muted-foreground">Age:</span>
                   <span className="font-medium">{formatAge(editBirthdate)}</span>
                   {editBracket && (

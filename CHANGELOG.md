@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.13.1 — December 24, 2026
+
+- On narrow phones, the Family Space birthdate editor keeps Clear, Save, and Cancel fully visible. Closing the editor returns keyboard focus to the button for the child you selected. [#229](https://github.com/Jegama/calvinist-parrot/pull/229)
+
 ## 4.13.0 — December 18, 2026
 
 - Personal Journal shows one summary when you open an entry. Reflections use more varied questions and can offer a Put On step on its own when there is no specific sin or temptation to address. [#221](https://github.com/Jegama/calvinist-parrot/pull/221)
