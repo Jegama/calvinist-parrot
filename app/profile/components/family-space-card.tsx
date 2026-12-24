@@ -730,7 +730,7 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
               Set or update the birthdate for {memberToEdit?.displayName}. This helps track their age and developmental stage.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4">
+          <div className="min-w-0 space-y-4">
             <div className="flex items-center gap-3">
               <label className="text-sm text-muted-foreground">Birthdate</label>
               <Popover open={editBirthdateOpen} onOpenChange={setEditBirthdateOpen}>
@@ -770,7 +770,7 @@ export function FamilySpaceCard({ space, membership, onUpdate }: FamilySpaceCard
             {editBirthdate && (() => {
               const editBracket = getAgeBracket(editBirthdate);
               return (
-                <div className="flex items-center gap-2 text-sm">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="text-muted-foreground">Age:</span>
                   <span className="font-medium">{formatAge(editBirthdate)}</span>
                   {editBracket && (
