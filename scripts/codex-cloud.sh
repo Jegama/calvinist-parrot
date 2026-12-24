@@ -81,7 +81,7 @@ export APPWRITE_ENDPOINT=http://localhost/v1 NEXT_PUBLIC_APPWRITE_ENDPOINT=http:
 export APPWRITE_PROJECT_ID=ci-project NEXT_PUBLIC_APPWRITE_PROJECT_ID=ci-project APPWRITE_API_KEY=ci-placeholder
 export APP_URL=http://localhost:3000 STUDY_BIBLE_MCP_URL=
 export PARROT_AGENT_PROVIDER=anthropic PARROT_ANTHROPIC_MODEL=claude-haiku-5-5
-export PARROT_OPENAI_MODEL=gpt-6-luna PARROT_GEMINI_MODEL=gemini-4-hydrogen
+export PARROT_OPENAI_MODEL=gpt-6-luna PARROT_GEMINI_MODEL=gemini-helium
 export NOMINATIM_USER_AGENT='CalvinistParrotCI/1.0 (ci@calvinistparrot.local)'
 
 npm run db:deploy

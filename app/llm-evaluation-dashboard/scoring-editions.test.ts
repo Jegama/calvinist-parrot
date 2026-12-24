@@ -12,26 +12,34 @@ import { fixtureRun, panelRuns } from "./test-fixtures";
 const edition = getScoringEdition(DEFAULT_EDITION_ID);
 
 describe("versioned scoring editions", () => {
-  it("defaults to the provisional November edition and keeps its predecessors reproducible", () => {
-    expect(DEFAULT_EDITION_ID).toBe("three-family-2026-11");
+  it("defaults to December and preserves the earlier panels", () => {
+    expect(DEFAULT_EDITION_ID).toBe("three-family-2026-12");
     const panels = [
       [
         DEFAULT_EDITION_ID,
+        "provisional",
+        ["gpt-6-luna", "gemini-helium", "claude-haiku-5-5"],
+      ],
+      [
+        "three-family-2026-11",
+        "historical",
         ["gpt-6-luna", "gemini-4-hydrogen", "claude-haiku-5-5"],
       ],
       [
         "three-family-2026-10",
+        "historical",
         ["gpt-6-luna", "gemini-3.8-flash", "claude-haiku-5-5"],
       ],
       [
         "four-judge-2026-10",
+        "historical",
         ["gpt-5.6-luna", "gpt-6-luna", "gemini-3.7-flash", "gemini-3.8-flash"],
       ],
-      ["gpt-5-mini-v2", ["gpt-5-mini"]],
+      ["gpt-5-mini-v2", "historical", ["gpt-5-mini"]],
     ] as const;
-    for (const [id, judges] of panels) {
+    for (const [id, status, judges] of panels) {
       expect(getScoringEdition(id)).toMatchObject({
-        status: id === DEFAULT_EDITION_ID ? "provisional" : "historical",
+        status,
         evalVersion: "v2",
         expectedQuestionCount: 500,
         judges: judges.map((model) => ({ model, weight: 1 })),
@@ -64,18 +72,18 @@ describe("versioned scoring editions", () => {
     expect(data).toEqual(original);
   });
 
-  it("reports missing Hydrogen when only Flash or another rubric reviewed the saved answers", () => {
+  it("reports missing Helium when only Hydrogen or another rubric reviewed the saved answers", () => {
     const { answers, coverage } = buildEditionScores(
       [
         fixtureRun("model", "gpt-6-luna", 3),
         fixtureRun("model", "claude-haiku-5-5", 5),
-        fixtureRun("model", "gemini-3.8-flash", 4),
-        fixtureRun("model", "gemini-4-hydrogen", 4, { evalVersion: "v3" }),
+        fixtureRun("model", "gemini-4-hydrogen", 4),
+        fixtureRun("model", "gemini-helium", 4, { evalVersion: "v3" }),
       ],
       edition,
     );
     expect(answers).toEqual([]);
-    expect(coverage[0].missingJudges).toEqual(["gemini-4-hydrogen"]);
+    expect(coverage[0].missingJudges).toEqual(["gemini-helium"]);
     expect(coverage[0].presentJudgeCount).toBe(2);
   });
 

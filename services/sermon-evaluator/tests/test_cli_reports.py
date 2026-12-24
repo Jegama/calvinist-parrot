@@ -39,7 +39,7 @@ def test_cli_preserves_flags_and_defaults() -> None:
             "--apply-duration-adjustment",
         ]
     )
-    assert args.model == "gemini-4-hydrogen"
+    assert args.model == "gemini-helium"
     assert args.num_scoring_runs == 3
     assert args.apply_duration_adjustment is True
     assert args.preached_date == "2026-07-27"

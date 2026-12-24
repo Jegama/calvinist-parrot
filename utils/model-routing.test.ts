@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { journalResponses } from "@/tests/fixtures/journal-responses";
 
 vi.mock("@/lib/prisma", () => ({
-  default: { providerCallAttempt: { upsert: vi.fn(), update: vi.fn(), create: vi.fn(), updateMany: vi.fn() } },
+  default: { providerCallAttempt: { createMany: vi.fn(), upsert: vi.fn(), update: vi.fn(), create: vi.fn(), updateMany: vi.fn() } },
 }));
 vi.mock("@tavily/core", () => ({
   tavily: () => ({ search: async () => ({ results: [] }) }),
@@ -29,13 +29,14 @@ function mockGeminiResponse(output: object) {
   return transport;
 }
 
-function expectStructuredHydrogenRequest(transport: ReturnType<typeof mockGeminiResponse>, expectedField: string) {
+function getStructuredHeliumConfig(transport: ReturnType<typeof mockGeminiResponse>, expectedField: string) {
   expect(transport).toHaveBeenCalledOnce();
   const [url, init] = transport.mock.calls[0];
-  expect(new URL(String(url)).pathname).toMatch(/\/models\/gemini-4-hydrogen:generateContent$/);
+  expect(new URL(String(url)).pathname).toMatch(/\/models\/gemini-helium:generateContent$/);
   const { generationConfig } = JSON.parse(String(init?.body));
   expect(generationConfig.responseMimeType).toBe("application/json");
   expect(generationConfig.responseJsonSchema.properties).toHaveProperty(expectedField);
+  return generationConfig;
 }
 
 describe("structured generation model routing", () => {
@@ -86,16 +87,18 @@ describe("structured generation model routing", () => {
     }
   });
 
-  it("returns the structured devotional from Hydrogen", async () => {
+  it("returns the structured devotional from Helium", async () => {
     const output = { title: "Trust", bible_verse: "Psalm 23:1", devotional: "The Lord is my shepherd." };
     const transport = mockGeminiResponse(output);
     await expect(generateDevotional(new Date("2026-11-15T12:00:00Z"))).resolves.toEqual(output);
-    expectStructuredHydrogenRequest(transport, "devotional");
+    const config = getStructuredHeliumConfig(transport, "devotional");
+    expect(config.thinkingConfig).toBeUndefined();
   });
 
-  it("uses the title returned by Hydrogen", async () => {
+  it("uses minimal thinking for Helium conversation titles", async () => {
     const transport = mockGeminiResponse({ name: "Children of God" });
     await expect(generateConversationName("What is adoption?")).resolves.toBe("Children of God");
-    expectStructuredHydrogenRequest(transport, "name");
+    const config = getStructuredHeliumConfig(transport, "name");
+    expect(config.thinkingConfig).toEqual({ thinkingLevel: "MINIMAL" });
   });
 });

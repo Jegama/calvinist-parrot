@@ -40,7 +40,7 @@ describe.skipIf(!databaseUrl)("feature report with provider attempts and a Verce
       { ...base, attemptId: randomUUID(), feature: "heritage_journal", operationId: operationIds[2], stage: "call1",
         outputTokens: null, completedAt: null, outcome: "provider_error" },
       { ...base, attemptId: randomUUID(), feature: "daily_devotional", provider: "gemini",
-        requestedModel: "gemini-4-hydrogen", operationId: devotionalOperation, stage: "generation" },
+        requestedModel: "gemini-helium", operationId: devotionalOperation, stage: "generation" },
     ] });
     await client.parrotDevotionals.create({ data: {
       devotional_id: devotional, title: "fixture", bible_verse: "fixture", devotional_text: "fixture", createdAt: start,
@@ -76,6 +76,10 @@ describe.skipIf(!databaseUrl)("feature report with provider attempts and a Verce
       { provider: "openai", requestedModel: "text-embedding-3-small", outputTokens: 0, expected: .00002 },
       { provider: "gemini", requestedModel: "gemini-4-hydrogen", cacheReadTokens: 100,
         expected: (1500 + 7.5 + 750) / 1e6 },
+      { provider: "gemini", requestedModel: "gemini-helium", returnedModel: "gemini-helium-2026-12-18",
+        cacheReadTokens: 100, expected: (1500 + 7.5 + 750) / 1e6 },
+      { provider: "gemini", requestedModel: "gemini-helium", returnedModel: "gemini-unpriced", expected: null },
+      { provider: "gemini", requestedModel: "gemini-helium", serviceTier: "priority", expected: null },
       { provider: "openai", requestedModel: "gpt-6-luna", returnedModel: "different-model", expected: null },
       { provider: "openai", requestedModel: "gpt-6-luna", serviceTier: "priority", expected: null },
       { provider: "anthropic", requestedModel: "claude-haiku-5-5", cacheWriteTokens: 12, expected: null },

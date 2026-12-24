@@ -45,9 +45,9 @@ vi.mock("@tavily/core", () => ({ tavily: () => ({ search: async () => ({ results
 const transport = vi.fn<typeof fetch>(async (url, init) => {
   const body = JSON.parse(String(init?.body));
   if (String(url).includes(":generateContent")) {
-    expect(String(url)).toContain("gemini-4-hydrogen");
+    expect(String(url)).toContain("gemini-helium");
     return Response.json({
-      modelVersion: "gemini-4-hydrogen",
+      modelVersion: "gemini-helium",
       candidates: [{ content: { role: "model", parts: [{ text: JSON.stringify(devotional) }] } }],
       usageMetadata: { promptTokenCount: 36, candidatesTokenCount: 5, thoughtsTokenCount: 19, totalTokenCount: 60 },
     });
@@ -728,7 +728,7 @@ describe.skipIf(!databaseUrl)("structured generation through the HTTP handlers a
     expect(await attempts(id)).toHaveLength(2);
   });
 
-  it("persists Hydrogen usage once across devotional generation and a cache hit", async () => {
+  it("persists Helium usage once across devotional generation and a cache hit", async () => {
     const future = new Date(Date.UTC(2200 + Math.floor(Math.random() * 900), 3, 12, 15));
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(future);
@@ -743,7 +743,7 @@ describe.skipIf(!databaseUrl)("structured generation through the HTTP handlers a
     operationIds.push(operationId);
     const rows = await db.providerCallAttempt.findMany({ where: { feature: "daily_devotional", operationId } });
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ provider: "gemini", returnedModel: "gemini-4-hydrogen", promptTokens: 36,
+    expect(rows[0]).toMatchObject({ provider: "gemini", returnedModel: "gemini-helium", promptTokens: 36,
       candidateTokens: 5, outputTokens: 24, thinkingTokens: 19, providerTotalTokens: 60 });
     expect(rows[0].completedAt).toBeInstanceOf(Date);
   });

@@ -5,19 +5,19 @@ import { z } from "zod";
 import { createParrotChatModel } from "./chatModel";
 
 const { upsert } = vi.hoisted(() => ({ upsert: vi.fn() }));
-vi.mock("@/lib/prisma", () => ({ default: { providerCallAttempt: { upsert } } }));
+vi.mock("@/lib/prisma", () => ({ default: { providerCallAttempt: { upsert, createMany: vi.fn() } } }));
 
 function geminiStream(parts: object[]) {
   const events = parts.map((part, index) => {
     const candidate = { index: 0, content: { role: "model", parts: [part] }, finishReason: index === parts.length - 1 ? "STOP" : undefined };
-    return `data: ${JSON.stringify({ candidates: [candidate], modelVersion: "fixture-hydrogen", usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 4, thoughtsTokenCount: 3, totalTokenCount: 19 } })}\n\n`;
+    return `data: ${JSON.stringify({ candidates: [candidate], modelVersion: "fixture-helium", usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 4, thoughtsTokenCount: 3, totalTokenCount: 19 } })}\n\n`;
   });
   return new Response(events.join(""), { headers: { "Content-Type": "text/event-stream" } });
 }
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("streams a Hydrogen answer after a signed tool call", async () => {
+it("streams a Helium answer after a signed tool call", async () => {
   const model = createParrotChatModel({ PARROT_AGENT_PROVIDER: "gemini", GEMINI_API_KEY: "test-key" });
   const functionCall = { name: "lookupScripture", args: { reference: "Psalm 23:1" } };
   const signedCall = { functionCall, thoughtSignature: "fixture-signature" };
@@ -55,11 +55,11 @@ it("streams a Hydrogen answer after a signed tool call", async () => {
   expect(receipts).toHaveLength(2);
   for (const receipt of receipts) expect(receipt).toMatchObject({
     operationId: "fixture-turn", inputTokens: 12, outputTokens: 7, thinkingTokens: 3,
-    returnedModel: "fixture-hydrogen", outcome: "success",
+    returnedModel: "fixture-helium", outcome: "success",
   });
   const requests = fetchMock.mock.calls.map(([input, init]) => new Request(input, init));
   for (const request of requests) {
-    expect(new URL(request.url).pathname).toMatch(/\/models\/gemini-4-hydrogen:streamGenerateContent$/);
+    expect(new URL(request.url).pathname).toMatch(/\/models\/gemini-helium:streamGenerateContent$/);
   }
   const followUp = await requests[1].json();
   expect(followUp.contents).toEqual(expect.arrayContaining([
@@ -73,14 +73,14 @@ it("withholds final output usage when a Gemini stream ends after a nonterminal b
   const model = createParrotChatModel({ PARROT_AGENT_PROVIDER: "gemini", GEMINI_API_KEY: "test-key" });
   const event = {
     candidates: [{ index: 0, content: { role: "model", parts: [{ text: "Part" }] } }],
-    modelVersion: "fixture-hydrogen", usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 4, totalTokenCount: 16 },
+    modelVersion: "fixture-helium", usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 4, totalTokenCount: 16 },
   };
   vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(new Response(
     `data: ${JSON.stringify(event)}\n\n`, { headers: { "Content-Type": "text/event-stream" } },
   )));
   await expect(model.invoke("Hello")).rejects.toThrow("The provider stream ended before its final event.");
   expect(upsert.mock.lastCall?.[0].create).toMatchObject({
-    inputTokens: 12, outputTokens: null, outcome: "provider_error", returnedModel: "fixture-hydrogen",
+    inputTokens: 12, outputTokens: null, outcome: "provider_error", returnedModel: "fixture-helium",
   });
 });
 

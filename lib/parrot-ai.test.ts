@@ -63,6 +63,14 @@ describe("structured provider attempts", () => {
     expect(payload.output_config).toEqual({ format: { type: "json_schema", schema: schema.schema } });
   });
 
+  it("rejects minimal effort before sending an unsupported Anthropic request", async () => {
+    const transport = vi.fn();
+    vi.stubGlobal("fetch", transport);
+    await expect(parrotAI.generateStructured({ ...params, thinking: "minimal" }))
+      .rejects.toThrow("Anthropic does not support minimal thinking");
+    expect(transport).not.toHaveBeenCalled();
+  });
+
   it("captures usage before parsing invalid JSON without saving the input or output", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(message("private malformed reply")));
     await expect(parrotAI.generateStructured(params)).rejects.toThrow();
@@ -112,7 +120,7 @@ describe("structured provider attempts", () => {
           content: { role: "model", parts: [{ text: '{"title":' }] },
           finishReason: "CONTINUATION", continuationToken: "fixture-checkpoint",
         }],
-        modelVersion: "hydrogen-revision",
+        modelVersion: "helium-revision",
         usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4 },
       }))
       .mockResolvedValueOnce(Response.json({ error: { message: "continuation failed" } }, { status: 400 }));
@@ -126,26 +134,26 @@ describe("structured provider attempts", () => {
 
   it("preserves counters reported in a Gemini error envelope", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
-      error: { message: "failed" }, modelVersion: "hydrogen-revision",
+      error: { message: "failed" }, modelVersion: "helium-revision",
       usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 0 },
     }, { status: 400 })));
     await expect(parrotAI.generateStructured({ ...params, modelSpec: undefined })).rejects.toThrow();
     expect(upserts()[0].create).toMatchObject({
-      outcome: "provider_error", returnedModel: "hydrogen-revision", inputTokens: 50, outputTokens: 0,
+      outcome: "provider_error", returnedModel: "helium-revision", inputTokens: 50, outputTokens: 0,
     });
   });
 
   it("records Gemini's returned model and usage before the caller's validator", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
       candidates: [{ content: { role: "model", parts: [{ text: '{"title":"sample"}' }] } }],
-      modelVersion: "hydrogen-revision", usageMetadata: {
+      modelVersion: "helium-revision", usageMetadata: {
         promptTokenCount: 36, cachedContentTokenCount: 10, candidatesTokenCount: 5, thoughtsTokenCount: 19,
       },
     })));
     await expect(parrotAI.generateStructured({
       ...params, modelSpec: undefined, validate: () => {
         expect(upserts()[0].create).toMatchObject({
-          outcome: "received", returnedModel: "hydrogen-revision", inputTokens: 26, outputTokens: 24,
+          outcome: "received", returnedModel: "helium-revision", inputTokens: 26, outputTokens: 24,
         });
         return false;
       },

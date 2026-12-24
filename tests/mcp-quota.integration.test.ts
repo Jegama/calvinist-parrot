@@ -38,21 +38,30 @@ describe.skipIf(!databaseUrl)("MCP per-caller rate limits", () => {
 
   it("reserves guest spend across networks, settles known receipts and counts incomplete attempts at full exposure", async () => {
     const attempt = () => startUsageAttempt(
-      { feature: "chat", stage: "agent", operationId: randomUUID() }, { provider: "gemini", model: "gemini-4-hydrogen" },
+      { feature: "chat", stage: "agent", operationId: randomUUID() }, { provider: "gemini", model: "gemini-helium" },
     );
     const admit = () => reserveMcpGuestAttempt(attempt());
-    // Five simultaneous $2.10 worst-case requests exceed the $10 UTC-day cap.
+    // Five simultaneous $2.46 worst-case requests exceed the $10 UTC-day cap.
     const burst = await Promise.allSettled(Array.from({ length: 5 }, admit));
     expect(burst.filter(result => result.status === "fulfilled")).toHaveLength(4);
     await expect(admit()).rejects.toThrow("guest chat budget");
-    const rows = await db.$queryRaw<{ attemptId: string }[]>`SELECT "attemptId" FROM "ProviderCallAttempt"`;
+    const rows = await db.$queryRaw<{ attemptId: string; mcpGuestReserveCents: number }[]>`
+      SELECT "attemptId", "mcpGuestReserveCents" FROM "ProviderCallAttempt"`;
     expect(rows).toHaveLength(4);
+    expect(rows.every(row => row.mcpGuestReserveCents === 246)).toBe(true);
 
     // Even an error with some reported tokens or an unpriced success keeps its reservation.
     await db.$executeRaw`UPDATE "ProviderCallAttempt" SET outcome = 'provider_error', "inputTokens" = 22, "outputTokens" = 1`;
     await db.$executeRaw`UPDATE "ProviderCallAttempt" SET outcome = 'success', "outputTokens" = NULL WHERE "attemptId" = ${rows[0].attemptId}::uuid`;
     await expect(admit()).rejects.toThrow("guest chat budget");
-    await db.$executeRaw`UPDATE "ProviderCallAttempt" SET outcome = 'success', "inputTokens" = 6424, "outputTokens" = 1507 WHERE "attemptId" = ${rows[0].attemptId}::uuid`;
+    // Three outstanding reservations plus the next one leave $0.16. A $0.15
+    // input could cost $0.1875 once Gemini starts charging for cache writes.
+    await db.$executeRaw`UPDATE "ProviderCallAttempt" SET "inputTokens" = 100000, "outputTokens" = 0,
+      "startedAt" = GREATEST(CURRENT_TIMESTAMP, TIMESTAMPTZ '2027-01-12 00:00:00+00')
+      WHERE "attemptId" = ${rows[0].attemptId}::uuid`;
+    await expect(admit()).rejects.toThrow("guest chat budget");
+    await db.$executeRaw`UPDATE "ProviderCallAttempt" SET "startedAt" = CURRENT_TIMESTAMP, "inputTokens" = 6424,
+      "outputTokens" = 1507 WHERE "attemptId" = ${rows[0].attemptId}::uuid`;
     await expect(admit()).resolves.toBeUndefined();
     await expect(admit()).rejects.toThrow("guest chat budget");
 

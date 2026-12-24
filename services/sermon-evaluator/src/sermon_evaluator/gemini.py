@@ -16,7 +16,7 @@ import httpx
 import httpx2
 
 
-DEFAULT_MODEL = "gemini-4-hydrogen"
+DEFAULT_MODEL = "gemini-helium"
 T = TypeVar("T")
 UsageRecorder = Callable[[dict[str, Any]], None]
 

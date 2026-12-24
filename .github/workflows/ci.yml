@@ -98,7 +98,7 @@ jobs:
       PARROT_AGENT_PROVIDER: anthropic
       PARROT_ANTHROPIC_MODEL: claude-haiku-5-5
       PARROT_OPENAI_MODEL: gpt-6-luna
-      PARROT_GEMINI_MODEL: gemini-4-hydrogen
+      PARROT_GEMINI_MODEL: gemini-helium
       NOMINATIM_USER_AGENT: CalvinistParrotCI/1.0 (ci@calvinistparrot.local)
 
     steps:

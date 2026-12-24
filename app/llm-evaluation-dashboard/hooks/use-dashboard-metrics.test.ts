@@ -2,12 +2,20 @@ import fs from "fs";
 import path from "path";
 import { describe, expect, it } from "vitest";
 import { buildDashboardMetrics } from "./use-dashboard-metrics";
+import { buildJudgePairAnalysis } from "../judge-analysis";
 import { parseEvaluationRuns } from "../lib";
 import {
   DEFAULT_EDITION_ID,
   HISTORICAL_EDITION_ID,
 } from "../scoring-editions";
 import { fixtureRun, panelRuns } from "../test-fixtures";
+
+const masterRuns = parseEvaluationRuns(
+  fs.readFileSync(
+    path.join(process.cwd(), "content/data/api_evals_master.csv"),
+    "utf8",
+  ),
+);
 
 describe("dashboard metrics", () => {
   it("uses one edition consistently across rankings, provider range, categories, and radar", () => {
@@ -92,13 +100,8 @@ describe("dashboard metrics", () => {
   });
 
   it("reconciles the master CSV against the complete November panel and retains the recorded penalties", () => {
-    const runs = parseEvaluationRuns(
-      fs.readFileSync(
-        path.join(process.cwd(), "content/data/api_evals_master.csv"),
-        "utf8",
-      ),
-    );
-    const metrics = buildDashboardMetrics(runs);
+    const runs = masterRuns;
+    const metrics = buildDashboardMetrics(runs, "three-family-2026-11");
     const context = runs.filter(
       (run) =>
         run.evalVersion === metrics.edition.evalVersion &&
@@ -154,7 +157,46 @@ describe("dashboard metrics", () => {
       );
   });
 
+  it("scores the December 24 answers under both Google judges without mixing panels", () => {
+    const runs = masterRuns.filter((run) => run.evaluatedAt < "2026-12-25");
+    const november = buildDashboardMetrics(runs, "three-family-2026-11", "v1_4");
+    const december = buildDashboardMetrics(runs);
+    expect(december.edition.id).toBe("three-family-2026-12");
+    expect(november.activeAnswers).toHaveLength(16);
+    expect(december.activeAnswers).toHaveLength(15);
+    expect(december.incompleteAnswers).toContainEqual(
+      expect.objectContaining({
+        genModel: "gemini-3.5-flash-lite",
+        missingJudges: ["gemini-helium"],
+      }),
+    );
+    for (const [panel, helium, terra] of [
+      [november, 4.5, 3.95],
+      [december, 4.3, 3.69],
+    ] as const) {
+      expect(panel.narrativeStats?.winnerName).toBe("Gemini Helium");
+      expect(panel.narrativeStats?.winnerScore).toBeCloseTo((4.14 + helium + 3.99) / 3, 12);
+      const answer = panel.activeAnswers.find((row) => row.genModel === "gpt-6.1-terra");
+      expect(answer?.scores.finalOverall.mean).toBeCloseTo((3.93 + terra + 3.44) / 3, 12);
+    }
+    const pair = buildJudgePairAnalysis(runs, {
+      primaryJudge: "gemini-4-hydrogen",
+      comparisonJudge: "gemini-helium",
+      promptLabel: "v1_4",
+      evalVersion: "v2",
+      expectedQuestionCount: 500,
+      metricKey: "finalOverall",
+    });
+    expect(pair).toMatchObject({
+      totalAnswerSetCount: 21,
+      sharedRunCount: 15,
+      comparisonLowerCount: 15,
+    });
+    expect(pair.meanDifference).toBeCloseTo(-0.24333, 5);
+  });
+
   it.each([
+    ["three-family-2026-12", 3.5, "gemini-helium"],
     ["three-family-2026-11", 4, "gemini-4-hydrogen"],
     ["three-family-2026-10", 3, "gemini-3.8-flash"],
   ] as const)(
@@ -162,7 +204,8 @@ describe("dashboard metrics", () => {
     (id, expected, googleJudge) => {
       const metrics = buildDashboardMetrics(
         [
-          ...panelRuns("answer-model", [3, 4, 5]),
+          ...panelRuns("answer-model", [3, 2.5, 5]),
+          fixtureRun("answer-model", "gemini-4-hydrogen", 4),
           fixtureRun("answer-model", "gemini-3.8-flash", 1),
         ],
         id,

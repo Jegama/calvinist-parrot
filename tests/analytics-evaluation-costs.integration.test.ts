@@ -24,12 +24,12 @@ describe.skipIf(!databaseUrl)("evaluation costs in the admin feature report", ()
   const preacherId = randomUUID();
   const fingerprintId = randomUUID();
   const [church, partial, standard, high, failed, old, preview] = Array.from({ length: 7 }, () => randomUUID());
-  const geminiUsd = 0.00225; // 1000 input and 100 output on Hydrogen
+  const geminiUsd = 0.00225; // 1000 input and 100 output on Helium
   const base = {
     environment: "production", outcome: "success", startedAt: window.start, durationMs: 10,
   };
   const model = {
-    ...base, provider: "gemini", requestedModel: "gemini-4-hydrogen", returnedModel: "gemini-4-hydrogen-20261125",
+    ...base, provider: "gemini", requestedModel: "gemini-helium", returnedModel: "gemini-helium-20261218",
     inputTokens: 1000, outputTokens: 100, modality: "text",
   };
 
@@ -183,7 +183,7 @@ describe.skipIf(!databaseUrl)("evaluation costs in the admin feature report", ()
   it("attributes missing receipts to their dispatch window even when the job never completes", async () => {
     const during = randomUUID();
     const after = randomUUID();
-    const pending = { evaluationId: failed, stage: "scoring", modality: "audio", requestedModel: "gemini-4-hydrogen" };
+    const pending = { evaluationId: failed, stage: "scoring", modality: "audio", requestedModel: "gemini-helium" };
     await client.sermonPendingUsageAttempt.createMany({ data: [
       { ...pending, attemptId: during, startedAt: window.start },
       { ...pending, attemptId: after, startedAt: window.end },

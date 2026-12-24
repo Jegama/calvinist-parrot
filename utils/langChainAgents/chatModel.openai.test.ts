@@ -7,7 +7,7 @@ import { z } from "zod";
 import { createParrotChatModel } from "./chatModel";
 
 const { upsert } = vi.hoisted(() => ({ upsert: vi.fn() }));
-vi.mock("@/lib/prisma", () => ({ default: { providerCallAttempt: { upsert } } }));
+vi.mock("@/lib/prisma", () => ({ default: { providerCallAttempt: { upsert, createMany: vi.fn() } } }));
 
 afterEach(() => vi.unstubAllGlobals());
 
