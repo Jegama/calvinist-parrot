@@ -2,7 +2,7 @@
 
 ## 4.13.1 — December 24, 2026
 
-- On narrow phones, the Family Space birthdate editor now keeps Clear, Save, and Cancel fully on screen. The age group moves to its own line when space is tight. [#229](https://github.com/Jegama/calvinist-parrot/pull/229)
+- On narrow phones, the Family Space birthdate editor keeps Clear, Save, and Cancel fully visible. Closing the editor returns keyboard focus to the button for the child you selected. [#229](https://github.com/Jegama/calvinist-parrot/pull/229)
 
 ## 4.13.0 — December 18, 2026
 

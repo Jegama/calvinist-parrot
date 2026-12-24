@@ -383,6 +383,25 @@ it("removes the household draft when another account is detected", async () => {
   expect(field.isConnected).toBe(false);
 });
 
+it("returns focus to the child whose birthdate editor was dismissed", async () => {
+  const owner = { id: "owner", role: "OWNER" };
+  const children = ["Robin", "Pat"].map(name => ({ id: name, displayName: name, isChild: true }));
+  await act(async () => {
+    client.setQueryData(profileKey, { ...overview, membership: owner, space: { id: "home", members: [owner, ...children] } });
+  });
+  await settle();
+  const triggers = Array.from(host.querySelectorAll("button")).filter(item => item.textContent === "Add birthdate");
+  expect(triggers).toHaveLength(2);
+  for (const trigger of triggers) {
+    await act(async () => { trigger.focus(); trigger.click(); });
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    await act(async () => { dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    await settle();
+    expect(document.activeElement).toBe(trigger);
+  }
+});
+
 it("keeps household capacity edits on window return without submitting them", async () => {
   const owner = { id: "fictional-owner", role: "OWNER", assignmentCapacity: 1 };
   const household = { ...overview, membership: owner, space: { id: "home", members: [owner] } };
