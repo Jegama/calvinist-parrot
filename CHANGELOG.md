@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.15.0 — December 24, 2026
+
+- Administrators can see how many new accounts get a Personal Journal reflection within seven days and return on a later day within 30 days. A temporary display check runs through January 2027. Set `ANALYTICS_JOURNAL_DISPLAY_FROM` after verifying production coverage to report those observations. [#128](https://github.com/Jegama/calvinist-parrot/issues/128)
+- Reopening Personal Journal during a save or retry now shows the pending entry and picks up its reflection when ready. [#128](https://github.com/Jegama/calvinist-parrot/issues/128)
+
 ## 4.14.0 — December 24, 2026
 
 - Compare Gemini Helium and GPT-6.1 Terra on the [AI Model Performance Dashboard](https://www.calvinistparrot.com/llm-evaluation-dashboard). The dashboard opens on the December panel, where Gemini Helium takes Gemini 4 Hydrogen’s place as a judge. You can still select November and earlier panels. [#233](https://github.com/Jegama/calvinist-parrot/pull/233)

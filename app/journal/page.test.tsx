@@ -9,7 +9,7 @@ import { journalResponses } from "@/tests/fixtures/journal-responses";
 import { accountDraftScope } from "@/lib/question-draft";
 import JournalPage from "./page";
 
-const session = { user: { $id: "reader" }, draftGeneration: null, refresh: async () => true };
+const session = { user: { $id: "reader", registration: "2027-01-02T14:00:00Z" }, draftGeneration: null, refresh: async () => true };
 vi.mock("@/hooks/use-auth", () => ({ useAuth: () => session }));
 const viewport = vi.hoisted(() => ({ mobile: false }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => viewport.mobile }));
@@ -96,7 +96,9 @@ describe("Personal Journal draft recovery", () => {
       if (url.startsWith("/api/journal/focus?")) {
         return Promise.resolve(Response.json({ entriesAnalyzed: saved.length, recurringThemes: [], periodDays: 30 }));
       }
-      if (!options?.method) scopes.push(new Headers(options?.headers).get("x-parrot-draft-scope"));
+      if (!options?.method && url.startsWith("/api/journal/entries")) {
+        scopes.push(new Headers(options?.headers).get("x-parrot-draft-scope"));
+      }
       if (url.startsWith("/api/journal/entries?")) {
         if (offline) return Promise.reject(new Error("Offline"));
         return Promise.resolve(Response.json({ ...entries, entries: saved, total: saved.length }));
@@ -620,6 +622,119 @@ describe("Personal Journal draft recovery", () => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 
+  function displayPilot() {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2027-01-03T14:00:00Z"));
+    const observe = vi.fn();
+    let intersect!: (entries: { isIntersecting: boolean; intersectionRatio: number }[]) => void;
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback: typeof intersect) { intersect = callback; }
+      observe = observe;
+      disconnect() {}
+    });
+    const transport = fetch;
+    const display = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", (url: string, options: RequestInit) =>
+      url.endsWith("/display") ? display(url, options) : transport(url, options));
+    return { observe, display, show: (ratio = 1) => intersect([{ isIntersecting: ratio > 0, intersectionRatio: ratio }]) };
+  }
+
+  it("renders the complete reflection automatically and only reports it once in the viewport", async () => {
+    const { observe, display, show } = displayPilot();
+    await click("Write Today's Entry");
+    await write();
+    const attempt = startStream();
+    await click("Save Entry", { expectRefresh: false });
+    await attempt.send({ type: "entry_created", entry: pending });
+    const aiOutput = reflection("Friend");
+    await attempt.send({ type: "call1a_complete", call1a: aiOutput.call1 });
+    expect(observe).not.toHaveBeenCalled();
+    await attempt.send({ type: "done", ...aiOutput });
+    expect(observe.mock.calls[0][0].textContent).toContain(aiOutput.call1.situationSummary);
+    show(0);
+    expect(display).not.toHaveBeenCalled();
+    show();
+    show();
+    expect(display).toHaveBeenCalledExactlyOnceWith("/api/journal/entries/confirmed/display", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ visit: "original" }), keepalive: true,
+    });
+    await attempt.end();
+  });
+
+  it.each(["save", "generation"])("shows the finished reflection on return after backgrounding during %s", async stage => {
+    const { observe, display, show } = displayPilot();
+    const hidden = vi.spyOn(document, "hidden", "get");
+    const state = vi.spyOn(document, "visibilityState", "get");
+    const background = (away: boolean) => act(async () => {
+      hidden.mockReturnValue(away);
+      state.mockReturnValue(away ? "hidden" : "visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await click("Write Today's Entry");
+    await write();
+    const attempt = startStream();
+    await click("Save Entry", { expectRefresh: false });
+    if (stage === "save") await background(true);
+    await attempt.send({ type: "entry_created", entry: pending });
+    if (stage === "generation") await background(true);
+    await attempt.send({ type: "done", ...reflection("Friend") });
+    expect(observe).not.toHaveBeenCalled();
+    await background(false);
+    expect(container.textContent).toContain("Pray for Friend");
+    show();
+    expect(display.mock.calls[0][1].body).toBe(JSON.stringify({ visit: "return" }));
+    await attempt.end();
+  });
+
+  it("ignores delayed display callbacks behind a dialog or after collection ends", async () => {
+    const { observe, display, show } = displayPilot();
+    await seed({ ...pending, generationStatus: "complete", aiOutput: reflection("Friend") });
+    await open(0);
+    await click("Delete Entry");
+    show();
+    await click("Cancel");
+    expect(observe).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(new Date("2027-02-03T14:00:00Z"));
+    show();
+    expect(display).not.toHaveBeenCalled();
+  });
+
+  it.each(["save", "retry"])("can reopen a saved entry before the %s stream ends", async stage => {
+    const { display, show } = displayPilot();
+    if (stage === "save") {
+      // Seed after setting the pilot clock so the five-minute cache is fresh.
+      await seed();
+      await click("Write Today's Entry");
+      await write();
+    } else {
+      await seed(failedEntry(pending.id));
+      await open(0);
+    }
+    const attempt = startStream();
+    await click(stage === "save" ? "Save Entry" : "Retry reflection", { expectRefresh: false });
+    saved = [pending];
+    if (stage === "save") await attempt.send({ type: "entry_created", entry: pending });
+    await act(async () => root.render(null));
+    await visit();
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      expect(container.textContent).toContain("Reflection in progress");
+    });
+    expect(titles()).toHaveLength(1);
+    await open(0);
+    expect(container.textContent).toContain(progress);
+    const aiOutput = reflection("Friend");
+    saved = [{ ...pending, generationStatus: "complete", aiOutput }];
+    await poll();
+    expect(container.textContent).toContain("Pray for Friend");
+    show();
+    expect(display.mock.calls[0][1].body).toBe(JSON.stringify({ visit: "return" }));
+    await attempt.send({ type: "done", ...aiOutput });
+    await attempt.end();
+  });
+
   it.each([null, "Stop lying."])("shows a positive step with only the applicable correction (%s)", async putOff => {
     const putOn = "Speak truthfully today.";
     const call1 = { ...journalResponses.title, putOffPutOn: [{ putOff, putOn }] };
@@ -966,6 +1081,7 @@ describe("Personal Journal draft recovery", () => {
   });
 
   it("keeps a dismissed mobile reflection closed and offers View entry after completion", async () => {
+    const { observe, display, show } = displayPilot();
     viewport.mobile = true;
     await seed(failedEntry("friend"));
     const one = startStream();
@@ -976,8 +1092,11 @@ describe("Personal Journal draft recovery", () => {
     await one.end();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(container.textContent).not.toContain("Pray for Friend");
+    expect(observe).not.toHaveBeenCalled();
     await click("View entry");
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Pray for Friend");
+    show();
+    expect(display.mock.calls[0][1].body).toBe(JSON.stringify({ visit: "return" }));
   });
 
   it("keeps checking an interrupted off-list reflection when another entry is open", async () => {

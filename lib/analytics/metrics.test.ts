@@ -75,3 +75,40 @@ describe("independent metric availability", () => {
     expect(result.guest.averageMessages).toBeNull();
   });
 });
+
+describe("Personal Journal signup windows", () => {
+  const cutoff = new Date("2027-03-15T05:00:00Z"); // day after Chicago's spring transition
+  const window = getReportingWindow(90, undefined, cutoff);
+  const migration = new Date("2027-01-01T06:00:00Z");
+
+  it("separates immature signups and missing coverage, with both elapsed windows anchored at registration", async () => {
+    const db = { $queryRaw: vi.fn().mockResolvedValue([]).mockResolvedValueOnce([]).mockResolvedValueOnce([{ ready: migration }]) };
+    const signup = (id: string, days: number, offset = 0) => ({ id, registeredAt: new Date(+cutoff - days * 86_400_000 + offset) });
+    const accounts = [
+      { id: "before", registeredAt: new Date(+migration - 1) },
+      { id: "at", registeredAt: migration },
+      signup("complete", 30), signup("almost", 30, 1), signup("exact", 7), signup("recent", 7, 1),
+      signup("recent", 7, 1), signup("cutoff", 0), signup("previous", 100),
+    ];
+    const metrics = await getAnalyticsMetrics(window, accounts, db);
+    expect(metrics.hero.newAccounts.current).toBe(6);
+    expect(metrics.journalAdoption?.coverageFrom).toBe(migration.toISOString());
+    expect(metrics.journalAdoption?.cohorts).toMatchObject([
+      { status: "unavailable", signups: 1, first: null, repeat: null },
+      { status: "complete", signups: 2, first: 0, firstRate: 0, repeat: 0, repeatRate: null },
+      { status: "repeat_pending", signups: 2, first: 0, repeat: null, repeatRate: null },
+      { status: "first_pending", signups: 1, first: null, firstRate: null, repeat: null },
+    ]);
+  });
+
+  it("preserves signups if the migration is unknown or the ready query fails", async () => {
+    const accounts = [{ id: "signup", registeredAt: migration }];
+    const db = { $queryRaw: vi.fn().mockResolvedValue([]) };
+    expect((await getAnalyticsMetrics(window, accounts, db)).journalAdoption).toBeNull();
+    db.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{ ready: migration }])
+      .mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("unavailable"));
+    const metrics = await getAnalyticsMetrics(window, accounts, db);
+    expect(metrics.hero.newAccounts.current).toBe(1);
+    expect(metrics.journalAdoption).toBeNull();
+  });
+});
