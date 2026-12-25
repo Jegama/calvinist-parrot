@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LockKeyhole, Search } from "lucide-react";
 
 import { ChurchNotFound, fetchChurchDetail, fetchChurches } from "@/app/church-finder/api";
+import { ChurchPagination } from "@/app/church-finder/components/church-pagination";
 import { statusMessage, useChurchDiscovery } from "@/app/church-finder/use-church-discovery";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -49,6 +50,9 @@ function DirectorySearch(props: PickerProps) {
     summary.current?.focus();
     search.mutate(number);
   }
+  const controls = page && page.total > page.pageSize && (
+    <ChurchPagination page={page.page} pageSize={page.pageSize} total={page.total} onPageChange={changePage} />
+  );
 
   return (
     <div className="space-y-3">
@@ -72,26 +76,23 @@ function DirectorySearch(props: PickerProps) {
         </div>
       </form>
       {search.isError && <p role="alert">We couldn’t load the directory. Try searching again.</p>}
+      {controls}
       <p role="status" ref={summary} tabIndex={-1} className="scroll-mt-24 empty:hidden">
-        {search.isPending ? "Searching…" : page && (page.total
-          ? `${page.total} ${page.total === 1 ? "match" : "matches"} · Page ${page.page} of ${Math.ceil(page.total / page.pageSize)}`
-          : "No churches found. Try another name or location.")}
+        {search.isPending && "Searching…"}
+        {page?.total === 0 && "No churches found. Try another name or location."}
+        {page && page.total > 0 && (
+          <span className={controls ? "sr-only" : undefined}>
+            {page.total} {page.total === 1 ? "match" : "matches"}
+            {controls && ` · Page ${page.page} of ${Math.ceil(page.total / page.pageSize)}`}
+          </span>
+        )}
       </p>
       {page && (
-        <>
-          <ul className="space-y-2">
-            {page.items.map(item => <li key={item.id}><Listing church={item} {...props} /></li>)}
-          </ul>
-          {page.total > page.pageSize && (
-            <div className="flex gap-2">
-              <Button type="button" variant="outline" className="min-h-11"
-                disabled={page.page === 1} onClick={() => changePage(page.page - 1)}>Previous</Button>
-              <Button type="button" variant="outline" className="min-h-11"
-                disabled={page.page * page.pageSize >= page.total} onClick={() => changePage(page.page + 1)}>Next</Button>
-            </div>
-          )}
-        </>
+        <ul className="space-y-2">
+          {page.items.map(item => <li key={item.id}><Listing church={item} {...props} /></li>)}
+        </ul>
       )}
+      {controls}
     </div>
   );
 }

@@ -2,11 +2,12 @@
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
+import { ChurchPagination, type ChurchPaginationProps } from "./church-pagination";
 import { ChurchObservation } from "./church-observation";
 import { ChurchStatusBadges } from "./church-status-badges";
 import type { ChurchListItem } from "@/types/church";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, ExternalLink, MapPin } from "lucide-react";
+import { ExternalLink, MapPin } from "lucide-react";
 import badgesJson from "@/lib/references/badges.json";
 import { secondaryDifferenceBadges } from "@/lib/church-evaluation/policy";
 import { discoveryWebsite } from "@/lib/church-evaluation/website";
@@ -16,13 +17,8 @@ const badgeDetails: Record<string, { category: string; description: string }> = 
 const categoryPriority: Record<string, number> = { red_flag: 0, theological: 1, practice: 2, structure: 3, info: 4 };
 const priority = (badge: string) => categoryPriority[badgeDetails[badge]?.category] ?? 5;
 
-type ChurchListProps = {
+type ChurchListProps = ChurchPaginationProps & {
   items: ChurchListItem[];
-  page: number;
-  pageSize: number;
-  total: number;
-  loading?: boolean;
-  onPageChange: (page: number) => void;
   onSelect: (church: ChurchListItem, trigger: HTMLAnchorElement | HTMLButtonElement) => void;
   showingResults: boolean;
 };
@@ -162,7 +158,6 @@ function ChurchCard({ church, onSelect }: { church: ChurchListItem; onSelect: Ch
 }
 
 export function ChurchList({ items, page, pageSize, total, loading, onPageChange, onSelect, showingResults }: ChurchListProps) {
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const containerRef = useRef<HTMLDivElement | null>(null);
   const previousPage = useRef(page);
 
@@ -183,56 +178,7 @@ export function ChurchList({ items, page, pageSize, total, loading, onPageChange
   }, [page]);
 
   const paginationControls = (
-    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground/80">
-      <span>
-        {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}
-      </span>
-      <div className="flex max-w-full flex-wrap items-center gap-1.5">
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={page <= 1 || loading}
-          onClick={() => onPageChange(1)}
-          aria-label="Go to first page"
-        >
-          <ChevronFirst className="h-4 w-4" aria-hidden="true" />
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={page <= 1 || loading}
-          onClick={() => onPageChange(page - 1)}
-          aria-label="Go to previous page"
-        >
-          <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-        </Button>
-        <span className="px-1">
-          Page {page} / {totalPages}
-        </span>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={page >= totalPages || loading}
-          onClick={() => onPageChange(page + 1)}
-          aria-label="Go to next page"
-        >
-          <ChevronRight className="h-4 w-4" aria-hidden="true" />
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={page >= totalPages || loading}
-          onClick={() => onPageChange(totalPages)}
-          aria-label="Go to last page"
-        >
-          <ChevronLast className="h-4 w-4" aria-hidden="true" />
-        </Button>
-      </div>
-    </div>
+    <ChurchPagination page={page} pageSize={pageSize} total={total} loading={loading} onPageChange={onPageChange} />
   );
 
   return (

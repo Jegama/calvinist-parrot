@@ -692,6 +692,41 @@ async function searchGrace() {
   await settle();
 }
 
+it("jumps to distant search results from either end of the list without choosing a church", async () => {
+  const listings = Array.from({ length: 16 }, (_, id) => ({ ...portland, id: String(id), name: `Grace ${id + 1}` }));
+  const result = (page: number) => Response.json({
+    items: listings.slice((page - 1) * 5, page * 5), page, pageSize: 5, total: listings.length,
+  });
+  const controls = (direction: string) =>
+    host.querySelectorAll<HTMLButtonElement>(`[aria-label="Go to ${direction} page"]`);
+  await click("Choose a church");
+  await typeInput(host.querySelector("#church-search")!, "Grace");
+  transport.mockResolvedValueOnce(result(1));
+  await click("Search");
+  await settle();
+  expect(controls("last")).toHaveLength(2);
+  expect(controls("first")[0].disabled).toBe(true);
+  expect(controls("previous")[1].disabled).toBe(true);
+
+  transport.mockResolvedValueOnce(result(4));
+  await act(async () => controls("last")[0].click());
+  await settle();
+  expect(transport).toHaveBeenLastCalledWith("/api/churches?page=4&pageSize=5&q=Grace", expect.anything());
+  expect(document.activeElement?.textContent).toContain("Page 4 of 4");
+  expect(host.textContent).toContain("16–16 of 16");
+  expect(host.textContent).toContain("Grace 16");
+  expect(controls("last")[0].disabled).toBe(true);
+  expect(controls("next")[1].disabled).toBe(true);
+
+  transport.mockResolvedValueOnce(result(1));
+  await act(async () => controls("first")[1].click());
+  await settle();
+  expect(host.textContent).toContain("1–5 of 16");
+  expect(host.textContent).not.toContain("Grace 16");
+  expect(edits()).toHaveLength(0);
+  expect(submissions()).toHaveLength(0);
+});
+
 it.each(["change", "removal"])("allows restoring the previous church after a lost %s reply", async action => {
   await startWithChurch();
   const restore = "Select Grace Church Portland, OR https://portland.example/";
