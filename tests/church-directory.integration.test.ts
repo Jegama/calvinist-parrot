@@ -65,14 +65,32 @@ describe.skipIf(!databaseUrl)("public evaluated directory", () => {
         expect((await findChurches({ ...filters, status: "recommended" })).items.map(row => row.id)).toEqual([alphabetic.id]);
         expect((await findChurches({ ...filters, state: "OR" })).items).toEqual([]);
         expect(await (await listWebChurches(request)).json()).toMatchObject({ items: [{ id: historic.id }], total: 3 });
-        const detail = await retrievePublicChurch(page.items[0].id, "mcp", randomUUID());
-        expect(await detail.json()).toMatchObject({
+        const searchWeb = async (q: string, page = 1) => {
+          const query = new URLSearchParams({ q, denomination, page: String(page), pageSize: "1" });
+          return (await listWebChurches(new Request(`https://example.org/api/churches?${query}`))).json();
+        };
+        const matches = await searchWeb("  cHuR  ");
+        expect(matches).toMatchObject({ total: 2, items: [{ id: historic.id, city: "Austin", state: "TX", website: historic.website }] });
+        expect(await searchWeb("chur", 2)).toMatchObject({ total: 2, items: [{ id: alphabetic.id }] });
+        expect(await searchWeb(candidate.website.toUpperCase())).toMatchObject({ total: 1, items: [{ id: candidate.id }] });
+        expect(await searchWeb("portl")).toMatchObject({ total: 3 });
+        expect(await searchWeb("tx")).toMatchObject({ total: 3 });
+        expect(await searchWeb("%")).toMatchObject({ total: 0, items: [] });
+        const readDetail = async () => (await retrievePublicChurch(historic.id, "mcp", randomUUID())).json();
+        const detail = await readDetail();
+        expect(detail).toMatchObject({
           id: historic.id, status: "limited_information", evaluationState: "evaluated",
           evaluation: { coreDoctrines: { trinity: "true" }, supportingLinks: ["https://example.org/beliefs", "https://example.org/evidence"] },
         });
         expect(await (await retrievePublicChurch(candidate.id, "mcp", randomUUID())).json()).toMatchObject({
           evaluationState: "unevaluated", evaluation: null, status: null,
         });
+        await tx.userProfile.create({ data: {
+          appwriteUserId: randomUUID(), displayName: "Private reader", churchId: historic.id,
+        } });
+        expect(await searchWeb("chur")).toEqual(matches);
+        expect(await (await listChurches(request)).json()).toEqual(page);
+        expect(await readDetail()).toEqual(detail);
         expect(evaluateChurch).not.toHaveBeenCalled();
         expect(await tx.churchEvaluation.count()).toBe(evaluationCount);
         expect(await tx.providerCallAttempt.count({ where: { feature: "church" } })).toBe(paidAttempts);
@@ -84,8 +102,12 @@ describe.skipIf(!databaseUrl)("public evaluated directory", () => {
   });
 });
 
-it.each(["pageSize=26", "pageSize=0", "page=1.5", "page=1&page=2", "status=unlisted", "userId=test"])(
+it.each(["pageSize=26", "pageSize=0", "page=1.5", "page=1&page=2", "status=unlisted", "userId=test", "q=church"])(
   "rejects invalid directory query %s before database access", async query => {
     expect((await listChurches(new Request(`https://example.org/api/v1/churches?${query}`))).status).toBe(400);
   },
 );
+
+it.each(["%00", "a".repeat(161)])("rejects invalid web directory search %s before database access", async q => {
+  expect((await listWebChurches(new Request(`https://example.org/api/churches?q=${q}`))).status).toBe(400);
+});

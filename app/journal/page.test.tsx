@@ -740,6 +740,12 @@ describe("Personal Journal draft recovery", () => {
     });
   }
 
+  // TanStack can finish fetching before React renders the list notification.
+  const waitForJournalText = (text: string) => vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(container.textContent).toContain(text);
+  });
+
   it.each(["save", "retry"])("refreshes a list reopened before the server confirms a %s", async stage => {
     if (stage === "save") {
       await click("Write Today's Entry");
@@ -761,7 +767,7 @@ describe("Personal Journal draft recovery", () => {
     await act(async () => confirmed.resolve());
     if (stage === "save") await attempt.send({ type: "entry_created", entry: pending });
     await releaseOld();
-    expect(container.textContent).toContain("Reflection in progress");
+    await waitForJournalText("Reflection in progress");
     if (stage === "save") await open(0);
     expect(container.textContent).toContain(progress);
     expect(container.textContent).not.toContain("Retry reflection");
@@ -775,7 +781,7 @@ describe("Personal Journal draft recovery", () => {
     expect(client.getQueryData(["journal", "entries", "reader", 1, filter, []])).toMatchObject({
       entries: [{ generationStatus: "complete", aiOutput }],
     });
-    expect(container.textContent).toContain("Pray for Friend");
+    await waitForJournalText("Pray for Friend");
     await attempt.end();
   });
 
@@ -796,10 +802,7 @@ describe("Personal Journal draft recovery", () => {
     if (stage === "save") await attempt.send({ type: "entry_created", entry: pending });
     await act(async () => root.render(null));
     await visit();
-    await vi.waitFor(async () => {
-      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-      expect(container.textContent).toContain("Reflection in progress");
-    });
+    await waitForJournalText("Reflection in progress");
     expect(titles()).toHaveLength(1);
     await open(0);
     expect(container.textContent).toContain(progress);

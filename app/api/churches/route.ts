@@ -22,8 +22,13 @@ export async function GET(request: Request) {
   const page = Number.isNaN(pageParam) || pageParam < 1 ? 1 : pageParam;
   const pageSizeParam = Number.parseInt(searchParams.get("pageSize") ?? String(DEFAULT_PAGE_SIZE), 10);
   const pageSize = Number.isNaN(pageSizeParam) || pageSizeParam < 1 ? DEFAULT_PAGE_SIZE : pageSizeParam;
+  const q = searchParams.get("q")?.trim() || undefined;
+  if (q && (q.length > 160 || q.includes("\0"))) {
+    return NextResponse.json({ error: "Invalid directory search." }, { status: 400 });
+  }
 
   const filters = {
+    q,
     city: searchParams.get("city") || undefined,
     state: searchParams.get("state") || undefined,
     denomination: searchParams.get("denomination") || undefined,

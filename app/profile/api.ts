@@ -16,7 +16,9 @@ export async function fetchProfileOverview(): Promise<ProfileOverviewResponse> {
   return (await response.json()) as ProfileOverviewResponse;
 }
 
-export async function updateUserProfile(changes: Partial<Record<keyof ProfileIdentity | "denomination", string>>) {
+export async function updateUserProfile(
+  changes: Partial<Record<keyof ProfileIdentity | "denomination", string>> | { expectedProfileId: string; churchId: string | null },
+) {
   const response = await fetch("/api/user-profile", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },

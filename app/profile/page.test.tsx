@@ -17,7 +17,10 @@ const session = {
   authenticated: true,
   user: { $id: "reader", name: "Fictional reader", email: "reader@example.test", labels: [] },
 };
-const overview = { profile: { appwriteUserId: session.user.$id, displayName: session.user.name, denomination: "reformed-baptist" }, questions: [] };
+const overview = {
+  profile: { id: "profile-id", appwriteUserId: session.user.$id, displayName: session.user.name, denomination: "reformed-baptist" },
+  church: null, questions: [],
+};
 const profileKey = ["profile-overview", session.user.$id];
 const draftKey = questionDraftKey(session.user.$id)!;
 const transport = vi.fn<typeof fetch>();
@@ -25,7 +28,7 @@ let host: HTMLDivElement;
 let root: Root;
 let client: QueryClient;
 
-const button = (text: string) => Array.from(host.querySelectorAll("button")).find(item => item.textContent === text)!;
+const button = (text: string) => Array.from(host.querySelectorAll("button")).find(item => item.textContent?.trim() === text)!;
 const click = (text: string) => act(async () => button(text).click());
 const visibleText = () => Array.from(host.children).filter(node => getComputedStyle(node).display !== "none")
   .map(node => node.textContent).join("");
@@ -618,10 +621,284 @@ it("allows resaving the previous preference after a lost receipt, even when it m
   await act(async () => { denomination().dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true })); });
   expect(denomination().textContent).toBe("Reformed Baptist");
   expect(button("Retry save").disabled).toBe(false);
+  const older = Promise.withResolvers<Response>();
+  transport.mockReturnValueOnce(older.promise);
+  await act(async () => { void client.refetchQueries({ queryKey: profileKey }); });
   transport.mockResolvedValueOnce(Response.json({ success: true }));
   await click("Retry save");
   expect(transport).toHaveBeenLastCalledWith("/api/user-profile", expect.objectContaining({
     method: "PATCH", body: JSON.stringify({ denomination: "reformed-baptist" }),
   }));
+  await act(async () => older.resolve(Response.json({
+    ...overview, profile: { ...overview.profile, denomination: "presbyterian" }, church: portland,
+  })));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(denomination().textContent).toBe("Reformed Baptist");
+  expect(savedChurch()?.id).toBe(portland.id);
   expect(host.querySelector('#denomination-status [role="status"]')?.textContent).toContain("Saved");
+});
+
+const portland = {
+  id: "portland", name: "Grace Church", website: "https://portland.example/", city: "Portland", state: "OR",
+  latitude: null, longitude: null, confessionAdopted: false, coverageRatio: null, status: null,
+  denomination: { label: null, confidence: null, signals: [] }, badges: [], serviceTimes: [],
+};
+const salem = { ...portland, id: "salem", website: "https://salem.example/", city: "Salem" };
+const selectSalem = "Select Grace Church Salem, OR https://salem.example/";
+const savedChurch = () => client.getQueryData<{ church: { id: string } | null }>(profileKey)?.church;
+const submissions = () => transport.mock.calls.filter(([url]) => url === "/api/web/churches");
+const edits = () => transport.mock.calls.filter(([, init]) => init?.method === "PATCH");
+
+async function suggestWebsite() {
+  await click("Change church");
+  await click("Add its website.");
+  await typeInput(host.querySelector("#church-website")!, "salem.example");
+}
+
+async function startWithChurch() {
+  await act(async () => { client.setQueryData(profileKey, { ...overview, church: portland }); });
+  await settle();
+}
+
+it.each(["lost removal", "confirmed removal", "denomination"])("keeps Profile hidden after an account change and late %s reply", async action => {
+  await startWithChurch();
+  const save = Promise.withResolvers<Response>();
+  transport.mockReturnValueOnce(save.promise);
+  if (action === "denomination") {
+    await choosePresbyterian();
+    await click("Save Changes");
+  } else {
+    await click("Remove church");
+  }
+  transport.mockResolvedValueOnce(Response.json({
+    ...overview, profile: { ...overview.profile, appwriteUserId: "someone-else" },
+  }));
+  await act(async () => { await client.refetchQueries({ queryKey: profileKey }); });
+  await settle();
+  expect(button("Change church")).toBeUndefined();
+  await act(async () => {
+    if (action === "lost removal") save.reject(new TypeError("Lost"));
+    else save.resolve(Response.json({ success: true }));
+  });
+  await settle();
+  expect(visibleText()).toContain("Your session may have expired");
+  expect(visibleText()).not.toContain(portland.website);
+});
+
+async function searchGrace() {
+  await typeInput(host.querySelector("#church-search")!, "Grace");
+  transport.mockResolvedValueOnce(Response.json({ items: [portland, salem], page: 1, pageSize: 5, total: 2 }));
+  await click("Search");
+  await settle();
+}
+
+it("jumps to distant search results from either end of the list without choosing a church", async () => {
+  const listings = Array.from({ length: 16 }, (_, id) => ({ ...portland, id: String(id), name: `Grace ${id + 1}` }));
+  const result = (page: number) => Response.json({
+    items: listings.slice((page - 1) * 5, page * 5), page, pageSize: 5, total: listings.length,
+  });
+  const controls = (direction: string) =>
+    host.querySelectorAll<HTMLButtonElement>(`[aria-label="Go to ${direction} page"]`);
+  await click("Choose a church");
+  await typeInput(host.querySelector("#church-search")!, "Grace");
+  transport.mockResolvedValueOnce(result(1));
+  await click("Search");
+  await settle();
+  expect(controls("last")).toHaveLength(2);
+  expect(controls("first")[0].disabled).toBe(true);
+  expect(controls("previous")[1].disabled).toBe(true);
+
+  transport.mockResolvedValueOnce(result(4));
+  await act(async () => controls("last")[0].click());
+  await settle();
+  expect(transport).toHaveBeenLastCalledWith("/api/churches?page=4&pageSize=5&q=Grace", expect.anything());
+  expect(document.activeElement?.textContent).toContain("Page 4 of 4");
+  expect(host.textContent).toContain("16–16 of 16");
+  expect(host.textContent).toContain("Grace 16");
+  expect(controls("last")[0].disabled).toBe(true);
+  expect(controls("next")[1].disabled).toBe(true);
+
+  transport.mockResolvedValueOnce(result(1));
+  await act(async () => controls("first")[1].click());
+  await settle();
+  expect(host.textContent).toContain("1–5 of 16");
+  expect(host.textContent).not.toContain("Grace 16");
+  expect(edits()).toHaveLength(0);
+  expect(submissions()).toHaveLength(0);
+});
+
+it.each(["change", "removal"])("allows restoring the previous church after a lost %s reply", async action => {
+  await startWithChurch();
+  const restore = "Select Grace Church Portland, OR https://portland.example/";
+  if (action === "change") {
+    await click("Change church");
+    await searchGrace();
+    expect(button(restore)).toBeUndefined();
+  }
+  transport.mockRejectedValueOnce(new TypeError("Lost after commit"));
+  await click(action === "change" ? selectSalem : "Remove church");
+  await settle();
+  if (action === "change") await click("Cancel");
+  expect(host.textContent).toContain("couldn’t confirm");
+  await visit("/church-finder");
+  transport.mockResolvedValueOnce(Response.json(session));
+  await visit();
+  expect(visibleText()).toContain("couldn’t confirm");
+  await click("Change church");
+  await searchGrace();
+  transport.mockResolvedValueOnce(Response.json({ success: true }));
+  await click(restore);
+  await settle();
+  expect(JSON.parse(String(edits()[1][1]?.body))).toEqual({ expectedProfileId: overview.profile.id, churchId: portland.id });
+  expect(host.textContent).not.toContain("couldn’t confirm");
+  expect(savedChurch()?.id).toBe(portland.id);
+});
+
+it("can clear an unconfirmed first selection", async () => {
+  await click("Choose a church");
+  await searchGrace();
+  transport.mockRejectedValueOnce(new DOMException("Timed out", "TimeoutError"));
+  await click(selectSalem);
+  await settle();
+  await click("Cancel");
+  transport.mockResolvedValueOnce(Response.json({ success: true }));
+  await click("Remove church");
+  await settle();
+  expect(JSON.parse(String(edits()[1][1]?.body))).toEqual({ expectedProfileId: overview.profile.id, churchId: null });
+  expect(host.textContent).not.toContain("couldn’t confirm");
+});
+
+it("keeps a confirmed removal when an older read spans selection and removal", async () => {
+  await click("Choose a church");
+  await searchGrace();
+  const older = Promise.withResolvers<Response>();
+  transport.mockReturnValueOnce(older.promise);
+  await act(async () => { void client.refetchQueries({ queryKey: profileKey }); });
+  transport.mockResolvedValueOnce(Response.json({ success: true }));
+  await click(selectSalem);
+  await settle();
+  transport.mockResolvedValueOnce(Response.json({ success: true }));
+  await click("Remove church");
+  await act(async () => older.resolve(Response.json({
+    ...overview, church: salem, profile: { ...overview.profile, denomination: "presbyterian" },
+  })));
+  await settle();
+  expect(savedChurch()).toBeNull();
+  expect(denomination().textContent).toBe("Presbyterian");
+});
+
+it("searches saved listings and keeps an explicit selection through an older overview response, then clears it", async () => {
+  await click("Choose a church");
+  await searchGrace();
+  expect(transport).toHaveBeenLastCalledWith("/api/churches?pageSize=5&q=Grace", expect.anything());
+  expect(host.textContent).toContain("Portland, OR");
+  expect(host.textContent).toContain(salem.website);
+  expect(savedChurch()).toBeNull();
+  expect(edits()).toHaveLength(0);
+
+  const older = Promise.withResolvers<Response>();
+  transport.mockReturnValueOnce(older.promise);
+  await act(async () => { void client.refetchQueries({ queryKey: profileKey }); });
+  transport.mockResolvedValueOnce(Response.json({ success: true }));
+  await click(selectSalem);
+  expect(transport).toHaveBeenLastCalledWith("/api/user-profile", expect.objectContaining({
+    method: "PATCH", body: JSON.stringify({ expectedProfileId: overview.profile.id, churchId: salem.id }),
+  }));
+  await act(async () => older.resolve(Response.json(overview)));
+  await settle();
+  expect(savedChurch()?.id).toBe(salem.id);
+  expect(host.textContent).not.toContain(portland.website);
+  expect(document.activeElement).toBe(button("Change church"));
+
+  transport.mockResolvedValueOnce(Response.json({ success: true }));
+  await click("Remove church");
+  await settle();
+  expect(JSON.parse(String(edits()[1][1]?.body))).toEqual({ expectedProfileId: overview.profile.id, churchId: null });
+  expect(savedChurch()).toBeNull();
+  expect(host.textContent).not.toContain(salem.website);
+  expect(submissions()).toHaveLength(0);
+});
+
+it.each(["duplicate", "conflict", "lost response"])("offers the existing website after a %s and waits for selection", async outcome => {
+  await startWithChurch();
+  await suggestWebsite();
+  const existing = { exists: true, churchId: salem.id };
+  transport.mockResolvedValueOnce(Response.json(outcome === "duplicate" ? existing : { exists: false }));
+  if (outcome === "conflict") transport.mockResolvedValueOnce(Response.json(existing, { status: 409 }));
+  if (outcome === "lost response") {
+    transport.mockRejectedValueOnce(new TypeError("Lost reply")).mockResolvedValueOnce(Response.json(existing));
+  }
+  transport.mockResolvedValueOnce(Response.json(salem));
+  await click("Check and add");
+  await settle();
+  expect(host.textContent).toContain("already in the directory");
+  expect(document.activeElement?.textContent).toContain("already in the directory");
+  expect(button(selectSalem)).toBeDefined();
+  expect(savedChurch()?.id).toBe(portland.id);
+  expect(edits()).toHaveLength(0);
+  expect(submissions()).toHaveLength(outcome === "duplicate" ? 0 : 1);
+  await click("Cancel");
+  expect(host.textContent).not.toContain(salem.website);
+  expect(savedChurch()?.id).toBe(portland.id);
+  expect(JSON.stringify(sessionStorage)).not.toContain("salem");
+});
+
+it("rechecks after failure and retries a lost profile save without another evaluation", async () => {
+  await startWithChurch();
+  await suggestWebsite();
+  const operation = { operationId: crypto.randomUUID(), startedAt: new Date().toISOString() };
+  const accepted = () => Response.json({
+    ...operation, receipt: crypto.randomUUID(), status: "pending", stage: null,
+  }, { status: 202 });
+  transport.mockResolvedValueOnce(Response.json({ exists: false })).mockResolvedValueOnce(accepted())
+    .mockResolvedValueOnce(Response.json({ ...operation, status: "failed" }));
+  await click("Check and add");
+  expect(host.textContent).toContain("couldn’t complete the evaluation");
+  expect(document.activeElement?.getAttribute("role")).toBe("status");
+  expect(savedChurch()?.id).toBe(portland.id);
+  expect(edits()).toHaveLength(0);
+
+  operation.operationId = crypto.randomUUID();
+  transport.mockResolvedValueOnce(Response.json({ exists: false })).mockResolvedValueOnce(accepted())
+    .mockResolvedValueOnce(Response.json({ ...operation, status: "saved", churchId: salem.id }))
+    .mockResolvedValueOnce(Response.json(salem));
+  await click("Try again");
+  await settle();
+  expect(host.textContent).toContain("salem.example is ready");
+  expect(document.activeElement?.getAttribute("role")).toBe("status");
+  expect(transport.mock.calls.filter(([url]) => String(url).startsWith("/api/churches/check?"))).toHaveLength(2);
+  expect(savedChurch()?.id).toBe(portland.id);
+  expect(edits()).toHaveLength(0);
+  transport.mockRejectedValueOnce(new TypeError("Dropped"));
+  await click(selectSalem);
+  await settle();
+  expect(host.textContent).toContain("couldn’t confirm");
+  expect(savedChurch()?.id).toBe(portland.id);
+  transport.mockResolvedValueOnce(Response.json({ success: true }));
+  await click(selectSalem);
+  await settle();
+  expect(savedChurch()?.id).toBe(salem.id);
+  expect(submissions()).toHaveLength(2);
+  expect(edits()).toHaveLength(2);
+});
+
+it("abandons a pending submission and recovers the result by website without posting twice", async () => {
+  await startWithChurch();
+  await suggestWebsite();
+  const delayed = Promise.withResolvers<Response>();
+  transport.mockResolvedValueOnce(Response.json({ exists: false })).mockReturnValueOnce(delayed.promise);
+  await click("Check and add");
+  expect(submissions()).toHaveLength(1);
+  await click("Cancel");
+  await act(async () => delayed.resolve(Response.json(salem)));
+  expect(savedChurch()?.id).toBe(portland.id);
+  expect(host.textContent).not.toContain(salem.website);
+  await suggestWebsite();
+  transport.mockResolvedValueOnce(Response.json({ exists: true, churchId: salem.id }))
+    .mockResolvedValueOnce(Response.json(salem));
+  await click("Check and add");
+  await settle();
+  expect(button(selectSalem)).toBeDefined();
+  expect(submissions()).toHaveLength(1);
+  expect(edits()).toHaveLength(0);
 });

@@ -5,6 +5,7 @@ import type { ChurchDetail, ChurchListResponse, ChurchMetaResponse, ChurchSearch
 export type ChurchFilters = {
   page?: number;
   pageSize?: number;
+  q?: string;
   state?: string | null;
   city?: string | null;
   denomination?: string | null;
@@ -23,6 +24,7 @@ function buildQuery(params: ChurchFilters): string {
   const searchParams = new URLSearchParams();
   if (params.page && params.page > 1) searchParams.set("page", String(params.page));
   if (params.pageSize && params.pageSize > 0) searchParams.set("pageSize", String(params.pageSize));
+  if (params.q) searchParams.set("q", params.q);
   if (params.state) searchParams.set("state", params.state);
   if (params.city) searchParams.set("city", params.city);
   if (params.denomination) searchParams.set("denomination", params.denomination);

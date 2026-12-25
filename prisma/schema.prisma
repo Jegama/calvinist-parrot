@@ -36,6 +36,8 @@ model userProfile {
   appwriteUpdatedAt          DateTime?
   verificationEmail          accountVerificationEmail?
   defaultSpaceId             String?
+  churchId                   String?
+  church                     church?            @relation(fields: [churchId], references: [id], onDelete: SetNull)
   answeredPersonalCount      Int                @default(0)
   answeredFamilyCount        Int                @default(0)
   journalEntriesCount        Int                @default(0)
@@ -64,6 +66,8 @@ model userProfile {
   churchInvolvement          String?            // "active_member" | "seeking_church" | "unclear"
   
   defaultSpace               prayerFamilySpace? @relation("DefaultSpaceProfiles", fields: [defaultSpaceId], references: [id])
+
+  @@index([churchId])
 }
 
 model accountVerificationEmail {
@@ -390,6 +394,7 @@ model church {
   addresses              churchAddress[]
   evaluations            churchEvaluation[]
   serviceTimes           churchServiceTime[]
+  profiles               userProfile[]
 }
 
 model churchAddress {

@@ -154,6 +154,7 @@ describe.skipIf(!databaseUrl)("password registration through Appwrite and Postgr
     const retry = await register({ ...body, username: body.username.toUpperCase() });
     expect(retry.status).toBe(200);
     const user = accounts.get(body.email)!;
+    expect((await db.userProfile.findUniqueOrThrow({ where: { appwriteUserId: user.$id } })).churchId).toBeNull();
     expect((await retry.json()).profile).toMatchObject({
       appwriteUserId: user.$id, firstName: body.firstName, lastName: body.lastName,
       displayName: "Ada de Vries", username: body.username, email: body.email,

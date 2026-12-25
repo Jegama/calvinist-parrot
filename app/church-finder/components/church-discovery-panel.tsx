@@ -15,7 +15,7 @@ import { useAuth } from "@/hooks/use-auth";
 import type { ChurchDetail } from "@/types/church";
 import { discoveryWebsite } from "@/lib/church-evaluation/website";
 import { createChurch } from "../api";
-import { useChurchDiscovery, type Submission } from "../use-church-discovery";
+import { statusMessage, useChurchDiscovery, type Submission } from "../use-church-discovery";
 import { ChurchObservation } from "./church-observation";
 import { isClientAdminUser } from "@/lib/admin";
 
@@ -34,25 +34,6 @@ type ChurchDiscoveryPanelProps = {
   onChurchView: (id: string, trigger: HTMLButtonElement) => void;
   onExpand: () => void;
 };
-
-function statusMessage(item: Submission) {
-  switch (item.status) {
-    case "sending": return "Checking this website…";
-    case "checking": return "Checking for an update…";
-    case "pending":
-      switch (item.stage) {
-        case "reading": return "Reading the church website";
-        case "reviewing": return "Reviewing beliefs";
-        case "saving": return "Saving the listing";
-        default: return "Checking this website…";
-      }
-    case "offline": return "We lost the connection. We couldn’t confirm whether this church was saved.";
-    case "failed": return "We couldn’t complete the evaluation.";
-    case "retry": return "We couldn’t find a saved church or a check in progress.";
-    case "existing": return "This church is already in the directory.";
-    case "saved": return `${item.domain} is ready.`;
-  }
-}
 
 function ElapsedTime({ startedAt }: { startedAt: string }) {
   const [now, setNow] = useState(() => Date.now());

@@ -1,7 +1,7 @@
 # Privacy Policy
 
 **Effective Date:** April 6, 2026  
-**Last Updated:** December 24, 2026
+**Last Updated:** December 25, 2026
 
 Calvinist Parrot ("we," "us," or "our") is a ministry project of [Calvinist Parrot Ministries](https://www.calvinistparrotministries.org/). We are committed to protecting your privacy and handling your data with transparency and care. This Privacy Policy explains what information we collect, how we use it, and what choices you have.
 
@@ -19,6 +19,8 @@ Password registration asks for the following information.
 - **Password**, which our server sends to Appwrite to create your account or verify a sign-in. Appwrite manages password storage.
 
 You can change your username and names in Profile. If you sign in with Google, we receive your name and email from your Google account. We do not receive or store your Google password.
+
+You can optionally select a church in Profile. We store a link to its Church Finder listing. Only your account can see this choice, and you can change or remove it at any time. The choice does not affect evaluations, rankings, or endorsements. If you submit a missing church’s website, we evaluate it for the public directory. The listing does not identify you.
 
 ### Content You Create
 
