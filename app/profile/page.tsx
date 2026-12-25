@@ -15,6 +15,7 @@ import { useProfileUiStore } from "./ui-store";
 import { fetchProfileOverview, ProfileSessionError } from "./api";
 import { AccountCredentials } from "./components/account-credentials";
 import { ProfileCard } from "./components/profile-card";
+import { MyChurchCard } from "./components/my-church-card";
 import { PrayerJourneyCard } from "./components/prayer-journey-card";
 import { TheologicalPreferencesCard } from "./components/theological-preferences-card";
 import { FamilySpaceCard } from "./components/family-space-card";
@@ -31,7 +32,7 @@ export default function ProfilePage() {
     queryKey: profileQueryKey,
     enabled: Boolean(user?.$id),
     queryFn: async () => {
-      const revision = queryClient.getQueryState(profileQueryKey)?.dataUpdateCount;
+      const before = queryClient.getQueryData<ProfileOverviewResponse>(profileQueryKey);
       const overview = await fetchProfileOverview();
       if (!Array.isArray(overview.questions)) throw new Error("Missing question history");
       // Another window can switch accounts between the session and overview reads.
@@ -40,11 +41,13 @@ export default function ProfilePage() {
           overview.questions.some(question => question.userId !== user?.$id)) {
         throw new ProfileSessionError();
       }
-      const latest = queryClient.getQueryState<ProfileOverviewResponse>(profileQueryKey);
-      // Only the denomination is updated locally. Let a name or household
-      // refresh finish, preserving a choice confirmed after that read began.
-      if (overview.profile && latest?.data?.profile && latest.dataUpdateCount !== revision) {
-        overview.profile.denomination = latest.data.profile.denomination;
+      const latest = queryClient.getQueryData<ProfileOverviewResponse>(profileQueryKey);
+      // A name or household refresh can predate a confirmed preference.
+      if (overview.profile && latest?.profile && latest.profile.id === overview.profile.id) {
+        if (latest.profile.denomination !== before?.profile?.denomination) {
+          overview.profile.denomination = latest.profile.denomination;
+        }
+        if (latest.church !== before?.church) overview.church = latest.church;
       }
       return overview;
     },
@@ -127,6 +130,16 @@ export default function ProfilePage() {
       >
         <AccountCredentials />
       </ProfileCard>
+
+      {profileStats && (
+        <MyChurchCard
+          key={profileStats.id}
+          profileId={profileStats.id}
+          church={profileOverview.data?.church ?? null}
+          onUpdate={church => queryClient.setQueryData<ProfileOverviewResponse>(profileQueryKey, current =>
+            current?.profile?.id === profileStats.id ? { ...current, church } : undefined)}
+        />
+      )}
 
       {profileStats && (
         <TheologicalPreferencesCard key={`denomination:${user.$id}`} stats={profileStats} onUpdate={confirmDenomination} />

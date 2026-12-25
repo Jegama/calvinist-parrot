@@ -34,6 +34,26 @@ const snapshot = z.object({
 });
 
 export type Submission = z.infer<typeof submission>;
+
+export function statusMessage(item: Submission) {
+  switch (item.status) {
+    case "sending": return "Checking this website…";
+    case "checking": return "Checking for an update…";
+    case "pending":
+      switch (item.stage) {
+        case "reading": return "Reading the church website";
+        case "reviewing": return "Reviewing beliefs";
+        case "saving": return "Saving the listing";
+        default: return "Checking this website…";
+      }
+    case "offline": return "We lost the connection. We couldn’t confirm whether this church was saved.";
+    case "failed": return "We couldn’t complete the evaluation.";
+    case "retry": return "We couldn’t find a saved church or a check in progress.";
+    case "existing": return "This church is already in the directory.";
+    case "saved": return `${item.domain} is ready.`;
+  }
+}
+
 type Snapshot = z.infer<typeof snapshot>;
 const empty: Snapshot = {
   website: "", websiteVersion: 0, city: "", state: "", results: [], submissions: [],
@@ -58,8 +78,8 @@ function restore(key: string) {
   return empty;
 }
 
-export function useChurchDiscovery(storageKey: string, missingId: string | null, onCreated: (church?: ChurchDetail) => void) {
-  const [data, setData] = useState(() => restore(storageKey));
+export function useChurchDiscovery(storageKey: string | null, missingId: string | null, onCreated: (church?: ChurchDetail) => void) {
+  const [data, setData] = useState(() => storageKey ? restore(storageKey) : empty);
   const [resume, setResume] = useState(() => hasDraft(data));
   const [storageError, setStorageError] = useState(false);
   // Reserve a domain synchronously before any network call, including rapid taps.
@@ -71,6 +91,8 @@ export function useChurchDiscovery(storageKey: string, missingId: string | null,
     latest.current = next;
     setData(next);
     if (!hasDraft(next)) setResume(false);
+    // Profile keeps website suggestions in memory only.
+    if (!storageKey) return;
     try {
       if (hasDraft(next) || next.submissions.length) window.sessionStorage.setItem(storageKey, JSON.stringify(next));
       else window.sessionStorage.removeItem(storageKey);

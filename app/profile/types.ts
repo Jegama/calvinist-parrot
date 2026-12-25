@@ -1,3 +1,7 @@
+import type { ChurchListItem } from "@/types/church";
+
+export type ProfileChurch = Pick<ChurchListItem, "id" | "name" | "city" | "state" | "website">;
+
 export type Question = {
   id: string;
   userId: string | null;
@@ -20,7 +24,8 @@ export type ProfileStats = {
 
 export type ProfileOverviewResponse = {
   questions: Question[];
-  profile: (ProfileStats & ProfileIdentity & { displayName: string; appwriteUserId: string }) | null;
+  profile: (ProfileStats & ProfileIdentity & { id: string; displayName: string; appwriteUserId: string }) | null;
+  church: ProfileChurch | null;
   space: RawPrayerSpace;
   membership: RawMembershipInfo | null;
 };

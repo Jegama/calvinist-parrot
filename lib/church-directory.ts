@@ -5,6 +5,7 @@ import prisma from "@/lib/prisma";
 import type { EvaluationStatus } from "@/types/church";
 
 type DirectoryFilters = {
+  q?: string;
   city?: string;
   state?: string;
   denomination?: string;
@@ -26,6 +27,15 @@ type DirectoryRow = {
 
 function directoryFrom(filters: DirectoryFilters) {
   const conditions: Prisma.Sql[] = [];
+  if (filters.q) conditions.push(Prisma.sql`(
+    strpos(lower(c.name), lower(${filters.q})) > 0 OR
+    strpos(lower(c.website), lower(${filters.q})) > 0 OR
+    EXISTS (
+      SELECT 1 FROM "churchAddress" a WHERE a."churchId" = c.id AND (
+        strpos(lower(a.city), lower(${filters.q})) > 0 OR strpos(lower(a.state), lower(${filters.q})) > 0
+      )
+    )
+  )`);
   const address: Prisma.Sql[] = [Prisma.sql`a."churchId" = c.id`];
   if (filters.city) address.push(Prisma.sql`lower(a.city) = lower(${filters.city})`);
   if (filters.state) address.push(Prisma.sql`lower(a.state) = lower(${filters.state})`);

@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.16.0 — December 25, 2026
+
+- You can choose, change, or remove your church privately in Profile. Search Church Finder by name, location, or website. If your church is missing, submit its website for a public listing and decide whether to select it. [#108](https://github.com/Jegama/calvinist-parrot/issues/108)
+
 ## 4.15.0 — December 24, 2026
 
 - Administrators can see how many new accounts get a Personal Journal reflection within seven days and return on a later day within 30 days. A temporary display check runs through January 2027. Set `ANALYTICS_JOURNAL_DISPLAY_FROM` after verifying production coverage to report those observations. [#235](https://github.com/Jegama/calvinist-parrot/pull/235)
