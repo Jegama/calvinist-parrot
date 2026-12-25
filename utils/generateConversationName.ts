@@ -61,6 +61,7 @@ What would you like to name this conversation? It can be a short name to remembe
         ],
         signal,
         schema: conversationNameSchema,
+        thinking: "minimal",
         usage: { feature: "chat", stage: "title", operationId: turn.operationId, isRetry: Boolean(turn.isRetry || attempt > 0) },
         validate: data => typeof (data as { name?: unknown })?.name === "string" &&
           normalizeGeneratedTitle((data as { name: string }).name).length > 0,

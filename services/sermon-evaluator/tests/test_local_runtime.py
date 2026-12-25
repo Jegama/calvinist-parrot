@@ -37,7 +37,7 @@ def test_local_storage_copies_private_audio_and_deletes_source(
 
 @pytest.mark.parametrize(
     ("override", "expected_model"),
-    [(None, "gemini-4-hydrogen"), ("gemini-test-model", "gemini-test-model")],
+    [(None, "gemini-helium"), ("gemini-test-model", "gemini-test-model")],
 )
 def test_local_environment_selects_filesystem_and_gemini(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, override: str | None, expected_model: str

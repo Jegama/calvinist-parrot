@@ -10,7 +10,9 @@ const unavailable = "Guest chat spending limits are temporarily unavailable. Try
 const reservationCents: Record<string, number | undefined> = {
   "anthropic/claude-haiku-5-5": 110, // 1,048,576 input at $1/M + 16,384 output at $2.50/M
   "openai/gpt-6-luna": 63,          // 1,050,000 input at $0.50/M + 128,000 output at $0.75/M
-  "gemini/gemini-4-hydrogen": 210,  // 1,048,576 input at $1.50/M + 65,536 output at $7.50/M
+  // Bound even a full cache write at $1.875/M plus 65,536 output at $7.50/M.
+  "gemini/gemini-helium": 246,
+  "gemini/gemini-4-hydrogen": 246,
 };
 
 export function mcpGuestBudgetMessage(message: string) {
@@ -42,7 +44,13 @@ export async function reserveMcpGuestAttempt(attempt: UsageAttempt) {
         LEFT JOIN analytics_priced_model_attempt p ON p."attemptId" = a."attemptId" AND p.outcome = 'success'
         WHERE a."mcpGuestReserveCents" IS NOT NULL
           AND a."startedAt" >= date_trunc('day', statement_timestamp(), 'UTC')
-        HAVING COALESCE(sum(COALESCE(p.usd * 100, a."mcpGuestReserveCents")), 0) + ${reserve} <= ${dailyBudgetCents}`;
+        -- Gemini does not yet report writes separately. From the start of paid
+        -- writes, allow for the 25% premium on all uncached input when settling.
+        HAVING COALESCE(sum(COALESCE(
+          p.usd * 100 + CASE WHEN p.provider = 'gemini' AND p."startedAt" >= TIMESTAMPTZ '2027-01-12 00:00:00+00'
+            THEN p."inputTokens" * 0.375 / 10000 ELSE 0 END,
+          a."mcpGuestReserveCents"
+        )), 0) + ${reserve} <= ${dailyBudgetCents}`;
     }, { isolationLevel: "ReadCommitted" });
     if (admitted === 0) throw new GuestBudgetError(exhausted);
   } catch (error) {

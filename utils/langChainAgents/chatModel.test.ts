@@ -13,7 +13,7 @@ import { z } from "zod";
 import { createParrotChatModel } from "./chatModel";
 
 const { upsert, reserve } = vi.hoisted(() => ({ upsert: vi.fn(), reserve: vi.fn() }));
-vi.mock("@/lib/prisma", () => ({ default: { providerCallAttempt: { upsert }, $transaction: reserve } }));
+vi.mock("@/lib/prisma", () => ({ default: { providerCallAttempt: { upsert, createMany: vi.fn() }, $transaction: reserve } }));
 
 const credentials = {
   ANTHROPIC_API_KEY: "test-anthropic-key",
@@ -104,7 +104,7 @@ describe("Parrot chat model", () => {
       PARROT_AGENT_PROVIDER: "gemini",
     });
     expect(gemini).toBeInstanceOf(ChatGoogle);
-    expect(gemini.model).toBe("gemini-4-hydrogen");
+    expect(gemini.model).toBe("gemini-helium");
     expect(gemini.streaming).toBe(true);
     expect(
       createParrotChatModel({

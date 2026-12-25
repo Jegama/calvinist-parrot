@@ -962,7 +962,7 @@ def queued_report_job(tmp_path, requested_runs, retry, saved_alias, legacy, extr
                     if saved_alias:
                         result["provenance"] = {
                             "configuredModelAlias": saved_alias,
-                            "modelVersion": "flash-version-from-saved-response",
+                            "modelVersion": f"{saved_alias}-saved-version",
                         }
                     cur.execute(
                         'UPDATE "sermonEvaluation" SET result = %s WHERE id = %s',
@@ -996,9 +996,10 @@ def queued_report_job(tmp_path, requested_runs, retry, saved_alias, legacy, extr
         (3, True, False, None, False),
         (3, True, True, None, False),
         (3, True, False, "gemini-3.8-flash", False),
+        (3, True, False, "gemini-4-hydrogen", False),
         (3, True, False, None, True),
     ],
-    ids=["standard", "high-confidence", "retry-active-file", "retry-expired-file", "retry-flash", "retry-legacy"],
+    ids=["standard", "high-confidence", "retry-active-file", "retry-expired-file", "retry-flash", "retry-hydrogen", "retry-legacy"],
 )
 def test_worker_publishes_reports_from_read_only_directory(
     queued_report_job,
@@ -1040,9 +1041,9 @@ def test_worker_publishes_reports_from_read_only_directory(
         if lose_first_response:
             lose_first_response = False
             raise httpx.ReadTimeout("lost response")
-        assert model == (saved_alias or "gemini-4-hydrogen")
+        assert model == (saved_alias or "gemini-helium")
         return SimpleNamespace(
-            parsed=responses[config], model_version="hydrogen-version-from-response",
+            parsed=responses[config], model_version=f"{model}-response",
             response_id="offline-response",
             usage_metadata=types.GenerateContentResponseUsageMetadata(
                 prompt_token_count=100, candidates_token_count=15, thoughts_token_count=5,
@@ -1154,23 +1155,23 @@ def test_worker_publishes_reports_from_read_only_directory(
         assert row["audioInputTokens"] == (60 if audio else None)
         assert row["environment"] == ("preview" if legacy else "test")
         assert (row["inputTokens"], row["outputTokens"]) == (100, 20)
-        assert row["requestedModel"] == (saved_alias or "gemini-4-hydrogen")
-        assert row["returnedModel"] == "hydrogen-version-from-response"
+        assert row["requestedModel"] == (saved_alias or "gemini-helium")
+        assert row["returnedModel"] == f"{row['requestedModel']}-response"
     reports = {row["format"]: bytes(row["content"]) for row in artifacts}
     assert set(reports) == {"JSON", "MARKDOWN", "CSV"}
     assert all(reports.values())
     report = json.loads(reports["JSON"])
     metadata = report["metadata"]
     assert metadata["completedRuns"] == requested_runs
-    expected_alias = saved_alias if retry else "gemini-4-hydrogen"
+    expected_alias = saved_alias if retry else "gemini-helium"
     assert metadata["configuredModelAlias"] == expected_alias
     if saved_alias:
-        assert metadata["modelVersion"] == "flash-version-from-saved-response"
+        assert metadata["modelVersion"] == f"{saved_alias}-saved-version"
     elif retry:
         assert metadata["modelVersion"] is None
         assert "reused stages" in metadata["modelProvenanceNote"]
     else:
-        assert metadata["modelVersion"] == "hydrogen-version-from-response"
+        assert metadata["modelVersion"] == "gemini-helium-response"
     csv_row = next(csv.DictReader(reports["CSV"].decode().splitlines()))
     assert csv_row["model"] == (expected_alias or "")
     assert f'Model: {expected_alias or "-"}' in reports["MARKDOWN"].decode()

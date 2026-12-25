@@ -30,7 +30,7 @@ describe("daily devotional usage", () => {
         vi.setSystemTime(new Date("2026-11-21T12:00:00Z"));
         vi.stubEnv("CRON_SECRET", "test");
         mocks.search.mockResolvedValue({ results: [] });
-        mocks.generate.mockResolvedValue({ data: generated, model: "gemini-4-hydrogen" });
+        mocks.generate.mockResolvedValue({ data: generated, model: "gemini-helium" });
         mocks.upsert.mockResolvedValue(stored);
     });
     afterEach(() => {

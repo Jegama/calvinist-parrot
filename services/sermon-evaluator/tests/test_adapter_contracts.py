@@ -220,7 +220,7 @@ def test_gemini_sdk_serializes_schema_and_uses_stable_endpoint(
     assert success["modality"] == ("audio" if with_audio else "text")
     assert success["returnedModel"] == "offline-model"
     assert "private error" not in str(receipts) and extraction.Proposition not in str(receipts)
-    assert requests[0].url.path == "/v1/models/gemini-4-hydrogen:generateContent"
+    assert requests[0].url.path == "/v1/models/gemini-helium:generateContent"
     body = json.loads(requests[0].content)
     config = body["generationConfig"]
     assert config["responseMimeType"] == "application/json"

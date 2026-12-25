@@ -53,13 +53,17 @@ describe("conversation title billing", () => {
     const transport = vi.fn<typeof fetch>();
     for (const name of ["   ", "Grace"]) {
       transport.mockResolvedValueOnce(Response.json({
-        modelVersion: "gemini-4-hydrogen",
+        modelVersion: "gemini-helium",
         usageMetadata: { promptTokenCount: 13, candidatesTokenCount: 3 },
         candidates: [{ content: { parts: [{ text: JSON.stringify({ name }) }] } }],
       }));
     }
     vi.stubGlobal("fetch", transport);
     await expect(generateConversationName("private input", { operationId: "opaque-turn" })).resolves.toBe("Grace");
+    for (const [, init] of transport.mock.calls) {
+      const { generationConfig } = JSON.parse(String(init?.body));
+      expect(generationConfig.thinkingConfig.thinkingLevel).toBe("MINIMAL");
+    }
     const writes = upsert.mock.calls.map(([write]) => write.create).filter(receipt => ["invalid_output", "success"].includes(receipt.outcome));
     expect(writes).toMatchObject([
       { feature: "chat", stage: "title", operationId: "opaque-turn", isRetry: false, outcome: "invalid_output", inputTokens: 13 },

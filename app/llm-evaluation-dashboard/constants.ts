@@ -36,11 +36,13 @@ const MODEL_LABELS: Record<string, string> = {
   "gemini-3.7-flash": "Gemini 3.7 Flash",
   "gemini-3.8-flash": "Gemini 3.8 Flash",
   "gemini-4-hydrogen": "Gemini 4 Hydrogen",
+  "gemini-helium": "Gemini Helium",
   "gemini-3.5-flash-lite": "Gemini 3.5 Flash Lite",
   "gpt-5-mini": "GPT-5 Mini",
   "gpt-5.4-mini": "GPT-5.4 Mini",
   "gpt-5.6-luna": "GPT-5.6 Luna",
   "gpt-6-luna": "GPT-6 Luna",
+  "gpt-6.1-terra": "GPT-6.1 Terra",
   "grok-4-1-fast": "Grok 4.1 Fast",
   "grok-4-1-fast-reasoning": "Grok 4.1 Fast",
   "grok-4.5": "Grok 4.5",
@@ -93,11 +95,17 @@ export const JUDGE_ROLE_CONFIG: Record<string, JudgeRoleDefinition> = {
     description: "Member of the October three-family and four-judge panels",
     order: 1,
   },
-  "gemini-4-hydrogen": {
+  "gemini-helium": {
     role: "panel",
     label: "Panel judge",
-    description: "Member of the November three-family panel",
+    description: "Member of the December three-family panel",
     order: 0,
+  },
+  "gemini-4-hydrogen": {
+    role: "historical",
+    label: "Earlier panel judge",
+    description: "Member of the November three-family panel",
+    order: 1,
   },
   "claude-haiku-5-5": {
     role: "panel",

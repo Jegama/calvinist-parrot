@@ -23,7 +23,7 @@ export interface ModelSpec {
   model: string;
 }
 
-export type ThinkingEffort = "low" | "medium" | "high";
+export type ThinkingEffort = "minimal" | "low" | "medium" | "high";
 
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
@@ -72,6 +72,7 @@ export const JOURNAL_MODEL: ModelSpec = {
 // ---------------------------------------------------------------------------
 
 const GEMINI_THINKING_MAP: Record<ThinkingEffort, ThinkingLevel> = {
+  minimal: ThinkingLevel.MINIMAL,
   low: ThinkingLevel.LOW,
   medium: ThinkingLevel.MEDIUM,
   high: ThinkingLevel.HIGH,
@@ -343,6 +344,9 @@ class ParrotAI {
     spec: ModelSpec,
     params: StructuredOutputParams
   ): Promise<StructuredOutputResult<T>> {
+    if (params.thinking === "minimal") {
+      throw new Error("Anthropic does not support minimal thinking.");
+    }
     let anthropic = this.getAnthropicClient();
 
     // Extract system message (Anthropic uses top-level `system` param)

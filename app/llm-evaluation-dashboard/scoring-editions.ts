@@ -19,9 +19,24 @@ export interface ScoringEdition {
 // complete answer sets can join it; changing judges/weights/rubric needs a new ID.
 export const SCORING_EDITIONS: readonly ScoringEdition[] = [
   {
+    id: "three-family-2026-12",
+    label: "Three-family panel · December 2026",
+    status: "provisional",
+    description:
+      "Gemini Helium replaces Gemini 4 Hydrogen as the Google judge. GPT-6 Luna and Claude Haiku 5.5 keep their one-third weights. Human calibration is still needed.",
+    evalVersion: "v2",
+    benchmark: "English 500-question benchmark",
+    expectedQuestionCount: 500,
+    judges: [
+      { model: "gpt-6-luna", weight: 1 },
+      { model: "gemini-helium", weight: 1 },
+      { model: "claude-haiku-5-5", weight: 1 },
+    ],
+  },
+  {
     id: "three-family-2026-11",
     label: "Three-family panel · November 2026",
-    status: "provisional",
+    status: "historical",
     description:
       "GPT-6 Luna, Gemini 4 Hydrogen, and Claude Haiku 5.5 have equal weight. Human calibration is still needed.",
     evalVersion: "v2",
@@ -77,7 +92,7 @@ export const SCORING_EDITIONS: readonly ScoringEdition[] = [
   },
 ];
 
-export const DEFAULT_EDITION_ID = "three-family-2026-11";
+export const DEFAULT_EDITION_ID = "three-family-2026-12";
 export const HISTORICAL_EDITION_ID = "gpt-5-mini-v2";
 
 export function getScoringEdition(id: string): ScoringEdition {

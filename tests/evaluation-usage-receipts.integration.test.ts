@@ -13,7 +13,6 @@ vi.mock("@/lib/prisma", () => ({ get default() { return client; } }));
 
 describe.skipIf(!databaseUrl)("evaluation receipt delivery and dated pricing", () => {
   const context = { feature: "church", stage: "basic_fields", channel: "web", operationId: randomUUID() } as const;
-  const spec = { provider: "gemini", model: "gemini-4-hydrogen" } as const;
   const counters = { promptTokenCount: 150000, cachedContentTokenCount: 35000, candidatesTokenCount: 200 };
 
   beforeAll(() => { client = new PrismaClient({ adapter: new PrismaPg({ connectionString: databaseUrl }) }); });
@@ -38,9 +37,14 @@ describe.skipIf(!databaseUrl)("evaluation receipt delivery and dated pricing", (
     ]);
   });
 
-  it("preserves the final receipt after replays and applies the verified cache and context rate on its effective day", async () => {
-    const prior = { ...startUsageAttempt(context, spec), startedAt: new Date("2026-11-20T23:59:59Z") };
-    const current = { ...startUsageAttempt(context, spec), startedAt: new Date("2026-11-21T00:00:00Z") };
+  it.each([
+    ["gemini-4-hydrogen", "2026-11-21"],
+    ["gemini-helium", "2026-12-18"],
+  ])("preserves replayed %s receipts and starts pricing on %s", async (model, date) => {
+    const spec = { provider: "gemini", model } as const;
+    const startedAt = new Date(`${date}T00:00:00Z`);
+    const prior = { ...startUsageAttempt(context, spec), startedAt: new Date(+startedAt - 1) };
+    const current = { ...startUsageAttempt(context, spec), startedAt };
     await recordUsageAttempt(prior, "success", 100, spec.model, counters);
     await Promise.all([
       recordUsageAttempt(current, "started", 0),
@@ -53,7 +57,7 @@ describe.skipIf(!databaseUrl)("evaluation receipt delivery and dated pricing", (
     await recordUsageAttempt(current, "received", 100, spec.model, counters);
     const rows = await client.$queryRaw<{ outcome: string; spend: number | null }[]>`
       SELECT outcome, usd::float8 AS spend FROM analytics_priced_provider_attempt
-      WHERE "operationId" = ${context.operationId} ORDER BY "startedAt"
+      WHERE "operationId" = ${context.operationId} AND "requestedModel" = ${model} ORDER BY "startedAt"
     `;
     expect(rows).toEqual([
       { outcome: "success", spend: null },

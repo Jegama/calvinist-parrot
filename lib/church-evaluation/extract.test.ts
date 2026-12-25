@@ -124,7 +124,7 @@ describe("extractChurchEvaluation", () => {
     const generateContent = vi.fn();
     for (const response of responses) {
       generateContent.mockResolvedValueOnce({
-        text: JSON.stringify(response), modelVersion: "gemini-4-hydrogen-20261125",
+        text: JSON.stringify(response), modelVersion: "gemini-helium-20261218",
         usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 5, thoughtsTokenCount: 7 },
       });
     }
@@ -162,7 +162,7 @@ describe("extractChurchEvaluation", () => {
       expect(attempt).toMatchObject({
         feature: "church", channel: "web", operationId: operation.operationId, modality: "text",
       });
-      expect(model).toBe("gemini-4-hydrogen-20261125");
+      expect(model).toBe("gemini-helium-20261218");
       expect(counters).toEqual({ promptTokenCount: 100, candidatesTokenCount: 5, thoughtsTokenCount: 7 });
     }
     expect(JSON.stringify(modelAttempts)).not.toContain("ejemplo.iglesia");
@@ -179,7 +179,7 @@ describe("extractChurchEvaluation", () => {
     );
     expect(generateContent).toHaveBeenCalledTimes(6);
     expect(generateContent.mock.calls.every(
-      ([request]) => request.model === "gemini-4-hydrogen",
+      ([request]) => request.model === "gemini-helium",
     )).toBe(true);
     expect(
       generateContent.mock.calls[1][0].config.thinkingConfig.thinkingLevel,
@@ -194,7 +194,7 @@ describe("extractChurchEvaluation", () => {
     expect(result.church.core_doctrines.christ_deity_humanity).toBe("true");
     expect(result.church.badges).toContain("👩‍🏫 Ordained Women");
     expect(result.metadata).toMatchObject({
-      model: "gemini-4-hydrogen",
+      model: "gemini-helium",
       prompt_version: EVALUATION_PROMPT_VERSION,
     });
     expect(result.metadata?.source_pages).toHaveLength(3);
@@ -232,7 +232,7 @@ describe("extractChurchEvaluation", () => {
   });
 
   it("exports the production model and medium core thinking level", () => {
-    expect(EVALUATION_MODEL).toBe("gemini-4-hydrogen");
+    expect(EVALUATION_MODEL).toBe("gemini-helium");
     expect(CORE_EXTRACTION_THINKING_LEVEL).toBe(ThinkingLevel.MEDIUM);
     expect(EVALUATION_PROMPT_VERSION).toBe("2026-10-31-affiliation");
   });

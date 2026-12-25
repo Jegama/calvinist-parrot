@@ -134,9 +134,13 @@ async function persistAttempt<T extends { outcome: Outcome; durationMs: number }
     const { default: prisma } = await import("./prisma");
     const where = { attemptId: attempt.attemptId };
     const create = { ...attempt, ...receipt };
-    // A replayed initial receipt must never replace already-settled usage.
-    // Church and chat calls write a marker before dispatch, so a killed process leaves
-    // an observable attempt even when the provider never returns counters.
+    // A pre-dispatch marker may be replayed concurrently with a receipt. An
+    // empty-update upsert can race its insert, so let Postgres skip duplicates.
+    if (receipt.outcome === "started") {
+      await prisma.providerCallAttempt.createMany({ data: [create], skipDuplicates: true });
+      return;
+    }
+    // Only advance a marker. A replay must never replace already-settled usage.
     if ((attempt.feature === "church" || attempt.feature === "chat") && receipt.outcome === "received") {
       await prisma.$transaction([
         prisma.providerCallAttempt.createMany({ data: [create], skipDuplicates: true }),
@@ -146,7 +150,7 @@ async function persistAttempt<T extends { outcome: Outcome; durationMs: number }
     }
     await prisma.providerCallAttempt.upsert({
       where, create,
-      update: receipt.outcome === "received" || receipt.outcome === "started" ? {} : receipt,
+      update: receipt.outcome === "received" ? {} : receipt,
     });
   } catch {
     console.warn("Provider usage write failed", attempt.attemptId, receipt.outcome);
