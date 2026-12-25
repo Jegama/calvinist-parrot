@@ -171,20 +171,21 @@ function WebsiteSuggestion(props: PickerProps) {
   );
 }
 
-export function MyChurchCard({ profileId, church, onUpdate }: {
+export type ChurchUpdate = { church: ProfileChurch | null } | { churchError: string };
+
+export function MyChurchCard({ profileId, church, error, onUpdate }: {
   profileId: string;
   church: ProfileChurch | null;
-  onUpdate: (church: ProfileChurch | null) => void;
+  error?: string;
+  onUpdate: (result: ChurchUpdate) => void;
 }) {
   const [editor, setEditor] = useState<"search" | "website" | null>(null);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
   const trigger = useRef<HTMLButtonElement>(null);
 
   function show(next: typeof editor) {
     setEditor(next);
-    setError("");
     setMessage("");
     if (!next) trigger.current?.focus();
   }
@@ -192,23 +193,25 @@ export function MyChurchCard({ profileId, church, onUpdate }: {
   async function save(next: ProfileChurch | null) {
     if (saving) return;
     setSaving(true);
-    setError("");
     setMessage("");
     try {
       await updateUserProfile({ expectedProfileId: profileId, churchId: next?.id ?? null });
-      onUpdate(next);
+      onUpdate({ church: next });
       setEditor(null);
       setMessage(next ? `Saved ${next.name} as your church.` : "Church removed from your profile.");
       trigger.current?.focus();
     } catch (cause) {
-      setError(cause instanceof Error && !(cause instanceof TypeError || cause instanceof DOMException)
-        ? cause.message : "We couldn’t confirm the change. Please try again.");
+      onUpdate({
+        churchError: cause instanceof Error && !(cause instanceof TypeError || cause instanceof DOMException)
+          ? cause.message : "We couldn’t confirm the change. Please try again.",
+      });
     } finally {
       setSaving(false);
     }
   }
 
-  const picker = { currentId: church?.id, onSelect: save };
+  // A lost reply can hide a committed change, so allow restoring the last confirmed choice.
+  const picker = { currentId: error ? undefined : church?.id, onSelect: save };
   return (
     <Card className="mx-auto mt-6 max-w-2xl">
       <CardHeader>
@@ -228,7 +231,7 @@ export function MyChurchCard({ profileId, church, onUpdate }: {
           >
             {editor ? "Cancel" : church ? "Change church" : "Choose a church"}
           </Button>
-          {church && !editor && (
+          {(church || error) && !editor && (
             <Button type="button" className="min-h-11" variant="ghost" disabled={saving} onClick={() => save(null)}>
               Remove church
             </Button>
@@ -256,7 +259,7 @@ export function MyChurchCard({ profileId, church, onUpdate }: {
           </fieldset>
         )}
         <p role="status" className="empty:hidden [overflow-wrap:anywhere]">{saving ? "Saving…" : message}</p>
-        {error && <p role="alert" className="text-destructive">{error}</p>}
+        {error && !saving && <p role="alert" className="text-destructive">{error}</p>}
       </CardContent>
     </Card>
   );

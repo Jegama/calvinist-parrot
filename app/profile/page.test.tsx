@@ -621,11 +621,20 @@ it("allows resaving the previous preference after a lost receipt, even when it m
   await act(async () => { denomination().dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true })); });
   expect(denomination().textContent).toBe("Reformed Baptist");
   expect(button("Retry save").disabled).toBe(false);
+  const older = Promise.withResolvers<Response>();
+  transport.mockReturnValueOnce(older.promise);
+  await act(async () => { void client.refetchQueries({ queryKey: profileKey }); });
   transport.mockResolvedValueOnce(Response.json({ success: true }));
   await click("Retry save");
   expect(transport).toHaveBeenLastCalledWith("/api/user-profile", expect.objectContaining({
     method: "PATCH", body: JSON.stringify({ denomination: "reformed-baptist" }),
   }));
+  await act(async () => older.resolve(Response.json({
+    ...overview, profile: { ...overview.profile, denomination: "presbyterian" }, church: portland,
+  })));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(denomination().textContent).toBe("Reformed Baptist");
+  expect(savedChurch()?.id).toBe(portland.id);
   expect(host.querySelector('#denomination-status [role="status"]')?.textContent).toContain("Saved");
 });
 
@@ -651,12 +660,101 @@ async function startWithChurch() {
   await settle();
 }
 
-it("searches saved listings and keeps an explicit selection through an older overview response, then clears it", async () => {
-  await click("Choose a church");
+it.each(["lost removal", "confirmed removal", "denomination"])("keeps Profile hidden after an account change and late %s reply", async action => {
+  await startWithChurch();
+  const save = Promise.withResolvers<Response>();
+  transport.mockReturnValueOnce(save.promise);
+  if (action === "denomination") {
+    await choosePresbyterian();
+    await click("Save Changes");
+  } else {
+    await click("Remove church");
+  }
+  transport.mockResolvedValueOnce(Response.json({
+    ...overview, profile: { ...overview.profile, appwriteUserId: "someone-else" },
+  }));
+  await act(async () => { await client.refetchQueries({ queryKey: profileKey }); });
+  await settle();
+  expect(button("Change church")).toBeUndefined();
+  await act(async () => {
+    if (action === "lost removal") save.reject(new TypeError("Lost"));
+    else save.resolve(Response.json({ success: true }));
+  });
+  await settle();
+  expect(visibleText()).toContain("Your session may have expired");
+  expect(visibleText()).not.toContain(portland.website);
+});
+
+async function searchGrace() {
   await typeInput(host.querySelector("#church-search")!, "Grace");
   transport.mockResolvedValueOnce(Response.json({ items: [portland, salem], page: 1, pageSize: 5, total: 2 }));
   await click("Search");
   await settle();
+}
+
+it.each(["change", "removal"])("allows restoring the previous church after a lost %s reply", async action => {
+  await startWithChurch();
+  const restore = "Select Grace Church Portland, OR https://portland.example/";
+  if (action === "change") {
+    await click("Change church");
+    await searchGrace();
+    expect(button(restore)).toBeUndefined();
+  }
+  transport.mockRejectedValueOnce(new TypeError("Lost after commit"));
+  await click(action === "change" ? selectSalem : "Remove church");
+  await settle();
+  if (action === "change") await click("Cancel");
+  expect(host.textContent).toContain("couldn’t confirm");
+  await visit("/church-finder");
+  transport.mockResolvedValueOnce(Response.json(session));
+  await visit();
+  expect(visibleText()).toContain("couldn’t confirm");
+  await click("Change church");
+  await searchGrace();
+  transport.mockResolvedValueOnce(Response.json({ success: true }));
+  await click(restore);
+  await settle();
+  expect(JSON.parse(String(edits()[1][1]?.body))).toEqual({ expectedProfileId: overview.profile.id, churchId: portland.id });
+  expect(host.textContent).not.toContain("couldn’t confirm");
+  expect(savedChurch()?.id).toBe(portland.id);
+});
+
+it("can clear an unconfirmed first selection", async () => {
+  await click("Choose a church");
+  await searchGrace();
+  transport.mockRejectedValueOnce(new DOMException("Timed out", "TimeoutError"));
+  await click(selectSalem);
+  await settle();
+  await click("Cancel");
+  transport.mockResolvedValueOnce(Response.json({ success: true }));
+  await click("Remove church");
+  await settle();
+  expect(JSON.parse(String(edits()[1][1]?.body))).toEqual({ expectedProfileId: overview.profile.id, churchId: null });
+  expect(host.textContent).not.toContain("couldn’t confirm");
+});
+
+it("keeps a confirmed removal when an older read spans selection and removal", async () => {
+  await click("Choose a church");
+  await searchGrace();
+  const older = Promise.withResolvers<Response>();
+  transport.mockReturnValueOnce(older.promise);
+  await act(async () => { void client.refetchQueries({ queryKey: profileKey }); });
+  transport.mockResolvedValueOnce(Response.json({ success: true }));
+  await click(selectSalem);
+  await settle();
+  transport.mockResolvedValueOnce(Response.json({ success: true }));
+  await click("Remove church");
+  await act(async () => older.resolve(Response.json({
+    ...overview, church: salem, profile: { ...overview.profile, denomination: "presbyterian" },
+  })));
+  await settle();
+  expect(savedChurch()).toBeNull();
+  expect(denomination().textContent).toBe("Presbyterian");
+});
+
+it("searches saved listings and keeps an explicit selection through an older overview response, then clears it", async () => {
+  await click("Choose a church");
+  await searchGrace();
   expect(transport).toHaveBeenLastCalledWith("/api/churches?pageSize=5&q=Grace", expect.anything());
   expect(host.textContent).toContain("Portland, OR");
   expect(host.textContent).toContain(salem.website);
@@ -738,6 +836,7 @@ it("rechecks after failure and retries a lost profile save without another evalu
   expect(edits()).toHaveLength(0);
   transport.mockRejectedValueOnce(new TypeError("Dropped"));
   await click(selectSalem);
+  await settle();
   expect(host.textContent).toContain("couldn’t confirm");
   expect(savedChurch()?.id).toBe(portland.id);
   transport.mockResolvedValueOnce(Response.json({ success: true }));

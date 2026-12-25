@@ -15,11 +15,18 @@ import { useProfileUiStore } from "./ui-store";
 import { fetchProfileOverview, ProfileSessionError } from "./api";
 import { AccountCredentials } from "./components/account-credentials";
 import { ProfileCard } from "./components/profile-card";
-import { MyChurchCard } from "./components/my-church-card";
+import { MyChurchCard, type ChurchUpdate } from "./components/my-church-card";
 import { PrayerJourneyCard } from "./components/prayer-journey-card";
 import { TheologicalPreferencesCard } from "./components/theological-preferences-card";
 import { FamilySpaceCard } from "./components/family-space-card";
 import { PreviousQuestionsCard } from "./components/previous-questions-card";
+
+// Keep write history with the account's cached overview, even across Profile visits.
+type CachedOverview = ProfileOverviewResponse & {
+  denominationRevision?: number;
+  churchRevision?: number;
+  churchError?: string;
+};
 
 export default function ProfilePage() {
   const resetUi = useProfileUiStore(state => state.resetUi);
@@ -32,8 +39,8 @@ export default function ProfilePage() {
     queryKey: profileQueryKey,
     enabled: Boolean(user?.$id),
     queryFn: async () => {
-      const before = queryClient.getQueryData<ProfileOverviewResponse>(profileQueryKey);
-      const overview = await fetchProfileOverview();
+      const before = queryClient.getQueryData<CachedOverview>(profileQueryKey);
+      const overview: CachedOverview = await fetchProfileOverview();
       if (!Array.isArray(overview.questions)) throw new Error("Missing question history");
       // Another window can switch accounts between the session and overview reads.
       // Never cache that response under the previous reader's key.
@@ -41,13 +48,17 @@ export default function ProfilePage() {
           overview.questions.some(question => question.userId !== user?.$id)) {
         throw new ProfileSessionError();
       }
-      const latest = queryClient.getQueryData<ProfileOverviewResponse>(profileQueryKey);
-      // A name or household refresh can predate a confirmed preference.
+      const latest = queryClient.getQueryData<CachedOverview>(profileQueryKey);
+      // An older read can capture an intermediate value even if a later write
+      // restores the starting value. Retain only fields written during this read.
       if (overview.profile && latest?.profile && latest.profile.id === overview.profile.id) {
-        if (latest.profile.denomination !== before?.profile?.denomination) {
+        if (latest.denominationRevision !== before?.denominationRevision) {
           overview.profile.denomination = latest.profile.denomination;
         }
-        if (latest.church !== before?.church) overview.church = latest.church;
+        if (latest.churchRevision !== before?.churchRevision) {
+          overview.church = latest.church;
+          overview.churchError = latest.churchError;
+        }
       }
       return overview;
     },
@@ -74,10 +85,19 @@ export default function ProfilePage() {
     }
   }, [identityUnavailable, loading, resetUi, router, user]);
 
-  const confirmDenomination = (denomination: string) => {
-    queryClient.setQueryData<ProfileOverviewResponse>(profileQueryKey, current => current?.profile
-      ? { ...current, profile: { ...current.profile, denomination } }
-      : undefined);
+  const updatePreference = (change: ChurchUpdate | { denomination: string }) => {
+    // setQueryData clears query errors. A late reply must never dismiss the session warning.
+    if (queryClient.getQueryState(profileQueryKey)?.error instanceof ProfileSessionError) return;
+    queryClient.setQueryData<CachedOverview>(profileQueryKey, current => {
+      if (!current?.profile || current.profile.id !== profileStats?.id) return;
+      if ("denomination" in change) {
+        return {
+          ...current, profile: { ...current.profile, ...change },
+          denominationRevision: (current.denominationRevision ?? 0) + 1,
+        };
+      }
+      return { ...current, churchError: undefined, ...change, churchRevision: (current.churchRevision ?? 0) + 1 };
+    });
   };
 
   const expired = profileOverview.error instanceof ProfileSessionError;
@@ -136,13 +156,17 @@ export default function ProfilePage() {
           key={profileStats.id}
           profileId={profileStats.id}
           church={profileOverview.data?.church ?? null}
-          onUpdate={church => queryClient.setQueryData<ProfileOverviewResponse>(profileQueryKey, current =>
-            current?.profile?.id === profileStats.id ? { ...current, church } : undefined)}
+          error={profileOverview.data?.churchError}
+          onUpdate={updatePreference}
         />
       )}
 
       {profileStats && (
-        <TheologicalPreferencesCard key={`denomination:${user.$id}`} stats={profileStats} onUpdate={confirmDenomination} />
+        <TheologicalPreferencesCard
+          key={`denomination:${user.$id}`}
+          stats={profileStats}
+          onUpdate={denomination => updatePreference({ denomination })}
+        />
       )}
 
       <FamilySpaceCard
