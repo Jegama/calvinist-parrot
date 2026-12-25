@@ -2,7 +2,7 @@
 
 ## 4.16.0 — December 25, 2026
 
-- You can choose, change, or remove your church privately in Profile. Search Church Finder by name, location, or website. If your church is missing, submit its website for a public listing and decide whether to select it. [#108](https://github.com/Jegama/calvinist-parrot/issues/108)
+- You can choose, change, or remove your church privately in Profile. Search Church Finder by name, location, or website. If your church is missing, submit its website for a public listing and decide whether to select it. [#236](https://github.com/Jegama/calvinist-parrot/pull/236)
 
 ## 4.15.0 — December 24, 2026
 
