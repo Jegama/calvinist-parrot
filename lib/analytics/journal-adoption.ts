@@ -42,8 +42,10 @@ export function recordFirstDisplay(
         SELECT 1 FROM "AnalyticsEngagementEvent" seen
         WHERE seen.feature = 'personal_journal' AND seen.channel = 'web'
           AND seen."flowId" = reflection."flowId" AND seen.step IN ${displaySteps}
+          AND seen."occurredAt" <= ${observedAt}::timestamptz
       )
-    ON CONFLICT DO NOTHING`;
+    ON CONFLICT (feature, step, channel, "flowId") DO UPDATE SET "occurredAt" = EXCLUDED."occurredAt"
+    WHERE "AnalyticsEngagementEvent"."occurredAt" > EXCLUDED."occurredAt"`;
 }
 
 type Reflection = {

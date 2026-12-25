@@ -310,11 +310,6 @@ function JournalContent() {
   const visibleId = draft.editing || pendingDeleteEntry ? undefined : activeEntry?.id;
   const originalVisit = useRef<{ id?: string } | null>(null);
   const displayed = useRef(new Set<string>());
-  function beginVisit(id?: string) {
-    const visit = { id };
-    originalVisit.current = visit;
-    return visit;
-  }
 
   // JournalSession hides the whole Activity on blur or backgrounding, even
   // before entry_created arrives. A later receipt cannot restore that visit.
@@ -361,12 +356,16 @@ function JournalContent() {
       const result = await fetchEntries(
         { headers: await journalHeaders(user!.$id), signal }, page, search.trim(), selectedTags,
       );
-      // A read that started before a partial receipt can still report
-      // pending. Only a later read can identify a retry in another tab.
+      // A stream started before a remount can finish in another cached
+      // list while this page or search is still reading a pending row.
+      const cached = queryClient.getQueriesData<JournalEntriesResponse>({ queryKey: entriesKey })
+        .flatMap(([, list]) => list?.entries ?? []);
       for (const row of result.entries) {
-        const confirmed = attempts.current.get(row.id)?.confirmed;
-        if (confirmed && row.generationStatus !== "complete" &&
-          (confirmed.generationStatus === "complete" || !knownReceipts.has(confirmed))) {
+        if (row.generationStatus === "complete") continue;
+        const confirmed = cached.find(entry => entry.id === row.id && entry.generationStatus === "complete")
+          ?? attempts.current.get(row.id)?.confirmed;
+        // Only a read started after a partial receipt can identify a retry in another tab.
+        if (confirmed && (confirmed.generationStatus === "complete" || !knownReceipts.has(confirmed))) {
           Object.assign(row, confirmed);
         }
       }
@@ -406,8 +405,10 @@ function JournalContent() {
   };
   const refreshFocus = () => refresh({ queryKey: ["journal", "focus", user?.$id] });
 
-  // The body and title become searchable at separate saves. Refresh the
-  // current search and mark earlier searches stale, even during a long stream.
+  // A list reopened before the server confirmed the save or retry may
+  // still be reading the empty or failed state. Refresh it at confirmation.
+  const refreshLists = () => refresh({ queryKey: entriesKey });
+  // The title becomes searchable later in the stream.
   const refreshSearches = () => refresh({
     queryKey: entriesKey, predicate: query => query.meta?.filtered === true,
   });
@@ -429,9 +430,6 @@ function JournalContent() {
   // The same entry can have multiple attempts. A late read, stream event or
   // cleanup from an earlier one must not replace the new attempt’s state.
   const startReflection = (entry: JournalEntry, progress?: string, select = true) => {
-    // Reopening during a save or retry should read the pending entry instead
-    // of reusing an empty list or a failed attempt for five minutes.
-    if (progress) void queryClient.invalidateQueries({ queryKey: entriesKey, refetchType: "none" });
     const previous = attempts.current.get(entry.id);
     // A retry can retain saved sections, never another attempt’s preview.
     const saved = progress && previous ? previous.saved : entry.aiOutput;
@@ -495,7 +493,7 @@ function JournalContent() {
 
   const handleEntryClick = (entry: JournalEntry) => {
     if (activeEntry?.id === entry.id) detailHeading.current?.focus();
-    if (entry.generationStatus === "pending" && !attempts.current.has(entry.id)) {
+    if (entry.generationStatus !== "complete" && !attempts.current.has(entry.id)) {
       startReflection(entry);
       return;
     }
@@ -515,12 +513,13 @@ function JournalContent() {
     cacheReflection(attempt.id, patch);
   };
 
-  // A later retry in another tab can improve a previously failed result.
+  // A prior visit or another tab can finish a reflection or retry a failure.
   // Only follow entries that the reader opened or started here.
   const reconcileSaved = useEffectEvent((entries: JournalEntry[]) => {
     for (const entry of entries) {
       const previous = view.reflections.get(entry.id);
-      if (!previous || !hasGenerationFailure(previous)) continue;
+      if (!previous || previous.generationStatus === "complete") continue;
+      if (previous.generationStatus === "pending" && entry.generationStatus !== "complete") continue;
       if (entry.generationStatus === "pending") {
         startReflection(entry, undefined, false);
       } else if (entry.generationStatus === "complete" ||
@@ -701,7 +700,8 @@ function JournalContent() {
     if (wordError || !user?.$id || isSubmitting) return;
     setIsSubmitting(true);
     setSubmissionError(null);
-    const visit = beginVisit();
+    const visit: { id?: string } = {};
+    originalVisit.current = visit;
     let attempt: ReflectionAttempt | undefined;
     let interrupted = false;
     try {
@@ -722,7 +722,7 @@ function JournalContent() {
         if (!event.replayed) visit.id = event.entry.id;
         confirm();
         void refreshFocus();
-        void refreshSearches();
+        void refreshLists();
         setIsSubmitting(false);
         attempt = startReflection(event.entry, event.replayed ? undefined : "Preparing your reflection…");
         if (event.replayed && event.entry.generationStatus === "complete") {
@@ -758,14 +758,12 @@ function JournalContent() {
   const handleReprocessEntry = async (entry: JournalEntry) => {
     if (!user?.$id || !hasGenerationFailure(entry)) return;
     if (activeEntry?.id === entry.id) detailHeading.current?.focus();
-    const visit = beginVisit(entry.id);
     const attempt = startReflection(entry, "Preparing your reflection…");
     let interrupted = false;
     try {
       const response = await requestReprocessEntry(entry.id, await journalHeaders(user.$id));
       if (response.status === 409) {
         // Another session already owns or finished this generation.
-        visit.id = undefined;
         const conflict = await response.clone().json().catch(() => null);
         if (attempts.current.get(entry.id) !== attempt || attempt.confirmed) return;
         if (conflict?.generationStatus === "pending") {
@@ -780,6 +778,7 @@ function JournalContent() {
           return;
         }
       }
+      if (response.ok) void refreshLists();
       await consumeJournalStream(response, event => receiveSection(attempt, event));
     } catch (err) {
       interrupted = true;

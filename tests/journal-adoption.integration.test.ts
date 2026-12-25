@@ -66,8 +66,8 @@ describe.skipIf(!url)("Personal Journal adoption", () => {
 
         const before = await getEngagementReport(window, tx);
         const activeBefore = (await getAnalyticsMetrics(window, accounts, tx)).activation;
-        const record = (name: string, id: string, visit: "original" | "return") =>
-          recordFirstDisplay(tx, { id: "private-" + name, registeredAt }, id, visit, at(8));
+        const record = (name: string, id: string, visit: "original" | "return", time = at(8)) =>
+          recordFirstDisplay(tx, { id: "private-" + name, registeredAt }, id, visit, time);
         expect(await record("same", first, "original")).toBe(0); // Wrong author.
         expect(await record("late", late, "return")).toBe(0);
         expect(await record("midnight", second, "original")).toBe(0);
@@ -99,6 +99,13 @@ describe.skipIf(!url)("Personal Journal adoption", () => {
         const updated = await getJournalAdoption(tx, later, accounts, migration, verified);
         expect(updated.cohorts).toEqual(report.cohorts);
         expect(updated.display).toMatchObject({ original: 1, onReturn: 2, unobserved: 1 });
+
+        // Earlier observations can commit later, including on the same step.
+        expect(await record("midnight", first, "return", at(6))).toBe(1);
+        expect(await record("midnight", first, "return", at(4))).toBe(1);
+        expect(await record("midnight", first, "original", at(5))).toBe(0);
+        const reordered = await getJournalAdoption(tx, window, accounts, migration, verified);
+        expect(reordered.display).toMatchObject({ original: 0, onReturn: 2, unobserved: 2 });
 
         const metrics = await getAnalyticsMetrics(window, [...accounts, accounts[0]], tx);
         expect(metrics.activation).toEqual(activeBefore);

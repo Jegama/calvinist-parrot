@@ -93,6 +93,7 @@ describe("Personal Journal draft recovery", () => {
     client.setQueryData(["journal", "focus", "reader"], { entriesAnalyzed: 0 });
     submit.mockReset();
     vi.stubGlobal("fetch", (url: string, options?: RequestInit) => {
+      options?.signal?.throwIfAborted();
       if (url.startsWith("/api/journal/focus?")) {
         return Promise.resolve(Response.json({ entriesAnalyzed: saved.length, recurringThemes: [], periodDays: 30 }));
       }
@@ -606,9 +607,13 @@ describe("Personal Journal draft recovery", () => {
     client.setQueryData(["journal", "entries", "reader", 1, "", []], { entries, total: entries.length });
     await new Promise(resolve => setTimeout(resolve, 0));
   });
-  function startStream() {
+  function startStream(confirmed?: Promise<void>) {
     let controller!: ReadableStreamDefaultController<Uint8Array>;
-    submit.mockResolvedValueOnce(new Response(new ReadableStream({ start(c) { controller = c; } })));
+    const response = new Response(new ReadableStream({ start(c) { controller = c; } }));
+    submit.mockImplementationOnce(async () => {
+      await confirmed;
+      return response;
+    });
     return {
       send: (event: object) => act(async () => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n"))),
       end: () => act(async () => controller.close()),
@@ -688,6 +693,26 @@ describe("Personal Journal draft recovery", () => {
     await attempt.end();
   });
 
+  it.each(["original", "return"])("preserves the %s visit when a failed reflection is retried", async visit => {
+    const { display, show } = displayPilot();
+    await seed();
+    await click("Write Today's Entry");
+    await write();
+    saved = [failedEntry(pending.id)];
+    submit.mockResolvedValueOnce(stream(
+      { type: "entry_created", entry: pending }, { type: "error", message: "Try again" },
+    ));
+    await click("Save Entry");
+    if (visit === "return") {
+      await click("Close entry");
+      await open(0);
+    }
+    submit.mockResolvedValueOnce(stream({ type: "done", ...reflection("Friend") }));
+    await click("Retry reflection");
+    show();
+    expect(display.mock.calls[0][1].body).toBe(JSON.stringify({ visit }));
+  });
+
   it("ignores delayed display callbacks behind a dialog or after collection ends", async () => {
     const { observe, display, show } = displayPilot();
     await seed({ ...pending, generationStatus: "complete", aiOutput: reflection("Friend") });
@@ -699,6 +724,59 @@ describe("Personal Journal draft recovery", () => {
     vi.setSystemTime(new Date("2027-02-03T14:00:00Z"));
     show();
     expect(display).not.toHaveBeenCalled();
+  });
+
+  async function holdListRead(filter = "") {
+    const response = Promise.withResolvers<Response>();
+    const snapshot = Response.json({ entries: saved, total: saved.length });
+    const transport = vi.fn(fetch).mockReturnValueOnce(response.promise);
+    vi.stubGlobal("fetch", transport);
+    if (filter) await search(filter);
+    else void client.refetchQueries({ queryKey: ["journal", "entries"] });
+    await vi.waitFor(() => expect(transport).toHaveBeenCalled(), { interval: 10 });
+    return () => act(async () => {
+      response.resolve(snapshot);
+      await vi.waitFor(() => expect(client.isFetching({ queryKey: ["journal", "entries"] })).toBe(0), { interval: 10 });
+    });
+  }
+
+  it.each(["save", "retry"])("refreshes a list reopened before the server confirms a %s", async stage => {
+    if (stage === "save") {
+      await click("Write Today's Entry");
+      await write();
+    } else {
+      await seed(failedEntry(pending.id));
+      await open(0);
+    }
+    const confirmed = Promise.withResolvers<void>();
+    const attempt = startStream(confirmed.promise);
+    await click(stage === "save" ? "Save Entry" : "Retry reflection", { expectRefresh: false });
+    await act(async () => root.render(null));
+    await visit();
+    if (stage === "retry") await open(0);
+
+    // A read already in flight at confirmation still has the old list.
+    const releaseOld = await holdListRead();
+    saved = [pending];
+    await act(async () => confirmed.resolve());
+    if (stage === "save") await attempt.send({ type: "entry_created", entry: pending });
+    await releaseOld();
+    expect(container.textContent).toContain("Reflection in progress");
+    if (stage === "save") await open(0);
+    expect(container.textContent).toContain(progress);
+    expect(container.textContent).not.toContain("Retry reflection");
+
+    const filter = stage === "save" ? "fictional" : "";
+    const releasePending = await holdListRead(filter);
+    const aiOutput = reflection("Friend");
+    saved = [{ ...pending, generationStatus: "complete", aiOutput }];
+    await attempt.send({ type: "done", ...aiOutput });
+    await releasePending();
+    expect(client.getQueryData(["journal", "entries", "reader", 1, filter, []])).toMatchObject({
+      entries: [{ generationStatus: "complete", aiOutput }],
+    });
+    expect(container.textContent).toContain("Pray for Friend");
+    await attempt.end();
   });
 
   it.each(["save", "retry"])("can reopen a saved entry before the %s stream ends", async stage => {
@@ -713,8 +791,8 @@ describe("Personal Journal draft recovery", () => {
       await open(0);
     }
     const attempt = startStream();
-    await click(stage === "save" ? "Save Entry" : "Retry reflection", { expectRefresh: false });
     saved = [pending];
+    await click(stage === "save" ? "Save Entry" : "Retry reflection", { expectRefresh: false });
     if (stage === "save") await attempt.send({ type: "entry_created", entry: pending });
     await act(async () => root.render(null));
     await visit();
