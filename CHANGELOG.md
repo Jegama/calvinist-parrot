@@ -2,8 +2,8 @@
 
 ## 4.15.0 — December 24, 2026
 
-- Administrators can see how many new accounts get a Personal Journal reflection within seven days and return on a later day within 30 days. A temporary display check runs through January 2027. Set `ANALYTICS_JOURNAL_DISPLAY_FROM` after verifying production coverage to report those observations. [#128](https://github.com/Jegama/calvinist-parrot/issues/128)
-- Reopening Personal Journal during a save or retry now shows the pending entry and picks up its reflection when ready. [#128](https://github.com/Jegama/calvinist-parrot/issues/128)
+- Administrators can see how many new accounts get a Personal Journal reflection within seven days and return on a later day within 30 days. A temporary display check runs through January 2027. Set `ANALYTICS_JOURNAL_DISPLAY_FROM` after verifying production coverage to report those observations. [#235](https://github.com/Jegama/calvinist-parrot/pull/235)
+- Reopening Personal Journal during a save or retry now shows the pending entry and picks up its reflection when ready. [#235](https://github.com/Jegama/calvinist-parrot/pull/235)
 
 ## 4.14.0 — December 24, 2026
 
