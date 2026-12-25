@@ -4,6 +4,7 @@ import { reportingPeriods } from "@/lib/analytics/period";
 import type { AnalyticsReport } from "@/lib/analytics/report";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import FeatureTable from "./FeatureTable";
+import JournalAdoption from "./JournalAdoption";
 import GrowthCharts from "./GrowthCharts";
 import { channelLabels, dayLabel, instantLabel, numberLabel, rateLabel } from "./format";
 
@@ -201,6 +202,7 @@ export default function AnalyticsDashboard({ report }: { report: AnalyticsReport
       <PeriodOverview report={report} />
       <GrowthCharts growth={metrics.growth} chatCoverage={metrics.coverage.chat} endDay={period.endDay} timeZone={period.timeZone} />
       <AccountActivity report={report} />
+      <JournalAdoption report={report} />
       <ChatBreakdown metrics={metrics} />
       <FeatureTable features={report.features} period={period} generatedAt={report.generatedAt} />
       <footer className="space-y-2 border-t pt-4 text-sm text-muted-foreground">

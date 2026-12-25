@@ -1,4 +1,6 @@
 import { Prisma } from "@prisma/client";
+import { signupRecords, weekMs } from "./adoption";
+import { getJournalAdoption } from "./journal-adoption";
 import type { AccountRegistration } from "./registrations";
 import { reportingDay, reportingTimeZone, shiftDay, type ReportingWindow } from "./period";
 
@@ -11,7 +13,6 @@ type CountRow = {
   newChats: number; userMessages: number; activeChats: number; visibleReplies: number;
 };
 type AccountActivity = { accountId: string; latest: Date; activated: boolean };
-const weekMs = 7 * 24 * 60 * 60 * 1000;
 const actionMigration = "20261124020000_analytics_account_actions";
 
 // The application's Prisma DateTime columns store UTC wall time (TIMESTAMP).
@@ -48,7 +49,6 @@ function getAccountActivity(db: ReportDatabase, window: ReportingWindow, cohort:
     ? Prisma.sql`SELECT "accountId", "occurredAt" FROM "ChatAnalyticsEvent"
                  WHERE kind = 'submission' AND "actorKind" = 'account'`
     : Prisma.sql`SELECT "accountId", "occurredAt" FROM "AnalyticsAccountAction" WHERE TRUE`;
-  const signups = cohort.map(({ id, registeredAt }) => ({ id, registered: registeredAt.toISOString() }));
   const since = cohort.reduce((earliest, account) =>
     account.registeredAt < earliest ? account.registeredAt : earliest, window.activeStarts.monthly);
   // Return at most one row per account/source. Only aggregate counts leave
@@ -56,7 +56,7 @@ function getAccountActivity(db: ReportDatabase, window: ReportingWindow, cohort:
   return db.$queryRaw<AccountActivity[]>`
     WITH cohort AS (
       SELECT id, registered AT TIME ZONE 'UTC' AS since
-      FROM jsonb_to_recordset(${JSON.stringify(signups)}::jsonb) AS r(id text, registered timestamptz)
+      FROM ${signupRecords(cohort)}
     ), actions AS (
       ${actions} AND "occurredAt" >= ${utc(since)} AND "occurredAt" < ${utc(window.end)}
     )
@@ -65,11 +65,12 @@ function getAccountActivity(db: ReportDatabase, window: ReportingWindow, cohort:
     FROM actions LEFT JOIN cohort ON id = "accountId" GROUP BY "accountId"`;
 }
 
-async function durableCoverage(db: ReportDatabase): Promise<Date | null> {
-  const rows = await db.$queryRaw<{ start: Date | null }[]>`
-    SELECT min(finished_at) AS start FROM "_prisma_migrations"
-    WHERE migration_name = ${actionMigration} AND rolled_back_at IS NULL`;
-  return rows[0]?.start ?? null;
+async function durableCoverage(db: ReportDatabase) {
+  const [starts] = await db.$queryRaw<{ actions: Date | null; ready: Date | null }[]>`
+    SELECT min(finished_at) FILTER (WHERE migration_name = ${actionMigration}) AS actions,
+           min(finished_at) FILTER (WHERE migration_name = '20261125010000_engagement_completions') AS ready
+    FROM "_prisma_migrations" WHERE rolled_back_at IS NULL`;
+  return starts;
 }
 
 export function configuredCoverage(value?: string): Date | null {
@@ -97,17 +98,21 @@ export async function getAnalyticsMetrics(window: ReportingWindow, registrations
   const accounts = registrations && [...new Map(registrations.map(account => [account.id, account])).values()];
   const inCurrent = accounts?.filter(a => a.registeredAt >= window.start && a.registeredAt < window.end) ?? null;
   const inPrevious = accounts?.filter(a => a.registeredAt >= window.previousStart && a.registeredAt < window.start) ?? null;
-  const [chat, receiptsFrom] = db ? await Promise.all([
+  const [chat, starts] = db ? await Promise.all([
     available(() => getChatCounts(db, window)), available(() => durableCoverage(db)),
   ]) : [null, null];
+  const receiptsFrom = starts?.actions;
+  const readyFrom = starts?.ready;
   const chatFrom = configuredCoverage(process.env.ANALYTICS_CHAT_COVERAGE_FROM);
   const coverageFrom = chatFrom && receiptsFrom ? new Date(Math.max(+chatFrom, +receiptsFrom)) : null;
   const mature = inCurrent?.filter(a => +a.registeredAt + weekMs <= +window.end) ?? null;
   const eligible = coverageFrom && mature ? mature.filter(a => a.registeredAt >= coverageFrom) : null;
-  const [chatActivity, otherActivity] = db ? await Promise.all([
+  const [chatActivity, otherActivity, journalAdoption] = db ? await Promise.all([
     available(() => getAccountActivity(db, window, eligible ?? [], "chat")),
     available(() => getAccountActivity(db, window, eligible ?? [], "other")),
-  ]) : [null, null];
+    inCurrent && readyFrom ? available(() => getJournalAdoption(db, window, inCurrent, readyFrom,
+      configuredCoverage(process.env.ANALYTICS_JOURNAL_DISPLAY_FROM))) : null,
+  ]) : [null, null, null];
   const activity = [...(chatActivity ?? []), ...(otherActivity ?? [])];
   function distinctSince(since: Date) {
     if (!chatActivity && !otherActivity) return null;
@@ -160,6 +165,7 @@ export async function getAnalyticsMetrics(window: ReportingWindow, registrations
     growth, channels: channels.map(channel => ({ channel, ...volume(chat, channel) })), guest: volume(chat, "web_guest"),
     integrations: volume(chat, "integration"),
     active: { daily: distinctSince(window.activeStarts.daily), weekly: distinctSince(window.activeStarts.weekly), monthly: distinctSince(window.activeStarts.monthly) },
+    journalAdoption,
     activation: { eligible: eligible?.length ?? null, activated, pending: mature && inCurrent ? inCurrent.length - mature.length : null,
       uncovered: mature && eligible ? mature.length - eligible.length : null, rate: activated !== null && eligible?.length ? activated / eligible.length : null,
       firstEligibleDay: eligibleDays?.[0] ?? null, lastEligibleDay: eligibleDays?.at(-1) ?? null },

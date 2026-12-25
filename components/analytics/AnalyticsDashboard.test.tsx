@@ -30,6 +30,7 @@ describe("admin analytics presentation", () => {
           { day: "2026-11-18", newChats: 2, userMessages: 7, newAccounts: null },
         ],
         active: { daily: 1, weekly: 2, monthly: 5 },
+        journalAdoption: null,
         activation: { eligible: null, activated: null, rate: null, firstEligibleDay: null, lastEligibleDay: null, uncovered: null, pending: null },
         integrations: { newChats: 0, userMessages: 0, averageMessages: null, activeChats: 0 },
         guest: { newChats: 0, userMessages: 0, averageMessages: null, activeChats: 0 },
@@ -55,11 +56,34 @@ describe("admin analytics presentation", () => {
       .toEqual([7, 30, 90, 180, 365, "all"].map(days => `/admin/analytics?days=${days}`));
     expect(document.querySelector('button[type="submit"]')?.textContent).toBe("Refresh");
     const lifetime = new JSDOM(renderToStaticMarkup(<AnalyticsDashboard report={{
-      ...report, period: { ...report.period, days: "all", startDay: null, previousStartDay: null, previousEndDay: null },
+      ...report, generatedAt: "2027-01-11T08:00:00Z",
+      period: { ...report.period, days: "all", startDay: null, endDay: "2027-01-11", previousStartDay: null, previousEndDay: null },
+      metrics: {
+        ...report.metrics, registrationIssue: null,
+        hero: { ...report.metrics.hero, newAccounts: { current: 11, previous: null } },
+        journalAdoption: {
+          coverageFrom: "2026-11-26T01:32:56.494Z",
+          cohorts: [
+            { status: "complete", startDay: "2026-11-27", endDay: "2026-12-10", signups: 10,
+              first: 4, firstRate: 0.4, repeat: 2, repeatRate: 0.5 },
+            { status: "first_pending", startDay: "2027-01-10", endDay: "2027-01-10", signups: 1,
+              first: null, firstRate: null, repeat: null, repeatRate: null },
+          ],
+          display: null,
+        },
+      },
     }} />)).window.document;
     expect(lifetime.querySelector('[aria-current="page"]')?.textContent).toBe("All time");
-    expect(lifetime.querySelector("header")?.textContent).toContain("Through Nov 19, 2026");
+    expect(lifetime.querySelector("header")?.textContent).toContain("Through Jan 11, 2027");
     expect(lifetime.body.textContent).not.toContain("vs. prior");
+    const adoption = lifetime.getElementById("adoption-heading")?.closest("section")?.textContent;
+    expect(adoption).toContain("Personal Journal adoption");
+    expect(adoption).toContain("Nov 27, 2026 – Dec 10, 2026");
+    expect(adoption).toContain("40% (4 of 10)");
+    expect(adoption).toContain("50% (2 of 4)");
+    expect(adoption).toContain("Pending");
+    expect(adoption).toContain("Display coverage unavailable");
+    expect(document.getElementById("adoption-heading")?.closest("section")?.textContent).toContain("Adoption data unavailable.");
     expect(text).toContain("+2 vs. prior 7 days");
     expect(text).toContain("-1 vs. prior 7 days");
     const link = document.querySelector<HTMLAnchorElement>('header a[href="#data-coverage"]')!;

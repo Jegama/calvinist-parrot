@@ -1,7 +1,8 @@
 // app/journal/components/ReflectionCard.tsx
 // Displays the pastoral reflection (Call 1) output with progressive loading support
 
-import { Card, CardContent } from "@/components/ui/card";
+import type { Ref } from "react";
+import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { BookOpen, Heart, ArrowDownUp, Lightbulb, Loader2 } from "lucide-react";
@@ -9,6 +10,7 @@ import type { Call1Output } from "@/types/journal";
 import { MarkdownWithBibleVerses } from "@/components/MarkdownWithBibleVerses";
 
 interface ReflectionCardProps {
+  ref?: Ref<HTMLDivElement>;
   call1: Partial<Call1Output> | null;
   isStreaming?: boolean;
   streamMessage?: string;
@@ -52,7 +54,7 @@ function SectionSkeleton({ lines = 2 }: { lines?: number }) {
   );
 }
 
-export function ReflectionCard({ call1, isStreaming = false, streamMessage }: ReflectionCardProps) {
+export function ReflectionCard({ call1, isStreaming = false, streamMessage, ref }: ReflectionCardProps) {
   const urgentSafetyFlags = (call1?.safetyFlags || []).filter(isUrgentSafetyFlag);
   const legacySafetyFlags = (call1?.safetyFlags || []).filter((f) => !isUrgentSafetyFlag(f));
 
@@ -65,9 +67,9 @@ export function ReflectionCard({ call1, isStreaming = false, streamMessage }: Re
   const hasNextSteps = call1?.practicalNextSteps && call1.practicalNextSteps.length > 0;
 
   return (
-    <Card>
+    <Card className="p-6">
       <h3 className="sr-only">Journal reflection</h3>
-      <CardContent className="space-y-6 pt-6">
+      <div ref={ref} className="space-y-6">
         {isStreaming && (
           <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
             <Loader2 aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin text-accent" />
@@ -238,7 +240,7 @@ export function ReflectionCard({ call1, isStreaming = false, streamMessage }: Re
             </ul>
           </div>
         )}
-      </CardContent>
+      </div>
     </Card>
   );
 }
