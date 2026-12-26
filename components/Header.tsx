@@ -41,7 +41,8 @@ const readingPages = [
   "/prayer-tracker/family-worship", "/church-finder/guide", "/church-finder/policy",
   "/kids-discipleship/framework", "/llm-evaluation-dashboard/framework",
 ];
-const currentStyle = "aria-[current]:underline decoration-2 underline-offset-4";
+const tabStyle = "group flex min-h-11 items-center rounded-(--radius-control) focus-visible:outline-2 focus-visible:outline-ring";
+const tabLabelStyle = "rounded-(--radius-control) px-2 py-2 group-hover:bg-header-foreground/10 group-aria-[current]:bg-header-active group-aria-[current]:font-semibold group-aria-[current]:inset-ring group-aria-[current]:inset-ring-header-foreground/50 forced-colors:group-aria-[current]:underline @[74rem]:px-3";
 const menuStyle = "min-w-0 max-w-(--radix-dropdown-menu-content-available-width) max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto overscroll-contain wrap-anywhere";
 
 export function Header() {
@@ -73,7 +74,7 @@ export function Header() {
   function menuLink({ href, label }: { href: string; label: string }) {
     return (
       <DropdownMenuItem key={href} asChild>
-        <Link href={href} prefetch={prefetch} aria-current={current(href)} className={cn("min-h-11 w-full", currentStyle)}>
+        <Link href={href} prefetch={prefetch} aria-current={current(href)} className="min-h-11 w-full aria-[current]:underline decoration-2 underline-offset-4">
           {label}
         </Link>
       </DropdownMenuItem>
@@ -83,7 +84,7 @@ export function Header() {
   const accountStyle = cn(
     "@max-[36rem]:px-2 @max-[36rem]:text-xs",
     compact || reading ? "h-11" : "max-sm:h-8",
-    currentStyle,
+    "aria-[current]:bg-header-active aria-[current]:font-semibold forced-colors:aria-[current]:underline",
   );
 
   useEffect(() => {
@@ -127,9 +128,7 @@ export function Header() {
   return (
     <header
       ref={headerRef}
-      className={`app-header sticky top-0 z-50 w-full px-2 transition-all duration-700 ease-in-out motion-reduce:transition-none sm:px-4 ${
-        isScrolled && !reading ? "liquid-glass-header" : ""
-      }`}
+      className="app-header sticky top-0 z-50 w-full px-2 transition-all duration-700 ease-in-out motion-reduce:transition-none sm:px-4"
       style={{
         paddingTop: devotional || isScrolled ? "0.25rem" : "0.5rem",
         paddingBottom: devotional || isScrolled ? "0.25rem" : "0.5rem",
@@ -174,12 +173,12 @@ export function Header() {
             style={{ opacity: hideNavigation ? 0 : 1, pointerEvents: hideNavigation ? "none" : "auto" }}
             aria-hidden={hideNavigation}
           >
-            <Separator orientation="vertical" className="header-separator mr-2 h-4" />
+            <Separator orientation="vertical" className="h-4 bg-header-foreground/25" />
           </span>
 
           <nav
             aria-label="Main"
-            className="hidden items-center gap-4 whitespace-nowrap text-sm font-medium transition-opacity duration-700 ease-in-out @[60rem]:flex @[74rem]:gap-6"
+            className="hidden items-center whitespace-nowrap text-sm font-medium transition-opacity duration-700 ease-in-out @[60rem]:flex"
             style={{ opacity: hideNavigation ? 0 : 1 }}
             aria-hidden={hideNavigation}
             inert={hideNavigation}
@@ -190,18 +189,19 @@ export function Header() {
                 href={href}
                 prefetch={prefetch}
                 aria-current={current(href)}
-                className={cn("flex min-h-11 items-center hover:underline focus-visible:outline-2 focus-visible:outline-ring", currentStyle)}
+                className={tabStyle}
               >
-                {label}
+                <span className={tabLabelStyle}>{label}</span>
               </Link>
             ))}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
-                  className={cn("min-h-11 hover:underline focus-visible:outline-2 focus-visible:outline-ring", labsLinks.some(({ href }) => current(href)) && "underline decoration-2 underline-offset-4")}
+                  aria-current={labsLinks.some(({ href }) => current(href)) ? "location" : undefined}
+                  className={tabStyle}
                 >
-                  Labs
+                  <span className={tabLabelStyle}>Labs</span>
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" collisionPadding={8} className={menuStyle}>
@@ -219,7 +219,7 @@ export function Header() {
           >
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="sm" className={cn("px-2 hover:bg-muted/50 hover:text-foreground @max-[18rem]:px-[4px]", (compact || reading) && "h-11")}>
+                <Button variant="header" size="sm" className={cn("border-transparent px-2 @max-[18rem]:px-[4px]", (compact || reading) && "h-11")}>
                   More
                 </Button>
               </DropdownMenuTrigger>
@@ -242,7 +242,7 @@ export function Header() {
               aria-current={current("/profile")}
               aria-label={displayName ? `Profile — ${displayName}` : "Profile"}
               className={buttonVariants({
-                variant: "outline",
+                variant: "header",
                 size: hideNavigation ? "xsm" : "default",
                 className: cn(accountStyle, "@max-[18rem]:px-[6px]"),
               })}
@@ -257,7 +257,7 @@ export function Header() {
                 prefetch={prefetch}
                 aria-current={current("/login")}
                 className={buttonVariants({
-                  variant: "outline",
+                  variant: "header",
                   size: isScrolled ? "sm" : "default",
                   className: cn(accountStyle, "@max-[18rem]:size-[44px] @max-[18rem]:p-0"),
                 })}
@@ -270,8 +270,9 @@ export function Header() {
                 prefetch={prefetch}
                 aria-current={current("/register")}
                 className={buttonVariants({
+                  variant: "header",
                   size: isScrolled ? "sm" : "default",
-                  className: cn(accountStyle, "bg-accent text-accent-foreground hover:bg-accent/90 @max-[18rem]:size-[44px] @max-[18rem]:p-0"),
+                  className: cn(accountStyle, "@max-[18rem]:size-[44px] @max-[18rem]:p-0"),
                 })}
               >
                 <UserPlus aria-hidden="true" className="@[18rem]:hidden" />

@@ -317,6 +317,8 @@ it("uses the same creation ID across a reload and recovers a lost creation respo
     throw new TypeError("Dropped connection");
   };
   await visit("home");
+  expect(container.querySelector("h1")?.textContent).toBe("Calvinist Parrot");
+  expect(container.querySelector('button[type="submit"]')?.textContent).toBe("Send");
   await write(longQuestion);
   await submitTwice();
   expect(creates).toHaveLength(1);

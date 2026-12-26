@@ -8,7 +8,7 @@ This document maps the Brand Identity colors to their usage in the application's
 
 | Brand Color | Hex | HSL | CSS Variable | Usage in App |
 |------------|-----|-----|--------------|--------------|
-| **Deep Teal** | `#004D4D` | `180, 100%, 15%` | `--accent`<br>`--chart-2`<br>`.app-header text` | **Header text color**, links, accent elements, chart color |
+| **Deep Teal** | `#004D4D` | `180, 100%, 15%` | `--accent`<br>`--chart-2` | Links, accent elements, chart color |
 | **Deep Blue** | `#004D70` | `199, 100%, 22%` | `--primary`<br>`--parrot-message`<br>`--ring`<br>`--sidebar-ring` | Primary buttons, legacy/compact Parrot chat bubbles, focus rings |
 | **Warm Gold** | `#FFD166` | `42, 100%, 70%` | `--chart-1` | Charts, potential future highlight color |
 
@@ -24,7 +24,7 @@ This document maps the Brand Identity colors to their usage in the application's
 
 | Brand Color | Hex | HSL | CSS Variable | Usage in App |
 |------------|-----|-----|--------------|--------------|
-| **Cream** | `#F5EEDC` | `42, 56%, 91%` | `--background`<br>`--popover`<br>`.app-header background` | Warm main background and header background (matches main site) |
+| **Cream** | `#F5EEDC` | `42, 56%, 91%` | `--background`<br>`--popover` | Warm main background and popovers |
 | **Deep Cream** | token-derived | `42, 35%, 87%` | `--sidebar-background` | Light-mode chat sidebar separation |
 | **Off-White** | `#FAFAFA` | `0, 0%, 98%` | `--card` | Subtle card elevation, light-mode chat toolbars, long-form Parrot surfaces |
 | **Pure White** | `#FFFFFF` | `0, 0%, 100%` | `--primary-foreground`<br>`--accent-foreground`<br>`--parrot-message-foreground` | Text on colored buttons/elements |
@@ -70,10 +70,6 @@ In dark mode, brand colors are adjusted for better contrast and readability:
   - **Long-form Parrot Answers**: Dark `--card` surface with `--card-foreground` text and a visible `--border` edge
   - **Legacy/Compact Parrot Messages**: Lighter Deep Blue `199, 100%, 35%` with white text
   - This keeps long theological answers quiet and readable while preserving the Deep Blue legacy treatment where a compact bubble is still appropriate
-- **Header**: 
-  - Dark card background `0, 0%, 15%` instead of cream
-  - White text instead of Deep Teal for better readability
-  - Stronger shadow for depth
 
 ## Special Component Classes
 
@@ -86,11 +82,12 @@ In dark mode, brand colors are adjusted for better contrast and readability:
 
 ### Header Components
 
-| Class | Purpose | Light Mode | Dark Mode |
+| Class or token | Purpose | Light Mode | Dark Mode |
 |-------|---------|------------|-----------|
-| `.app-header` | Main header container | Cream background, Deep Teal text, subtle shadow | Dark card background, white text, stronger shadow |
+| `--header` | Main header background | `#344746` | `#273B3C` |
+| `--header-foreground` | Header text and focus ring | `#F4F6F2` | `#F1F4F3` |
+| `--header-active` | Current destination | `#536763` | `#445A5B` |
 | `.app-logo` | Logo text styling | 1.25rem, bold, tight spacing | Same (consistent) |
-| `.header-separator` | Vertical separator in header | Deep Teal with 30% opacity | Standard border color |
 
 ### Sidebar Components
 
@@ -163,7 +160,7 @@ When making color changes or adding new components:
 - [ ] Run `npm test -- tests/theme-contrast.test.ts` to check theme pairs, then inspect the rendered controls for clipping, inherited styles, opacity and layered backgrounds.
 - [ ] Check that shadows and borders are visible in both modes
 - [ ] Ensure sidebar active states use Mint Green (`--sidebar-accent`)
-- [ ] Confirm header styling matches main Calvinist Parrot Ministries site aesthetic
+- [ ] Check that the header stays distinct from browser tabs in both themes while scrolling
 - [ ] In light mode, confirm the Deep Cream sidebar, Off-White chat toolbar, and Cream content surface remain visibly distinct
 - [ ] Confirm branch/edit dialogs use a `--card` inset with a primary edge so the two light surfaces do not blend together
 
@@ -190,7 +187,7 @@ When making color changes or adding new components:
 // Secondary/outline button (uses theme-aware styling)
 <Button variant="outline">Secondary Action</Button>
 
-// Accent button (e.g., Register)
+// Accent button
 <Button className="bg-accent text-accent-foreground">Register</Button>
 ```
 
@@ -240,7 +237,7 @@ When making color changes or adding new components:
 <Separator />
 
 // Header separator (visible in both modes)
-<Separator className="header-separator" />
+<Separator orientation="vertical" className="h-4 bg-header-foreground/25" />
 ```
 
 ### Status Utilities
@@ -256,5 +253,4 @@ Use them for badges, chips, and alert surfaces where a quick, branded status tre
 
 Optional frosted-glass aesthetics aligned with brand tones:
 
-- `.liquid-glass-header`: frosted, translucent header with subtle inner glow; adapts to dark mode.
 - `.liquid-glass-pill`: compact frosted bar (e.g., mobile chat header) with rounded pill shape; adapts to dark mode.

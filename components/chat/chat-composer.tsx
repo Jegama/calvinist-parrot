@@ -30,7 +30,6 @@ type ChatComposerProps = {
   isLoading?: boolean;
   progress?: { title: string; content: string } | null;
   placeholder?: string;
-  submitLabel?: string;
   layout?: "inline" | "stacked";
   size?: "default" | "hero";
   disclaimer?: string;
@@ -85,7 +84,6 @@ export function ChatComposer({
   isLoading = false,
   progress,
   placeholder = "Type your message...",
-  submitLabel = "Send",
   layout = "inline",
   size = "default",
   disclaimer = CONVERSATION_CHAT_DISCLAIMER,
@@ -96,6 +94,7 @@ export function ChatComposer({
   const disclaimerId = useId();
   const [expanded, setExpanded] = useState(false);
   const canExpand = inThread && !isLoading && !isStreaming && !isSubmitting;
+  const submitLabel = retrySend ? "Send again" : "Send";
   if (expanded && !canExpand) setExpanded(false);
   const expandLabel = expanded ? "Return to chat" : "Expand editor";
   // Reserve a stable status row for the whole request, including gaps between
@@ -218,7 +217,7 @@ export function ChatComposer({
         ) : (
           <Button
             type="submit"
-            title={retrySend ? "Send again" : submitLabel}
+            title={submitLabel}
             className={cn(
               "min-h-11 min-w-20 shrink-0 whitespace-normal",
               size === "hero" && "h-auto max-w-full",
@@ -234,7 +233,7 @@ export function ChatComposer({
             ) : (
               <Send className="h-4 w-4" aria-hidden="true" />
             )}
-            <span>{retrySend ? "Send again" : submitLabel}</span>
+            <span>{submitLabel}</span>
           </Button>
         )}
       </form>

@@ -83,7 +83,9 @@ describe("header scroll source", () => {
     else expect(initial).toEqual(["0.5rem", "3.5rem", "0.5rem"]);
     const more = [...header.querySelectorAll("button")].find(button => button.textContent === "More")!;
     expect(more.closest('[inert], [aria-hidden="true"]')).toBeNull();
-    if (href !== "/llm-evaluation-dashboard") {
+    if (href === "/llm-evaluation-dashboard") {
+      expect(header.querySelector('nav button[aria-current="location"]')?.textContent).toBe("Labs");
+    } else {
       expect(header.querySelector("nav [aria-current]")?.getAttribute("href")).toBe(href);
     }
     await act(async () => {
@@ -142,6 +144,7 @@ describe("header scroll source", () => {
   });
 
   it("follows the transcript, ignores other scrolling, and stays compact until near the top", async () => {
+    page.path = "/first-chat";
     await act(async () => { root.render(<Harness />); });
     const header = container.querySelector("header")!;
     const row = header.firstElementChild as HTMLElement;
@@ -156,6 +159,7 @@ describe("header scroll source", () => {
     expect(row.style.height).toBe("3.5rem");
     await act(async () => { transcript.dispatchEvent(new Event("scroll")); });
     expect(row.style.height).toBe("2.5rem");
+    expect(header.querySelector('nav [aria-current="location"]')?.textContent).toBe("Chat");
     const more = [...header.querySelectorAll("button")].find((button) => button.textContent === "More")!;
     expect(more.closest('[aria-hidden="true"]')).toBeNull();
     headerCommit.mockClear();

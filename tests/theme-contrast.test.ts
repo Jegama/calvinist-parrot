@@ -41,6 +41,12 @@ describe.each([":root", ".dark"])("%s theme contrast", selector => {
   const color = palette(selector);
   const roles = ["primary", "accent", "success", "info", "destructive", "warning"];
 
+  it("keeps navigation legible on the header and the current tab", () => {
+    check("navigation", color["header-foreground"], color.header);
+    check("current tab", color["header-foreground"], color["header-active"]);
+    check("tab edge", over(color["header-foreground"], 0.5, color["header-active"]), color.header, 3);
+  });
+
   it.each(["background", "card", "muted", "popover", "input-bg", "sidebar-background"])(
     "keeps ordinary text, controls and keyboard focus visible on %s", surface => {
       for (const ink of ["foreground", "muted-foreground", ...roles]) {

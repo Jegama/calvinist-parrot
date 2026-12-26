@@ -35,7 +35,7 @@
   }
 
   .layout > header { order: 1; }
-  .layout > main { flex: 0 0 100%; }
+  .layout > div { flex: 0 0 100%; }
 }
 
 /* The flex layout already accounts for the toolbar. Container units below

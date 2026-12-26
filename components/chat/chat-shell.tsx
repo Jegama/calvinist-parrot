@@ -17,13 +17,12 @@ type ChatShellProps = {
   chats: ChatSummary[];
   history: ChatHistory;
   currentChatId?: string;
-  title: ReactNode;
+  title?: ReactNode;
   toolbarEnd?: ReactNode;
   children: ReactNode;
   onDelete: (chatId: string, version: string) => Promise<void>;
   onRename: (chatId: string, conversationName: string, version: string) => Promise<void>;
   onDeleted?: (chatId: string) => void;
-  contentClassName?: string;
   resizeThread?: (resize: () => void) => void;
 };
 
@@ -37,7 +36,6 @@ export function ChatShell({
   onDelete,
   onRename,
   onDeleted,
-  contentClassName,
   resizeThread,
 }: ChatShellProps) {
   const shell = useRef<HTMLDivElement>(null);
@@ -101,6 +99,14 @@ export function ChatShell({
     };
   }, [resizeThread]);
 
+  const historyTrigger = (
+    <SidebarTrigger
+      aria-label="History"
+      title="History"
+      className={cn("size-11 shrink-0", title == null && "absolute start-3 top-3 sm:start-4")}
+    />
+  );
+
   return (
     <div ref={shell} className={writing ? styles.slot : "contents"}>
       <SidebarProvider
@@ -120,20 +126,20 @@ export function ChatShell({
           ? styles.frame
           : "h-[calc(100vh-var(--app-header-height))] min-h-[calc(100vh-var(--app-header-height))]")}>
           <div className={cn("flex h-full min-h-0 flex-col", writing && styles.layout)}>
-            <header className="z-20 flex min-h-14 shrink-0 items-center gap-2 border-b border-sidebar-border bg-card/95 px-3 py-2 shadow-[0_2px_8px_hsl(var(--foreground)/0.06)] backdrop-blur-sm supports-backdrop-filter:bg-card/85 sm:px-4">
-              <SidebarTrigger aria-label="History" title="History" className="size-11 shrink-0" />
-              <Separator orientation="vertical" className="h-5" />
-              <div className="min-w-0 flex-1">
-                <h1
-                  className="truncate font-serif text-base font-semibold text-foreground sm:text-lg"
-                  dir="auto"
-                >
+            {title != null && (
+              <header className="z-20 flex min-h-14 shrink-0 items-center gap-2 border-b border-sidebar-border bg-card/95 px-3 py-2 shadow-[0_2px_8px_hsl(var(--foreground)/0.06)] backdrop-blur-sm supports-backdrop-filter:bg-card/85 sm:px-4">
+                {historyTrigger}
+                <Separator orientation="vertical" className="h-5" />
+                <h1 className="min-w-0 flex-1 truncate font-serif text-base font-semibold text-foreground sm:text-lg" dir="auto">
                   {title}
                 </h1>
-              </div>
-              {toolbarEnd}
-            </header>
-            <main className={cn("min-h-0 flex-1", contentClassName)}>{children}</main>
+                {toolbarEnd}
+              </header>
+            )}
+            <div className={cn("min-h-0 flex-1", title == null && "relative overflow-y-auto")}>
+              {title == null && historyTrigger}
+              {children}
+            </div>
           </div>
         </SidebarInset>
       </SidebarProvider>
