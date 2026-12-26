@@ -160,7 +160,6 @@ function NewChat({ userId, loading, suspended, retrySession, reverify, confirm }
     <ChatShell
       chats={chats}
       history={sessionChanged && !loading ? { ...history, status: "error", retry: checkSession } : history}
-      title="New chat"
       onDeleted={id => setSavedChat(current => current?.id === id ? null : current)}
       onDelete={(chatId, version) =>
         deleteChat.mutateAsync({ chatId, version }).then(() => undefined)
@@ -168,9 +167,8 @@ function NewChat({ userId, loading, suspended, retrySession, reverify, confirm }
       onRename={(chatId, conversationName, version) =>
         renameChat.mutateAsync({ chatId, conversationName, version }).then(() => undefined)
       }
-      contentClassName="overflow-y-auto"
     >
-      <div className="mx-auto flex min-h-full w-full max-w-4xl flex-col px-4 pb-5 pt-5 sm:px-6 sm:pb-6 sm:pt-8 lg:justify-center lg:py-12">
+      <div className="mx-auto flex min-h-full w-full max-w-4xl flex-col px-4 pb-5 pt-16 min-[390px]:pt-5 sm:px-6 sm:pb-6 sm:pt-8 lg:justify-center lg:py-5">
         <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col landscape:flex-none lg:flex-none">
           <header className="mb-6 text-center">
             <Image
@@ -181,9 +179,9 @@ function NewChat({ userId, loading, suspended, retrySession, reverify, confirm }
               priority
               className="mx-auto mb-3 hidden h-20 w-20 min-[390px]:block sm:h-24 sm:w-24"
             />
-            <h2 className="font-serif text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">
+            <h1 className="font-serif text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">
               Calvinist Parrot
-            </h2>
+            </h1>
             <p className="mt-2 text-muted-foreground">
               What theological question do you have?
             </p>
@@ -208,7 +206,6 @@ function NewChat({ userId, loading, suspended, retrySession, reverify, confirm }
               : ready && status === "unknown" && attempt ? () => void check(attempt) : undefined}
             onSubmit={handleStartNewChat}
             placeholder="Enter your question here..."
-            submitLabel="Start Chat"
             layout="stacked"
             size="hero"
             disclaimer={LANDING_CHAT_DISCLAIMER}

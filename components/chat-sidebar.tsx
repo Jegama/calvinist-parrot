@@ -8,6 +8,7 @@ import { MoreHorizontal, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 
 import { ChatVersionChanged, type ChatHistory, type ChatSummary } from "@/hooks/use-chat-list";
 import { chatTitleMatches, groupChatsByDate } from "@/lib/chat-list";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -255,7 +256,14 @@ export function AppSidebar({
       >
         <SidebarHeader className="gap-1 p-3">
           <div className="flex gap-2">
-            <Button asChild className="min-h-11 flex-1 justify-start">
+            <Button
+              asChild
+              variant={currentChatId ? "default" : "outline"}
+              className={cn(
+                "min-h-11 flex-1 justify-start",
+                !currentChatId && "border-primary/60 bg-transparent shadow-none hover:border-primary hover:bg-primary/10 dark:border-primary/50 dark:text-primary dark:hover:border-primary",
+              )}
+            >
               <Link href="/" prefetch={false}>
                 <Plus className="h-4 w-4" />
                 New chat

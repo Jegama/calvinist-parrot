@@ -26,11 +26,12 @@ type Transcript = Parameters<typeof useChatList>[3];
 
 function History({ user, transcript, authLoading }: { user?: string; transcript?: Transcript; authLoading: boolean }) {
   // A null transcript is the open chat "0" with its first read still pending.
-  const current = useChatList(user, authLoading, reverify, transcript, transcript === null ? "0" : transcript?.id);
+  const currentChatId = transcript === null ? "0" : transcript?.id;
+  const current = useChatList(user, authLoading, reverify, transcript, currentChatId);
   useEffect(() => { list = current; }, [current]);
   return (
     <ChatShell
-      title={current.title ?? "New chat"} chats={current.chats} history={current.history}
+      title={current.title} currentChatId={currentChatId} chats={current.chats} history={current.history}
       onDelete={async (chatId, version) => { await current.deleteChat.mutateAsync({ chatId, version }); }}
       onDeleted={deleted}
       onRename={async (chatId, conversationName, version) => { await current.renameChat.mutateAsync({ chatId, conversationName, version }); }}
@@ -77,6 +78,19 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.resetAllMocks();
+});
+
+it("keeps one New chat action and a standalone History toggle on the landing page", async () => {
+  fetchHistory.mockResolvedValue(Response.json({ chats }));
+  await render();
+  await wait(() => expect(links()).toHaveLength(50));
+  expect(text()?.match(/New chat/g)).toHaveLength(1);
+  expect(container.querySelector('a[href="/"]')?.textContent).toBe("New chat");
+  expect(trigger().closest("header")).toBeNull();
+  await click(trigger());
+  expect(trigger().getAttribute("aria-expanded")).toBe("false");
+  await click(trigger());
+  expect(trigger().getAttribute("aria-expanded")).toBe("true");
 });
 
 it("names the title search, distinguishes first load from an outage and retries the current filter", async () => {

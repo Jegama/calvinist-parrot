@@ -125,10 +125,9 @@ Patterns below reference tokens and Tailwind utilities already configured.
 
 ### 4.1 Global Header
 
-- Container: `.app-header` with Cream background (light) or dark card (dark).
-- Text: Deep Teal in light; foreground in dark.
-- Separator: `.header-separator` uses accent tint in light, border in dark.
-- Behavior: graceful scroll shrink; liquid-glass variant available. Chat registers its transcript as the scroll source and keeps navigation accessible in its compact header. Shrink after 50px and expand near the top (8px) to avoid oscillation as the transcript resizes. The shared header-height variable follows the rendered header through its transition so the chat shell stays aligned.
+- The header uses muted gray-green in both themes to distinguish site navigation from browser tabs. Keep `--header` and `--header-foreground` paired when the header shrinks.
+- Mark the current desktop destination with `aria-current`, a `--header-active` fill, a visible edge and heavier text. Keep the underline in menus and forced colors.
+- Chat registers its transcript as the scroll source and keeps navigation accessible in its compact header. Shrink after 50px and expand near the top (8px) to avoid oscillation as the transcript resizes. The shared header-height variable follows the rendered header through its transition so the chat shell stays aligned.
 
 ### 4.2 Page Headers (Feature Pages)
 
@@ -198,7 +197,7 @@ Use `.status--confessional`, `.status--recommended`, `.status--info`, `.status--
 - User: `bg-user-message text-user-message-foreground` (Sage)
 - Long-form Parrot answers: `bg-card text-card-foreground` with a subtle `border-border` edge. Keep the prose measure near `66–72ch`; this limits line length, never total answer length.
 - `bg-parrot-message text-parrot-message-foreground` (Deep Blue) remains available for legacy or compact assistant bubbles, but it is not the preferred surface for long-form answers.
-- The landing composer uses one `form-field` surface around the textarea and Start Chat button. Focus follows the textarea and moves to the button independently. The textarea starts at 144px and auto-grows to `min(560px, 60vh)`. The in-conversation composer starts at 48px below 640px wide or at heights of 500px and below. Otherwise it starts at 72px. It auto-grows to `min(200px, 40vh)` and recomputes its CSS minimum on resize. Keep the status live region mounted but visually hidden when idle. Reserve a stable 40px status row throughout loading, submitting, streaming or errors so progress changes do not move the transcript. Collapse it when idle to reclaim empty space.
+- The landing composer uses one `form-field` surface around the textarea and Send button. Focus follows the textarea and moves to the button independently. The textarea starts at 144px and auto-grows to `min(560px, 60vh)`. The in-conversation composer starts at 48px below 640px wide or at heights of 500px and below. Otherwise it starts at 72px. It auto-grows to `min(200px, 40vh)` and recomputes its CSS minimum on resize. Keep the status live region mounted but visually hidden when idle. Reserve a stable 40px status row throughout loading, submitting, streaming or errors so progress changes do not move the transcript. Collapse it when idle to reclaim empty space.
 - Place message actions immediately outside both user and Parrot surfaces. Use icon-only controls with accessible names and tooltips to keep the transcript visually quiet.
 - Keep user and assistant content wrapped with `MarkdownWithBibleVerses` so headings, lists, tables, code, links, and Bible popovers retain their semantics.
 - The landing disclaimer is exactly: “The Parrot is not a substitute for your own study, prayer, or pastoral counsel.”
@@ -209,6 +208,7 @@ Use `.status--confessional`, `.status--recommended`, `.status--info`, `.status--
 
 ### 4.8.1 Chat Responsive Layout
 
+- On the landing page, use Calvinist Parrot as the main heading and place the History toggle in the upper left. Show the title bar and conversation actions only inside a conversation.
 - The landing hero parrot is visible at widths of 390px and above and hidden below 390px.
 - Feature shortcuts stay anchored at the bottom of the landing content and remain tablet/phone-only with `lg:hidden landscape:hidden`.
 - Preserve the established shortcut icon set: Material Symbols `candle` and `folded_hands`, plus Lucide `BookOpen`, `Sprout`, and `Church`.
@@ -216,6 +216,7 @@ Use `.status--confessional`, `.status--recommended`, `.status--info`, `.status--
 
 ### 4.9 Sidebar Navigation
 
+- Outline New chat on the landing page. Use the solid primary button inside an existing conversation.
 - Buttons: `.sidebar-button` with hover tint and active Mint background.
 - Colors: use `sidebar.*` tokens for background, foreground, accents, borders, ring.
 - In light mode, the sidebar uses a slightly deeper Cream and a warm neutral divider. Chat toolbars use the Off-White card surface so navigation, toolbar, and content remain distinct without introducing a new brand color.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.16.1 — December 25, 2026
+
+- A muted header separates the site’s tools from browser tabs in both themes and highlights the current tool. The empty chat screen has one outlined New chat button and a Send button. Open conversations keep their titles and a solid New chat button. [#237](https://github.com/Jegama/calvinist-parrot/pull/237)
+
 ## 4.16.0 — December 25, 2026
 
 - You can choose, change, or remove your church privately in Profile. Search Church Finder by name, location, or website. If your church is missing, submit its website for a public listing and decide whether to select it. [#236](https://github.com/Jegama/calvinist-parrot/pull/236)
