@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.16.2 — December 29, 2026
+
+- The sermon evaluator now uses an HTTP client with security fixes for redirects and streamed responses when communicating with storage services. [#238](https://github.com/Jegama/calvinist-parrot/pull/238)
+
 ## 4.16.1 — December 25, 2026
 
 - A muted header separates the site’s tools from browser tabs in both themes and highlights the current tool. The empty chat screen has one outlined New chat button and a Send button. Open conversations keep their titles and a solid New chat button. [#237](https://github.com/Jegama/calvinist-parrot/pull/237)
