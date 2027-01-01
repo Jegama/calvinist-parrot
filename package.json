@@ -115,7 +115,7 @@
     "@types/node": "^26.6.11",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "baseline-browser-mapping": "^2.11.39",
+    "baseline-browser-mapping": "^2.11.46",
     "eslint": "^9.39.1",
     "eslint-config-next": "^16.2.12",
     "postcss": "^8.5.23",
