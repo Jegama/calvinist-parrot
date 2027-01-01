@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.16.3 — January 1, 2027
+
+- On touch screens, you can now cancel a tap outside an open list without closing it. [#248](https://github.com/Jegama/calvinist-parrot/pull/248)
+
 ## 4.16.2 — December 29, 2026
 
 - The sermon evaluator now uses an HTTP client with security fixes for redirects and streamed responses when communicating with storage services. [#238](https://github.com/Jegama/calvinist-parrot/pull/238)
