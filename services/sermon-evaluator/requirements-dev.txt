@@ -102,7 +102,7 @@ pytest==9.2.0
     #   pytest-cov
 pytest-cov==7.1.0
     # via calvinist-parrot-sermon-evaluator (pyproject.toml)
-python-dotenv==1.2.4
+python-dotenv==1.2.5
     # via calvinist-parrot-sermon-evaluator (pyproject.toml)
 requests==2.34.2
     # via
