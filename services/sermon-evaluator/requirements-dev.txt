@@ -13,7 +13,7 @@ anyio==4.16.0
     #   httpx2
 appwrite==28.1.0
     # via calvinist-parrot-sermon-evaluator (pyproject.toml)
-build==1.5.0
+build==1.6.1
     # via pip-tools
 certifi==2026.11.20
     # via
